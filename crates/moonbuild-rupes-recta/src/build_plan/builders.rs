@@ -61,7 +61,7 @@ use crate::{
 use super::{
     BuildCStubsInfo, BuildPlanConstructError, BuildPlanWarning, BuildRuntimeInfo, BuildTargetInfo,
     ForeignLibraryInfo, LinkCoreInfo, MakeExecutableInfo, PackageNativeConfig, PackagePrebuildKey,
-    WasmLinkInfo, WasmMemory,
+    WasmLibraryInput, WasmLinkInfo, WasmMemory,
     artifact::{ArtifactKey, package_file_key, runtime_source_key},
     constructor::{BuildPlanConstructor, NativeToolchainRole, PackageFileSet},
 };
@@ -1431,12 +1431,16 @@ impl<'a> BuildPlanConstructor<'a> {
             .filter(|&dep| dep != target)
             .map(|dep| {
                 debug_assert_eq!(dep.kind, TargetKind::Source);
-                dep.package
+                let package = dep.package;
+                let pkg = self.input.pkg_dirs.get_package(package);
+                if let Some(path) = self.config.artifact_paths().stdlib_wasm_object(pkg) {
+                    WasmLibraryInput::Prebuilt(path)
+                } else {
+                    self.require_artifact(node, ArtifactKey::WasmLibraryObject { package });
+                    WasmLibraryInput::Built(package)
+                }
             })
-            .collect::<Vec<_>>();
-        for &package in &library_objects {
-            self.require_artifact(node, ArtifactKey::WasmLibraryObject { package });
-        }
+            .collect();
         self.res.backend.wasm_link_info.insert(
             target,
             WasmLinkInfo {

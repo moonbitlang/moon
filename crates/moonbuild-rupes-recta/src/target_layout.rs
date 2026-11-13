@@ -649,6 +649,8 @@ pub struct ArtifactPathResolver {
     /// Selected prebuilt artifacts. `None` also covers injected core compiled
     /// from source into the normal dependency artifact layout.
     stdlib_dir: Option<PathBuf>,
+    /// A release object set is optional even for a complete Core IR bundle.
+    stdlib_wasm_objects: bool,
 }
 
 impl ArtifactPathResolver {
@@ -656,7 +658,28 @@ impl ArtifactPathResolver {
         Self {
             target_layout,
             stdlib_dir,
+            stdlib_wasm_objects: false,
         }
+    }
+
+    pub fn with_stdlib_wasm_objects(mut self, enabled: bool) -> Self {
+        self.stdlib_wasm_objects = enabled;
+        self
+    }
+
+    pub(crate) fn stdlib_wasm_object(&self, pkg: &DiscoveredPackage) -> Option<PathBuf> {
+        if !self.stdlib_wasm_objects
+            || !pkg.is_stdlib
+            || !crate::special_cases::bundles_wasm_object(pkg)
+        {
+            return None;
+        }
+        let (path, name) = stdlib_package_path_parts(&pkg.fqn);
+        Some(moonutil::toolchain::core_package_wasm_object_in(
+            self.stdlib_dir()?,
+            path,
+            name,
+        ))
     }
 
     pub fn target_layout(&self) -> &TargetLayout {
