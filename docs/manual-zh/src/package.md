@@ -36,7 +36,7 @@ import 配置。空块和空的选项列表也算显式声明。普通、黑盒�
 两种形式声明的不同依赖仍会合并。
 
 其他配置，包括 `overrides`、结构化的 `link`、
-`native-stub` 和按文件配置的 `targets`，仍需写在 `options(...)` 中。
+`native-stub`、`native-link-flags` 和按文件配置的 `targets`，仍需写在 `options(...)` 中。
 
 这些声明需要配套的编译器支持。不识别这些声明的编译器会报告
 `Invalid configuration`（`E4192`）；使用这些工具链时，请继续使用旧的

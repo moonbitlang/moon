@@ -107,6 +107,7 @@ options(
   "proof-enabled": true,
   targets: { "native.mbt": "native" },
   "native-stub": ["stub.c"],
+  "native-link-flags": ["-lsqlite3", "-pthread"],
   virtual: { "has-default": true },
   implement: "example/virtual",
   overrides: ["example/impl"],
@@ -135,6 +136,7 @@ options(
             "proof-enabled": true,
             "targets": {"native.mbt": "native"},
             "native-stub": ["stub.c"],
+            "native-link-flags": ["-lsqlite3", "-pthread"],
             "virtual": {"has-default": true},
             "implement": "example/virtual",
             "overrides": ["example/impl"],
@@ -200,6 +202,10 @@ fn convert_pkg_dsl_preserves_option_aliases_and_validation() {
             r#"[{"input": "a", "output": "b", "command": "generate"}]"#,
         ),
         ("native_stub", r#"["stub.c"]"#),
+        (
+            "native_link_flags",
+            r#"["-Wl,--start-group", "-la", "-lb", "-Wl,--end-group", "-la"]"#,
+        ),
         ("virtual_pkg", r#"{"has-default": true}"#),
         ("max_concurrent_tests", "4294967295"),
         ("regex_backend", r#""runtime""#),
@@ -1085,4 +1091,76 @@ fn convert_pkg_json_supports_proof_enabled_hyphenated() {
     let (pkg, _) = convert_test_pkg_json(json, true).unwrap();
 
     assert!(pkg.proof_enabled);
+}
+
+#[test]
+fn native_link_flags_preserves_order_multiplicity_and_library_kind() {
+    let flags = [
+        "-Wl,--start-group",
+        "-la",
+        "-lb",
+        "-Wl,--end-group",
+        "-la",
+        "-lsqlite3",
+    ];
+    let dsl_source = r#"
+options(
+  "native-link-flags": ["-Wl,--start-group", "-la", "-lb", "-Wl,--end-group", "-la", "-lsqlite3"],
+)
+"#;
+    let json_source = serde_json_lenient::json!({
+        "native-link-flags": flags,
+    });
+    assert_pkg_dsl_matches_json(dsl_source, json_source.clone());
+
+    let (dsl_log, dsl_capture) = UserLog::captured(log::LevelFilter::Warn);
+    let dsl_pkg = parse_package(dsl_source, Path::new("moon.pkg"), true, &dsl_log).unwrap();
+    assert!(
+        dsl_capture.take().is_empty(),
+        "valid native-link-flags must not emit warnings"
+    );
+    assert!(!dsl_pkg.is_main);
+    assert!(!dsl_pkg.force_link);
+    assert!(dsl_pkg.link.is_none());
+    assert_eq!(
+        dsl_pkg.native_link_flags.as_deref(),
+        Some(flags.map(str::to_string).as_slice())
+    );
+
+    let (json_log, json_capture) = UserLog::captured(log::LevelFilter::Warn);
+    let parsed_json: MoonPkgJSON = serde_json_lenient::from_value(json_source).unwrap();
+    let (json_pkg, _) =
+        convert_pkg_json_to_package_with_supported_targets_decl(parsed_json, true, &json_log)
+            .unwrap();
+    assert!(
+        json_capture.take().is_empty(),
+        "valid JSON native-link-flags must not emit warnings"
+    );
+    assert!(!json_pkg.is_main);
+    assert!(!json_pkg.force_link);
+    assert!(json_pkg.link.is_none());
+    assert_eq!(json_pkg.native_link_flags, dsl_pkg.native_link_flags);
+
+    assert_pkg_dsl_matches_json(
+        r#"options("native-link-flags": [])"#,
+        serde_json_lenient::json!({ "native-link-flags": [] }),
+    );
+}
+
+#[test]
+fn native_link_flags_rejects_invalid_values() {
+    for value in [r#""-lsqlite3""#, "[123]", "{}", "true", "1"] {
+        let source = format!(r#"options("native-link-flags": {value})"#);
+        assert!(
+            convert_test_pkg_dsl(moon_pkg::parse(&source).unwrap(), false).is_err(),
+            "{source}"
+        );
+        assert!(
+            serde_json_lenient::from_str::<MoonPkgJSON>(&format!(
+                r#"{{"native-link-flags": {value}}}"#
+            ))
+            .is_err(),
+            "native-link-flags: {value}"
+        );
+    }
 }

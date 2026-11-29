@@ -193,6 +193,7 @@ mod tests {
             pre_build: None,
             supported_targets,
             native_stub: None,
+            native_link_flags: None,
             virtual_pkg: None,
             implement: None,
             overrides: None,

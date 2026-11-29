@@ -82,6 +82,16 @@
       "format": "uint32",
       "minimum": 0.0
     },
+    "native-link-flags": {
+      "description": "Native linker flags propagated to downstream native links.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
     "native-stub": {
       "type": [
         "array",

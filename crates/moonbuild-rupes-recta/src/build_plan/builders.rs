@@ -1384,32 +1384,9 @@ impl<'a> BuildPlanConstructor<'a> {
         let c_stub_deps = c_stub_deps.into_iter().collect::<Vec<_>>();
 
         let native = self.resolve_package_native_config(target.package)?;
+        let link_args = self.resolve_native_link_args(target, &targets)?;
 
         let pkg = self.input.pkg_dirs.get_package(target.package);
-        let native_config = pkg.raw.link.as_ref().and_then(|x| x.native.as_ref());
-        let mut link_args = native_config
-            .and_then(|native| native.cc_link_flags.as_ref())
-            .map(|s| self.replace_build_vars(target.package, pkg.module, s))
-            .map(|replaced| {
-                shlex::split(replaced.as_ref()).ok_or_else(|| {
-                    BuildPlanConstructError::MalformedCCLinkFlags(pkg.fqn.clone().into())
-                })
-            })
-            .transpose()?
-            .unwrap_or_default()
-            .into_iter()
-            .map(NativeLinkArg::Opaque)
-            .collect();
-
-        let mut link_pkgs: Vec<PackageId> = targets.iter().map(|x| x.package).collect();
-        if !link_pkgs.contains(&target.package) {
-            link_pkgs.push(target.package);
-        }
-
-        if let Some(prebuild) = self.prebuild_config {
-            prebuild.append_link_args(link_pkgs.into_iter(), &mut link_args);
-        }
-
         let moonc_debug_info = self.res.backend.moonc_debug_info();
         let generate_dsym = match self.config.backend() {
             BackendConfig::Llvm { .. } => {
@@ -1468,6 +1445,67 @@ impl<'a> BuildPlanConstructor<'a> {
         self.resolved_node(node);
 
         Ok(())
+    }
+
+    /// Resolve final native link arguments for an executable or test target:
+    /// 1. the target package's `link.native.cc-link-flags`,
+    /// 2. transitive `native-link-flags` from reachable packages in
+    ///    dependent-before-dependency order (preserving exact token order and
+    ///    multiplicity),
+    /// 3. module prebuild link arguments for reachable packages.
+    fn resolve_native_link_args(
+        &self,
+        target: BuildTarget,
+        targets: &[BuildTarget],
+    ) -> Result<Vec<NativeLinkArg>, BuildPlanConstructError> {
+        let pkg = self.input.pkg_dirs.get_package(target.package);
+        let native_config = pkg.raw.link.as_ref().and_then(|x| x.native.as_ref());
+        let mut link_args: Vec<NativeLinkArg> = native_config
+            .and_then(|native| native.cc_link_flags.as_ref())
+            .map(|s| self.replace_build_vars(target.package, pkg.module, s))
+            .map(|replaced| {
+                shlex::split(replaced.as_ref()).ok_or_else(|| {
+                    BuildPlanConstructError::MalformedCCLinkFlags(pkg.fqn.clone().into())
+                })
+            })
+            .transpose()?
+            .unwrap_or_default()
+            .into_iter()
+            .map(NativeLinkArg::Opaque)
+            .collect();
+
+        // `targets` is emitted in DFS post-order (dependencies before dependents),
+        // with sibling dependencies sorted lexicographically by package FQN.
+        // Reversing yields a deterministic dependent-before-dependency order.
+        // Deduplicate by package so a package present as both Source and a test
+        // target contributes its `native-link-flags` once, while preserving exact
+        // token order and multiplicity within and across packages.
+        let mut reachable_packages = IndexSet::new();
+        for build_target in targets.iter().rev() {
+            reachable_packages.insert(build_target.package);
+        }
+        for pkg_id in reachable_packages {
+            let dep_pkg = self.input.pkg_dirs.get_package(pkg_id);
+            if let Some(flags) = dep_pkg.raw.native_link_flags.as_deref() {
+                link_args.extend(flags.iter().map(|flag| {
+                    NativeLinkArg::Opaque(
+                        self.replace_build_vars(pkg_id, dep_pkg.module, flag)
+                            .into_owned(),
+                    )
+                }));
+            }
+        }
+
+        let mut link_pkgs: Vec<PackageId> = targets.iter().map(|x| x.package).collect();
+        if !link_pkgs.contains(&target.package) {
+            link_pkgs.push(target.package);
+        }
+
+        if let Some(prebuild) = self.prebuild_config {
+            prebuild.append_link_args(link_pkgs.into_iter(), &mut link_args);
+        }
+
+        Ok(link_args)
     }
 
     /// Resolve package flags and driver settings, and validate the allocator
@@ -1593,9 +1631,9 @@ impl<'a> BuildPlanConstructor<'a> {
             self.require_c_stub_objects(node, *c_stub_package);
         }
         self.require_runtime_objects(node)?;
-        // TODO: Report `link.native.cc-link-flags`, prebuild link arguments,
-        // system libraries, and the backtrace library to the foreign host. A
-        // static archive cannot carry them.
+        // TODO: Report `link.native.cc-link-flags`, transitive `native-link-flags`,
+        // prebuild link arguments, system libraries, and the backtrace library to
+        // the foreign host. A static archive cannot carry them.
 
         let PackageNativeConfig {
             effective_native_toolchain,

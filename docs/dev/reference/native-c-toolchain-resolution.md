@@ -109,7 +109,12 @@ Package C stubs are handled separately:
 `stub-cc-link-flags` and former internal `stub-lib-deps` fields follow the normal
 unknown-key warning policy. Dependency warnings are suppressed by default.
 Final executable link flags belong in `link.native.cc-link-flags` on the
-executable package; prebuild link inputs also reach the final executable link.
+executable package; library packages can also declare transitive linker flags
+in `options("native-link-flags": [...])` without changing their package kind.
+Transitive `native-link-flags` are appended to downstream native links in
+dependent-before-dependency order, preserving exact token order and
+multiplicity, after object and archive inputs; prebuild link inputs also reach
+the final executable link.
 
 The runtime uses the same explicit multi-step shape for ordinary native builds:
 
@@ -488,8 +493,10 @@ lists tests for the host and needs no C compiler.
 
 Package-level `link.native.cc-flags` apply when compiling the C file emitted by `moonc link-core`.
 They also remain on the compiler-driver link invocation for compatibility with
-flags that affect both stages, such as sanitizers and LTO. `cc-link-flags` apply
-only to linking. The package's native settings are resolved once during planning
+flags that affect both stages, such as sanitizers and LTO, and remain local to
+the package that declares them. `cc-link-flags` apply only to linking that
+package, whereas `native-link-flags` propagate transitively from reachable
+packages to final native links without forcing generated-C fallback. The package's native settings are resolved once during planning
 and shared by its compilation and linking actions.
 If any selected executable package sets these flags, Moon uses the generated-C native backend
 instead of direct object output so the configured flags are not skipped.

@@ -410,6 +410,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let local_rules: Option<Vec<MoonModRule>> = options.read("rule", None)?;
     let supported_targets = options.read("supported_targets", Some("supported-targets"))?;
     let native_stub = options.read("native_stub", Some("native-stub"))?;
+    let native_link_flags = options.read("native_link_flags", Some("native-link-flags"))?;
     let virtual_pkg = options.read("virtual_pkg", Some("virtual"))?;
     let implement = options.read("implement", None)?;
     let overrides = options.read("overrides", None)?;
@@ -460,6 +461,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         pre_build,
         supported_targets,
         native_stub,
+        native_link_flags,
         virtual_pkg,
         implement,
         overrides,
@@ -524,6 +526,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         pre_build: j.pre_build,
         supported_targets: supported_backends,
         native_stub: j.native_stub,
+        native_link_flags: j.native_link_flags,
         virtual_pkg: j.virtual_pkg,
         implement: j.implement,
         overrides: j.overrides,

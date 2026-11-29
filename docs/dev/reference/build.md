@@ -429,9 +429,10 @@ through `moon tool archive`. Objects from different packages may share a file
 name, such as two `stub.o`. Each supported archiver keeps every input of a
 newly created archive, so both become members.
 
-The archive cannot carry link flags. `link.native.cc-link-flags`, prebuild
-link arguments, system libraries, and, for builds with runtime backtraces,
-`libbacktrace.a` remain the foreign host's responsibility.
+The archive cannot carry link flags. `link.native.cc-link-flags`, transitive
+`native-link-flags`, prebuild link arguments, system libraries, and, for builds
+with runtime backtraces, `libbacktrace.a` remain the foreign host's
+responsibility.
 
 ### Reading and writing MBTI interfaces
 

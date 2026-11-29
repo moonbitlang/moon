@@ -42,7 +42,7 @@ in `import`, or between `import` and `options(deps: ...)`, are errors even when
 the versions agree. Distinct dependencies from the two forms are combined.
 
 Other settings, including `overrides`, structured
-`link`, `native-stub`, and per-file `targets`, still belong in `options(...)`.
+`link`, `native-stub`, `native-link-flags`, and per-file `targets`, still belong in `options(...)`.
 
 These declarations require matching compiler support. Compilers that do not
 recognize them report `Invalid configuration` (`E4192`); use the legacy

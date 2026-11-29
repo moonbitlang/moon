@@ -253,6 +253,7 @@ mod tests {
             pre_build: None,
             supported_targets: TargetBackend::all().iter().copied().collect(),
             native_stub: None,
+            native_link_flags: None,
             virtual_pkg: None,
             implement: None,
             overrides: None,
@@ -1009,5 +1010,629 @@ mod tests {
                     .iter()
                     .any(|arg| arg.starts_with("-why3") || arg == "-proof-report-output-path")
         }));
+    }
+
+    fn dep_edge(alias: &str) -> DepEdge {
+        DepEdge {
+            short_alias: alias.into(),
+            import_all: false,
+            kind: TargetKind::Source,
+        }
+    }
+
+    fn native_link_config(
+        cc_flags: Option<&str>,
+        cc_link_flags: Option<&str>,
+    ) -> moonutil::package::Link {
+        moonutil::package::Link {
+            extra: Default::default(),
+            wasm: None,
+            wasm_gc: None,
+            js: None,
+            native: Some(moonutil::package::NativeLinkConfig {
+                extra: Default::default(),
+                exports: None,
+                cc: None,
+                cc_flags: cc_flags.map(str::to_string),
+                cc_link_flags: cc_link_flags.map(str::to_string),
+                stub_cc: None,
+                stub_cc_flags: None,
+            }),
+        }
+    }
+
+    fn assert_flags_after_objects_and_archives(args: &[String], expected_flags: &[&str]) {
+        let flag_pos = args
+            .windows(expected_flags.len())
+            .position(|window| {
+                window
+                    .iter()
+                    .map(String::as_str)
+                    .eq(expected_flags.iter().copied())
+            })
+            .unwrap_or_else(|| {
+                panic!("expected contiguous link flags {expected_flags:?} in {args:?}")
+            });
+        let last_input_pos = args
+            .iter()
+            .enumerate()
+            .filter(|(_, arg)| {
+                let path = Path::new(arg);
+                matches!(
+                    path.extension().and_then(|ext| ext.to_str()),
+                    Some("o" | "obj" | "a" | "lib")
+                ) && !arg.ends_with("libbacktrace.a")
+            })
+            .map(|(index, _)| index)
+            .max()
+            .unwrap_or_else(|| panic!("expected object/archive inputs in {args:?}"));
+        assert!(
+            flag_pos > last_input_pos,
+            "transitive native-link-flags at index {flag_pos} must follow objects/archives (last at {last_input_pos}) in {args:?}"
+        );
+    }
+
+    #[test]
+    fn transitive_native_link_flags_preserve_order_multiplicity_and_locality() {
+        use crate::{
+            build_plan::BuildAction,
+            intent::UserIntent,
+            model::{NativeBackendMode, NativeLinkArg},
+        };
+
+        let module_source = ModuleSource::local_path(
+            "test/native_flags"
+                .parse::<ModuleName>()
+                .expect("test module should parse"),
+            PathBuf::from("."),
+            DEFAULT_VERSION.clone(),
+        )
+        .expect("test module should have a valid version");
+        let (modules, module) =
+            ModuleDependencyGraph::only_one_module(module_source.clone(), moon_mod());
+        let mut packages = DiscoverResult::default();
+        packages.test_register_module(module, moon_mod());
+
+        let mut lib_sqlite_pkg = package(module, &module_source, "lib_sqlite", false, false);
+        lib_sqlite_pkg.c_stub_files = vec![PathBuf::from("lib_sqlite/sqlite_stub.c")];
+        lib_sqlite_pkg.raw.native_link_flags =
+            Some(vec!["-lsqlite3".to_string(), "-pthread".to_string()]);
+        let lib_sqlite = packages.test_add_package(
+            module,
+            PackagePath::new("lib_sqlite").expect("package path should parse"),
+            lib_sqlite_pkg,
+        );
+
+        let mut mid_lib_pkg = package(module, &module_source, "mid_lib", false, false);
+        mid_lib_pkg.c_stub_files = vec![PathBuf::from("mid_lib/mid_stub.c")];
+        mid_lib_pkg.raw.native_link_flags = Some(vec![
+            "-Wl,--start-group".to_string(),
+            "-la".to_string(),
+            "-lb".to_string(),
+            "-Wl,--end-group".to_string(),
+            "-la".to_string(),
+        ]);
+        mid_lib_pkg.raw.link = Some(native_link_config(Some("-DMID_CC_LOCAL"), None));
+        let mid_lib = packages.test_add_package(
+            module,
+            PackagePath::new("mid_lib").expect("package path should parse"),
+            mid_lib_pkg,
+        );
+
+        let mut app_exe_pkg = package(module, &module_source, "app_exe", false, true);
+        app_exe_pkg.raw.link = Some(native_link_config(Some("-DAPP_CC_LOCAL"), None));
+        let app_exe = packages.test_add_package(
+            module,
+            PackagePath::new("app_exe").expect("package path should parse"),
+            app_exe_pkg,
+        );
+
+        let test_harness_pkg = package(module, &module_source, "test_harness", false, false);
+        let test_harness = packages.test_add_package(
+            module,
+            PackagePath::new("test_harness").expect("package path should parse"),
+            test_harness_pkg,
+        );
+
+        let mut unrelated_pkg = package(module, &module_source, "unrelated_lib", false, false);
+        unrelated_pkg.raw.native_link_flags = Some(vec!["-lunrelated".to_string()]);
+        let unrelated_lib = packages.test_add_package(
+            module,
+            PackagePath::new("unrelated_lib").expect("package path should parse"),
+            unrelated_pkg,
+        );
+
+        let mut relationship = PackageRelations::default();
+        let lib_sqlite_src = lib_sqlite.build_target(TargetKind::Source);
+        let lib_sqlite_bb = lib_sqlite.build_target(TargetKind::BlackboxTest);
+        let mid_lib_src = mid_lib.build_target(TargetKind::Source);
+        let app_exe_src = app_exe.build_target(TargetKind::Source);
+        let harness_src = test_harness.build_target(TargetKind::Source);
+        let harness_inline = test_harness.build_target(TargetKind::InlineTest);
+        let harness_bb = test_harness.build_target(TargetKind::BlackboxTest);
+        let unrelated_src = unrelated_lib.build_target(TargetKind::Source);
+
+        relationship
+            .dep_graph
+            .add_edge(mid_lib_src, lib_sqlite_src, dep_edge("lib_sqlite"));
+        relationship
+            .dep_graph
+            .add_edge(app_exe_src, mid_lib_src, dep_edge("mid_lib"));
+        relationship
+            .dep_graph
+            .add_edge(harness_src, mid_lib_src, dep_edge("mid_lib"));
+        relationship
+            .dep_graph
+            .add_edge(harness_inline, mid_lib_src, dep_edge("mid_lib"));
+        relationship
+            .dep_graph
+            .add_edge(harness_bb, harness_src, dep_edge("test_harness"));
+        relationship
+            .dep_graph
+            .add_edge(harness_bb, mid_lib_src, dep_edge("mid_lib"));
+        relationship
+            .dep_graph
+            .add_edge(lib_sqlite_bb, lib_sqlite_src, dep_edge("lib_sqlite"));
+        relationship.dep_graph.add_node(unrelated_src);
+
+        let mut module_dirs = DirSyncResult::default();
+        module_dirs.insert(module, PathBuf::from("."));
+        let resolved = ResolvedProject {
+            discovered: crate::resolve::DiscoveredProject {
+                module_graph: modules,
+                module_dirs,
+                pkg_dirs: packages,
+                enable_coverage: false,
+            },
+            package_relations: moonutil::target::TargetBackend::all()
+                .iter()
+                .map(|&b| (b, relationship.clone()))
+                .collect(),
+        };
+
+        let expected_flags = [
+            "-Wl,--start-group",
+            "-la",
+            "-lb",
+            "-Wl,--end-group",
+            "-la",
+            "-lsqlite3",
+            "-pthread",
+        ];
+        let expected_link_args: Vec<NativeLinkArg> = expected_flags
+            .iter()
+            .map(|flag| NativeLinkArg::Opaque((*flag).to_string()))
+            .collect();
+
+        // Building library packages with `native-link-flags` must never schedule
+        // executable link actions.
+        for lib_pkg in [lib_sqlite, unrelated_lib] {
+            let mut artifacts = Vec::new();
+            UserIntent::Build(lib_pkg).append_artifacts(
+                &resolved,
+                &mut artifacts,
+                &UserLog::new(log::LevelFilter::Off),
+                &InputDirective::default(),
+                TargetBackend::Native,
+            );
+            assert_eq!(
+                artifacts,
+                vec![ArtifactKey::CoreIr {
+                    package: lib_pkg,
+                    target_kind: TargetKind::Source,
+                }]
+            );
+            let backend = BackendConfig::Native {
+                direct_object_candidate: None,
+                collect_ref_cycle: false,
+                allocator: moonutil::compiler_flags::NativeAllocator::System,
+                compiler_paths: moonutil::compiler_flags::CompilerPaths::from_moon_dirs(),
+            };
+            let configuration =
+                crate::BuildConfiguration::new(backend.target_backend(), OptLevel::Debug);
+            let config = CompileConfig::new(
+                configuration,
+                backend,
+                RunMode::Build,
+                ArtifactPathResolver::new(
+                    TargetLayout::new(
+                        PathBuf::from("_build"),
+                        TargetLayoutMode::Mono {
+                            main_module: module_source.clone(),
+                        },
+                        configuration,
+                        RunMode::Build,
+                    ),
+                    None,
+                ),
+            );
+            let plan = build_plan(
+                &resolved,
+                &config,
+                artifacts.into_iter(),
+                &InputDirective::default(),
+                None,
+                &UserLog::new(log::LevelFilter::Off),
+            )
+            .expect("library build should plan");
+            assert!(
+                !plan.all_actions().any(|action| matches!(
+                    action,
+                    crate::build_plan::BuildPlanActionKey::Backend(BuildPlanNode::MakeExecutable(
+                        _
+                    ))
+                )),
+                "library package must not produce a MakeExecutable action"
+            );
+        }
+
+        // Verify propagation on Generated-C Native, Direct-Object Native, and LLVM.
+        let modes = [
+            (
+                BackendConfig::Native {
+                    direct_object_candidate: None,
+                    collect_ref_cycle: false,
+                    allocator: moonutil::compiler_flags::NativeAllocator::System,
+                    compiler_paths: moonutil::compiler_flags::CompilerPaths::from_moon_dirs(),
+                },
+                false,
+            ),
+            (
+                BackendConfig::Native {
+                    direct_object_candidate: Some(DirectObjectTarget::X86_64UnknownLinuxGnu),
+                    collect_ref_cycle: false,
+                    allocator: moonutil::compiler_flags::NativeAllocator::System,
+                    compiler_paths: moonutil::compiler_flags::CompilerPaths::from_moon_dirs(),
+                },
+                true,
+            ),
+            (
+                BackendConfig::Llvm {
+                    allocator: moonutil::compiler_flags::NativeAllocator::System,
+                    compiler_paths: moonutil::compiler_flags::CompilerPaths::from_moon_dirs(),
+                },
+                false,
+            ),
+        ];
+
+        for (backend, direct_object_candidate) in modes {
+            let configuration =
+                crate::BuildConfiguration::new(backend.target_backend(), OptLevel::Debug);
+            let config = CompileConfig::new(
+                configuration,
+                backend,
+                RunMode::Build,
+                ArtifactPathResolver::new(
+                    TargetLayout::new(
+                        PathBuf::from("_build"),
+                        TargetLayoutMode::Mono {
+                            main_module: module_source.clone(),
+                        },
+                        configuration,
+                        RunMode::Build,
+                    ),
+                    None,
+                ),
+            );
+
+            for (target, expected_own_cc_flags, expect_direct_object) in [
+                (app_exe_src, vec!["-DAPP_CC_LOCAL".to_string()], false),
+                (harness_inline, Vec::new(), direct_object_candidate),
+                (harness_bb, Vec::new(), direct_object_candidate),
+            ] {
+                let artifact = ArtifactKey::Executable {
+                    package: target.package,
+                    target_kind: target.kind,
+                };
+                let plan = build_plan(
+                    &resolved,
+                    &config,
+                    std::iter::once(artifact.clone()),
+                    &InputDirective::default(),
+                    None,
+                    &UserLog::new(log::LevelFilter::Off),
+                )
+                .expect("native target should plan");
+
+                if expect_direct_object {
+                    assert!(
+                        matches!(
+                            plan.backend_plan().native_mode(),
+                            NativeBackendMode::DirectObject(_)
+                        ),
+                        "transitive native-link-flags alone must not disable direct-object output"
+                    );
+                }
+
+                let BuildAction::MakeExecutable { info, .. } = plan
+                    .backend_plan()
+                    .action(BuildPlanNode::MakeExecutable(target))
+                else {
+                    panic!("expected MakeExecutable action for {target:?}");
+                };
+                assert_eq!(info.link_args, expected_link_args);
+                assert_eq!(info.native.cc_flags, expected_own_cc_flags);
+
+                let execution_plan = lower_build_plan(&resolved, &plan, &config, &[])
+                    .expect("native target should lower");
+                let exe_action_id = execution_plan
+                    .action_ids()
+                    .find(|&id| {
+                        execution_plan.action(id).outputs().iter().any(|out| {
+                            execution_plan
+                                .declared_output(out)
+                                .and_then(|decl| decl.artifact())
+                                == Some(&artifact)
+                        })
+                    })
+                    .expect("execution plan should include MakeExecutable action");
+                let exe_action = execution_plan.action(exe_action_id);
+                assert!(
+                    !exe_action.is_cache_eligible(),
+                    "opaque transitive native-link-flags must opt out of global caching"
+                );
+                let args = exe_action.command().args();
+                assert_flags_after_objects_and_archives(args, &expected_flags);
+                assert!(!args.iter().any(|arg| arg == "-lunrelated"), "{args:?}");
+                assert!(!args.iter().any(|arg| arg == "-DMID_CC_LOCAL"), "{args:?}");
+                if target != app_exe_src {
+                    assert!(!args.iter().any(|arg| arg == "-DAPP_CC_LOCAL"), "{args:?}");
+                }
+            }
+
+            // A library's own blackbox test depends on its Source target, so it
+            // must receive its `native-link-flags` exactly once (never duplicated).
+            let bb_plan = build_plan(
+                &resolved,
+                &config,
+                std::iter::once(ArtifactKey::Executable {
+                    package: lib_sqlite,
+                    target_kind: TargetKind::BlackboxTest,
+                }),
+                &InputDirective::default(),
+                None,
+                &UserLog::new(log::LevelFilter::Off),
+            )
+            .expect("lib_sqlite blackbox test should plan");
+            let BuildAction::MakeExecutable { info, .. } = bb_plan
+                .backend_plan()
+                .action(BuildPlanNode::MakeExecutable(lib_sqlite_bb))
+            else {
+                panic!("expected MakeExecutable for lib_sqlite blackbox test");
+            };
+            assert_eq!(
+                info.link_args,
+                vec![
+                    NativeLinkArg::Opaque("-lsqlite3".to_string()),
+                    NativeLinkArg::Opaque("-pthread".to_string()),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn transitive_native_link_flags_expand_build_vars_and_respect_diamond_order() {
+        use std::collections::HashMap;
+
+        use crate::{
+            build_plan::BuildAction,
+            model::NativeLinkArg,
+            prebuild::{LinkConfig, ModulePrebuildOutput, PrebuildOutput},
+        };
+
+        let root_source = ModuleSource::local_path(
+            "test/root"
+                .parse::<ModuleName>()
+                .expect("root module should parse"),
+            PathBuf::from("."),
+            DEFAULT_VERSION.clone(),
+        )
+        .expect("root module should have a valid version");
+        let dep_source = ModuleSource::local_path(
+            "vendor/sqlite"
+                .parse::<ModuleName>()
+                .expect("dep module should parse"),
+            PathBuf::from("vendor/sqlite"),
+            DEFAULT_VERSION.clone(),
+        )
+        .expect("dep module should have a valid version");
+        let (mut modules, root_module) =
+            ModuleDependencyGraph::only_one_module(root_source.clone(), moon_mod());
+        let mut dep_mod = moon_mod();
+        dep_mod.name = "vendor/sqlite".to_string();
+        let dep_module = modules.add_module(dep_source.clone(), std::sync::Arc::new(dep_mod));
+
+        let mut packages = DiscoverResult::default();
+        packages.test_register_module(root_module, moon_mod());
+        packages.test_register_module(dep_module, moon_mod());
+
+        let mut base_pkg = package(dep_module, &dep_source, "base", false, false);
+        base_pkg.raw.native_link_flags = Some(vec![
+            "-L${build.SQLITE_LIB_DIR}".to_string(),
+            "-lsqlite3".to_string(),
+        ]);
+        let lib_base = packages.test_add_package(
+            dep_module,
+            PackagePath::new("base").expect("package path should parse"),
+            base_pkg,
+        );
+
+        let mut b_pkg = package(root_module, &root_source, "lib_b", false, false);
+        b_pkg.raw.native_link_flags = Some(vec!["-lb".to_string()]);
+        let lib_b = packages.test_add_package(
+            root_module,
+            PackagePath::new("lib_b").expect("package path should parse"),
+            b_pkg,
+        );
+
+        let mut c_pkg = package(root_module, &root_source, "lib_c", false, false);
+        c_pkg.raw.native_link_flags = Some(vec!["-lc".to_string()]);
+        let lib_c = packages.test_add_package(
+            root_module,
+            PackagePath::new("lib_c").expect("package path should parse"),
+            c_pkg,
+        );
+
+        let mut app_pkg = package(root_module, &root_source, "app", false, true);
+        app_pkg.raw.link = Some(native_link_config(None, Some("-lapp_cc")));
+        app_pkg.raw.native_link_flags = Some(vec!["-lapp_native".to_string()]);
+        let app = packages.test_add_package(
+            root_module,
+            PackagePath::new("app").expect("package path should parse"),
+            app_pkg,
+        );
+
+        let mut empty_app_pkg = package(root_module, &root_source, "empty_app", false, true);
+        empty_app_pkg.raw.native_link_flags = Some(Vec::new());
+        let empty_app = packages.test_add_package(
+            root_module,
+            PackagePath::new("empty_app").expect("package path should parse"),
+            empty_app_pkg,
+        );
+
+        let mut relationship = PackageRelations::default();
+        let base_src = lib_base.build_target(TargetKind::Source);
+        let b_src = lib_b.build_target(TargetKind::Source);
+        let c_src = lib_c.build_target(TargetKind::Source);
+        let app_src = app.build_target(TargetKind::Source);
+        let empty_src = empty_app.build_target(TargetKind::Source);
+        relationship
+            .dep_graph
+            .add_edge(b_src, base_src, dep_edge("base"));
+        relationship
+            .dep_graph
+            .add_edge(c_src, base_src, dep_edge("base"));
+        relationship
+            .dep_graph
+            .add_edge(app_src, b_src, dep_edge("lib_b"));
+        relationship
+            .dep_graph
+            .add_edge(app_src, c_src, dep_edge("lib_c"));
+        relationship.dep_graph.add_node(empty_src);
+
+        let mut module_dirs = DirSyncResult::default();
+        module_dirs.insert(root_module, PathBuf::from("."));
+        module_dirs.insert(dep_module, PathBuf::from("vendor/sqlite"));
+        let resolved = ResolvedProject {
+            discovered: crate::resolve::DiscoveredProject {
+                module_graph: modules,
+                module_dirs,
+                pkg_dirs: packages,
+                enable_coverage: false,
+            },
+            package_relations: moonutil::target::TargetBackend::all()
+                .iter()
+                .map(|&b| (b, relationship.clone()))
+                .collect(),
+        };
+
+        let prebuild = PrebuildOutput {
+            module_outputs: HashMap::from([(
+                dep_module,
+                ModulePrebuildOutput {
+                    rerun_if: Vec::new(),
+                    vars: HashMap::from([(
+                        "SQLITE_LIB_DIR".to_string(),
+                        "/opt/my sqlite/lib".to_string(),
+                    )]),
+                },
+            )]),
+            package_configs: HashMap::from([(
+                app,
+                LinkConfig {
+                    package: "test/root/app".to_string(),
+                    link_flags: None,
+                    link_libs: vec!["prebuild_tail".to_string()],
+                    link_search_paths: Vec::new(),
+                },
+            )]),
+        };
+
+        let backend = BackendConfig::Native {
+            direct_object_candidate: None,
+            collect_ref_cycle: false,
+            allocator: moonutil::compiler_flags::NativeAllocator::System,
+            compiler_paths: moonutil::compiler_flags::CompilerPaths::from_moon_dirs(),
+        };
+        let configuration =
+            crate::BuildConfiguration::new(backend.target_backend(), OptLevel::Debug);
+        let config = CompileConfig::new(
+            configuration,
+            backend,
+            RunMode::Build,
+            ArtifactPathResolver::new(
+                TargetLayout::new(
+                    PathBuf::from("_build"),
+                    TargetLayoutMode::Mono {
+                        main_module: root_source,
+                    },
+                    configuration,
+                    RunMode::Build,
+                ),
+                None,
+            ),
+        );
+
+        let plan = build_plan(
+            &resolved,
+            &config,
+            std::iter::once(ArtifactKey::Executable {
+                package: app,
+                target_kind: TargetKind::Source,
+            }),
+            &InputDirective::default(),
+            Some(&prebuild),
+            &UserLog::new(log::LevelFilter::Off),
+        )
+        .expect("diamond native app should plan");
+        let BuildAction::MakeExecutable { info, .. } = plan
+            .backend_plan()
+            .action(BuildPlanNode::MakeExecutable(app_src))
+        else {
+            panic!("expected MakeExecutable for app");
+        };
+        assert_eq!(
+            info.link_args,
+            vec![
+                NativeLinkArg::Opaque("-lapp_cc".to_string()),
+                NativeLinkArg::Opaque("-lapp_native".to_string()),
+                NativeLinkArg::Opaque("-lc".to_string()),
+                NativeLinkArg::Opaque("-lb".to_string()),
+                NativeLinkArg::Opaque("-L/opt/my sqlite/lib".to_string()),
+                NativeLinkArg::Opaque("-lsqlite3".to_string()),
+                NativeLinkArg::Library("prebuild_tail".to_string()),
+            ]
+        );
+
+        let empty_artifact = ArtifactKey::Executable {
+            package: empty_app,
+            target_kind: TargetKind::Source,
+        };
+        let empty_plan = build_plan(
+            &resolved,
+            &config,
+            std::iter::once(empty_artifact.clone()),
+            &InputDirective::default(),
+            None,
+            &UserLog::new(log::LevelFilter::Off),
+        )
+        .expect("empty native-link-flags app should plan");
+        let empty_exec = lower_build_plan(&resolved, &empty_plan, &config, &[])
+            .expect("empty native-link-flags app should lower");
+        let empty_exe_id = empty_exec
+            .action_ids()
+            .find(|&id| {
+                empty_exec.action(id).outputs().iter().any(|out| {
+                    empty_exec
+                        .declared_output(out)
+                        .and_then(|decl| decl.artifact())
+                        == Some(&empty_artifact)
+                })
+            })
+            .expect("execution plan should include empty_app MakeExecutable action");
+        assert!(
+            empty_exec.action(empty_exe_id).is_cache_eligible(),
+            "empty native-link-flags list must keep MakeExecutable cache-eligible"
+        );
     }
 }

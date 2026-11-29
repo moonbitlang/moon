@@ -255,6 +255,11 @@ pub struct MoonPkgJSON {
     #[schemars(rename = "native-stub")]
     pub native_stub: Option<Vec<String>>,
 
+    /// Native linker flags propagated to downstream native links.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "native-link-flags", alias = "native_link_flags")]
+    pub native_link_flags: Option<Vec<String>>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(alias = "virtual")]
     #[schemars(rename = "virtual")]
@@ -656,6 +661,7 @@ pub struct MoonPkg {
     pub supported_targets: IndexSet<TargetBackend>,
 
     pub native_stub: Option<Vec<String>>,
+    pub native_link_flags: Option<Vec<String>>,
 
     pub virtual_pkg: Option<VirtualPkg>,
     pub implement: Option<String>,
