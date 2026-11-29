@@ -56,15 +56,21 @@ fn assert_link_action_flags(
                 .eq(expected_flags.iter().copied())
         })
         .unwrap_or_else(|| panic!("expected contiguous link flags {expected_flags:?} in {args:?}"));
-    let last_input_pos = args
+    let input_end = args
+        .iter()
+        .position(|arg| arg == "/link")
+        .unwrap_or(args.len());
+    let last_input_pos = args[..input_end]
         .iter()
         .enumerate()
         .filter(|(_, arg)| {
             let path = Path::new(arg);
-            matches!(
-                path.extension().and_then(|ext| ext.to_str()),
-                Some("o" | "obj" | "a" | "lib")
-            ) && !arg.ends_with("libbacktrace.a")
+            !arg.starts_with('-')
+                && !arg.ends_with("libbacktrace.a")
+                && matches!(
+                    path.extension().and_then(|ext| ext.to_str()),
+                    Some("o" | "obj" | "a" | "lib")
+                )
         })
         .map(|(index, _)| index)
         .max()
