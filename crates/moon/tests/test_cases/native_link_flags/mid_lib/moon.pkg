@@ -1,0 +1,8 @@
+import {
+  "username/native_link_flags/lib_sqlite",
+}
+
+options(
+  "native-stub": ["mid_stub.c"],
+  "native-link-flags": ["-Wl,--start-group", "-la", "-lb", "-Wl,--end-group", "-la"],
+)

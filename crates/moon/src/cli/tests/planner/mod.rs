@@ -23,6 +23,7 @@ mod core_project;
 mod dummy_core_planning;
 mod fixture;
 mod foreign_library_planning;
+mod native_link_flags_planning;
 mod package_filter_planning;
 mod path_filter_planning;
 mod profile_planning;

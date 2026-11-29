@@ -1,0 +1,4 @@
+options(
+  "native-stub": ["sqlite_stub.c"],
+  "native-link-flags": ["-lsqlite3", "-pthread"],
+)

@@ -498,8 +498,7 @@ the package that declares them. `cc-link-flags` apply only to linking that
 package, whereas `native-link-flags` propagate transitively from reachable
 packages to final native links without forcing generated-C fallback. The package's native settings are resolved once during planning
 and shared by its compilation and linking actions.
-If any selected executable package sets these flags, Moon uses the generated-C native backend
-instead of direct object output so the configured flags are not skipped.
+On an otherwise eligible direct-object build, setting `link.native.cc-flags` on a selected executable or foreign library selects generated C for the plan so the configured flags are not skipped.
 This native payload form is currently selected once per Build Plan, so one such package makes every
 selected executable in that plan use generated C. Runtime and C-stub products can be shared
 within that payload mode; their compiler bindings remain independent.

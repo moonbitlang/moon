@@ -1,0 +1,9 @@
+import {
+  "username/native_link_flags/mid_lib",
+}
+
+pkgtype(kind: "executable")
+
+options(
+  link: { "native": { "cc-flags": "-DAPP_CC_LOCAL" } },
+)
