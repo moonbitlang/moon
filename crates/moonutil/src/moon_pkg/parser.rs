@@ -24,7 +24,7 @@ use crate::target::TargetBackend;
 use super::lexer::{Token, TokenKind};
 use anyhow::anyhow;
 use serde_json_lenient::{Map, Number, Value, json};
-use std::{cell::Cell, fmt, ops::Range};
+use std::{cell::Cell, collections::BTreeMap, fmt, ops::Range};
 
 /// Parser for MoonPkg DSL
 pub struct Parser {
@@ -110,17 +110,6 @@ impl Parser {
         self.index.set(self.index.get() + 1)
     }
 
-    /// Parse an identifier token
-    fn parse_id(&self) -> Result<String, ParseError> {
-        match self.peek() {
-            Token::LIDENT((_, s)) => {
-                self.skip();
-                Ok(s.clone())
-            }
-            other => Err(ParseError::UnexpectedToken(other.clone())),
-        }
-    }
-
     fn parse_string(&self) -> Result<String, ParseError> {
         match self.peek() {
             Token::STRING((_, s)) => {
@@ -197,8 +186,8 @@ impl Parser {
         Ok((key, value))
     }
 
-    fn parse_map(&self) -> Result<Value, ParseError> {
-        let elems = self.surround_series(
+    fn parse_map_entries(&self) -> Result<Vec<(String, Value, lexer::Loc)>, ParseError> {
+        self.surround_series(
             TokenKind::LBRACE,
             TokenKind::RBRACE,
             TokenKind::COMMA,
@@ -207,15 +196,20 @@ impl Parser {
                 let (key, value) = s.parse_map_elem()?;
                 Ok((key, value, loc))
             },
-        )?;
-        Self::unique_object(elems)
+        )
     }
 
-    fn unique_object(entries: Vec<(String, Value, lexer::Loc)>) -> Result<Value, ParseError> {
+    fn unique_object(
+        entries: Vec<(String, Value, lexer::Loc)>,
+        mut key_ranges: Option<&mut BTreeMap<String, lexer::Loc>>,
+    ) -> Result<Value, ParseError> {
         let mut object = Map::new();
         for (key, value, loc) in entries {
             if object.insert(key.clone(), value).is_some() {
                 return Err(ParseError::DuplicateKey { key, loc });
+            }
+            if let Some(ranges) = key_ranges.as_deref_mut() {
+                ranges.insert(key, loc);
             }
         }
         Ok(Value::Object(object))
@@ -241,7 +235,7 @@ impl Parser {
     fn parse_expr(&self) -> Result<Value, ParseError> {
         match self.peek() {
             Token::LBRACKET(_) => self.parse_array(),
-            Token::LBRACE(_) => self.parse_map(),
+            Token::LBRACE(_) => Self::unique_object(self.parse_map_entries()?, None),
             Token::TRUE(_) => {
                 self.skip();
                 Ok(json!(true))
@@ -259,9 +253,8 @@ impl Parser {
         }
     }
 
-    fn parse_apply(&self) -> Result<(String, Value), ParseError> {
-        let func_name = self.parse_id()?;
-        let args = self.surround_series(
+    fn parse_arguments(&self) -> Result<Vec<(String, Value, lexer::Loc)>, ParseError> {
+        self.surround_series(
             TokenKind::LPAREN,
             TokenKind::RPAREN,
             TokenKind::COMMA,
@@ -282,23 +275,7 @@ impl Parser {
                     (other, _) => Err(ParseError::UnexpectedToken(other.clone())),
                 }
             },
-        )?;
-        Ok((func_name, Self::unique_object(args)?))
-    }
-
-    /// Leave this wrapper for clarity
-    fn parse_apply_statement(&self) -> Result<(String, Value), ParseError> {
-        self.parse_apply()
-    }
-
-    fn parse_assign_statement(&self) -> Result<(String, Value), ParseError> {
-        let key = self.parse_id()?;
-        let Token::EQUAL(_) = self.peek() else {
-            return Err(ParseError::UnexpectedToken(self.peek().clone()));
-        };
-        self.skip();
-        let value = self.parse_expr()?;
-        Ok((key, value))
+        )
     }
 
     /// Evaluate a target-only cfg expression to its exact set of backends.
@@ -504,33 +481,43 @@ impl Parser {
         Value::Object(object)
     }
 
-    fn parse_statement(&self) -> Result<(String, Value), ParseError> {
+    fn parse_statement(
+        &self,
+        option_keys: &mut BTreeMap<String, lexer::Loc>,
+    ) -> Result<(String, Value), ParseError> {
         match self.peek() {
             Token::IMPORT(_) => self.parse_import_statement(None),
             Token::CFG(_) => self.parse_conditional_import(),
-            Token::LIDENT(_) => {
-                if let Token::EQUAL(_) = self.peek_nth(1) {
-                    self.parse_assign_statement()
-                } else if let Token::LPAREN(_) = self.peek_nth(1) {
-                    self.parse_apply_statement()
-                } else {
-                    Err(ParseError::UnexpectedToken(self.peek().clone()))
-                }
+            name @ Token::LIDENT((_, key)) => {
+                self.skip();
+                let entries = match self.peek() {
+                    Token::LPAREN(_) => self.parse_arguments()?,
+                    Token::EQUAL(_) => {
+                        self.skip();
+                        if !matches!(self.peek(), Token::LBRACE(_)) {
+                            return Ok((key.clone(), self.parse_expr()?));
+                        }
+                        self.parse_map_entries()?
+                    }
+                    _ => return Err(ParseError::UnexpectedToken(name.clone())),
+                };
+                let key_ranges = (key == "options").then_some(option_keys);
+                Ok((key.clone(), Self::unique_object(entries, key_ranges)?))
             }
             other => Err(ParseError::UnexpectedToken(other.clone())),
         }
     }
 
-    fn parse_statements(&self) -> Result<Vec<(String, Value)>, ParseError> {
-        let mut statements = Vec::new();
+    fn parse_statements(&self) -> Result<Dsl, ParseError> {
+        let mut dsl = Dsl::default();
         while self.peek().kind() != TokenKind::EOF {
-            let stmt = self.parse_statement()?;
+            let stmt = self.parse_statement(&mut dsl.option_keys)?;
             if self.peek().kind() == TokenKind::SEMI {
                 self.skip();
             }
-            statements.push(stmt);
+            dsl.entries.push(stmt);
         }
-        Ok(statements)
+        Ok(dsl)
     }
 
     fn parse(tokens: Vec<Token>) -> Result<Dsl, ParseError> {
@@ -538,8 +525,7 @@ impl Parser {
             tokens,
             index: Cell::new(0),
         };
-        let entries = state.parse_statements()?;
-        Ok(Dsl { entries })
+        state.parse_statements()
     }
 }
 
@@ -846,6 +832,36 @@ f(
                     },
                 ),
             ],
+            option_keys: {
+                "formatter": Pos {
+                    line: 23,
+                    column: 3,
+                }..Pos {
+                    line: 23,
+                    column: 12,
+                },
+                "is_main": Pos {
+                    line: 15,
+                    column: 3,
+                }..Pos {
+                    line: 15,
+                    column: 12,
+                },
+                "pre-build": Pos {
+                    line: 16,
+                    column: 3,
+                }..Pos {
+                    line: 16,
+                    column: 14,
+                },
+                "supported-backends": Pos {
+                    line: 29,
+                    column: 3,
+                }..Pos {
+                    line: 29,
+                    column: 23,
+                },
+            },
         }
     "#]]
     .assert_debug_eq(&ast);
@@ -953,6 +969,7 @@ import "wbtest" {
                     ],
                 ),
             ],
+            option_keys: {},
         }
     "#]]
     .assert_debug_eq(&ast);
@@ -966,4 +983,47 @@ fn parse_reports_integer_overflow() {
         error.to_string(),
         format!("Parsing error: integer literal `{literal}` is out of range at line 1, column 16")
     );
+}
+
+#[test]
+fn option_key_ranges_cover_only_direct_key_tokens() {
+    for (statement, start, end) in [
+        (
+            r#"other(link: true); options(note: "日😀", link: {"link": false})"#,
+            40,
+            44,
+        ),
+        (
+            r#"options = {"note": "日😀", "link": {"nested": true}}"#,
+            26,
+            32,
+        ),
+    ] {
+        let dsl = parse(&format!(
+            "// link\r\n{statement}\nother(link: false, other_key: true)"
+        ))
+        .unwrap();
+        let range = dsl.option_key_range("link").unwrap();
+        assert_eq!((range.start.line, range.start.column), (2, start));
+        assert_eq!((range.end.line, range.end.column), (2, end));
+        assert!(dsl.option_key_range("nested").is_none());
+        assert!(dsl.option_key_range("other_key").is_none());
+    }
+}
+
+#[test]
+fn duplicate_option_keys_point_to_the_second_key() {
+    for (source, column) in [
+        (r#"options(note: "日😀", link: true, "link": false)"#, 33),
+        (
+            r#"options = {"note": "日😀", "link": true, "link": false}"#,
+            40,
+        ),
+    ] {
+        let error = parse(source).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("Parsing error: duplicate key `link` at line 1, column {column}")
+        );
+    }
 }

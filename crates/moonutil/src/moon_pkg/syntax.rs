@@ -16,12 +16,23 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-#[derive(Debug)]
+use super::lexer::Loc;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Default)]
 pub struct Dsl {
     pub(super) entries: Vec<(String, serde_json_lenient::Value)>,
+    pub(super) option_keys: BTreeMap<String, Loc>,
 }
 
 impl Dsl {
+    /// Range of the direct key token in `options(...)` or `options = {...}`,
+    /// including quotes when present. Repeated sections are rejected by manifest
+    /// validation; until then, a repeated key refers to its last occurrence.
+    pub fn option_key_range(&self, key: &str) -> Option<&Loc> {
+        self.option_keys.get(key)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&str, &serde_json_lenient::Value)> {
         self.entries.iter().map(|(k, v)| (k.as_str(), v))
     }
