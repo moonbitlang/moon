@@ -85,6 +85,40 @@ fn package_kind_warning_has_the_same_source_range_in_both_json_formats() {
 }
 
 #[test]
+fn check_json_keeps_a_manifest_warning_when_discovery_fails() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    // Reading this manifest reports the legacy link before validating local rules.
+    std::fs::write(
+        dir.join("moon.pkg"),
+        r#"options(link: {})
+rule(name: "duplicate", command: "first")
+rule(name: "duplicate", command: "second")
+"#,
+    )
+    .unwrap();
+
+    let result = moon_cmd(&dir)
+        .args(["check", "--json", "--quiet"])
+        .assert()
+        .failure()
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(report["status"], "failure");
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0]["error_code"], 27);
+    assert_eq!(diagnostics[0]["loc"], "1:9-1:13");
+    assert_eq!(report["summary"]["diagnostic_warnings"], 1);
+    assert!(report["messages"].as_array().unwrap().iter().any(|entry| {
+        entry["message"]
+            .as_str()
+            .unwrap()
+            .contains("Duplicate rule name `duplicate`")
+    }));
+}
+
+#[test]
 fn manifest_diagnostics_reach_build_commands() {
     let dir = TestDir::new_empty();
     std::fs::write(
