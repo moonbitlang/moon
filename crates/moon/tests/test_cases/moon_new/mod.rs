@@ -210,12 +210,7 @@ fn test_moon_new_rejects_invalid_pkg_id_project_names() {
             "moonbitlang".to_string(),
             format!("--name={name}"),
         ];
-        let stderr = get_err_stderr(&dir, args);
-
-        assert!(
-            stderr.contains("Names must match package id syntax"),
-            "stderr for {name:?}: {stderr}"
-        );
+        moon_cmd(&dir).args(args).assert().failure();
         assert!(!dir.join(path).exists());
     }
 }
@@ -269,62 +264,18 @@ fn test_moon_new_delegates_arguments_and_exit_status() {
 }
 
 #[test]
-fn test_moon_new_falls_back_to_a_minimal_runnable_project() {
+fn test_moon_new_reports_a_missing_generator() {
     let dir = TestDir::new_empty();
-    let toolchain = dir.join("sdk");
-    std::fs::create_dir(&toolchain).unwrap();
-
-    // Given an older SDK without the generator or runner, scaffolding must
-    // still produce only the three files needed for a runnable project.
     moon_cmd(&dir)
-        .env("MOON_TOOLCHAIN_ROOT", &toolchain)
-        .env("MOONRUN_OVERRIDE", toolchain.join("missing-moonrun"))
-        .args(["new", "hello", "--user", "moonbitlang"])
+        .env("MOON_TOOLCHAIN_ROOT", dir.join("old-sdk"))
+        .args(["new", "hello"])
         .assert()
-        .success();
-    let project = dir.join("hello");
-    let mut files = std::fs::read_dir(&project)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect::<Vec<_>>();
-    files.sort();
-    assert_eq!(files, ["main.mbt", "moon.mod", "moon.pkg"]);
-    assert_eq!(
-        read(project.join("moon.mod")),
-        "name = \"moonbitlang/hello\"\n"
-    );
-    assert_eq!(
-        read(project.join("moon.pkg")),
-        "pkgtype(kind: \"executable\")\n"
-    );
+        .failure()
+        .stderr_eq(snapbox::str![[r#"
+Error: Project generator missing at [..]/old-sdk/bin/moon_new.wasm. Update your MoonBit SDK to use `moon new`.
 
-    // Then the real compiler and runtime can run the root package directly.
-    moon_cmd(&project)
-        .args(["run", "."])
-        .assert()
-        .success()
-        .stdout_eq("Hello\n");
-}
-
-#[test]
-fn test_moon_new_fallback_does_not_overwrite_main() {
-    let dir = TestDir::new_empty();
-    let toolchain = dir.join("sdk");
-    let project = dir.join("hello");
-    std::fs::create_dir(&toolchain).unwrap();
-    std::fs::create_dir(&project).unwrap();
-    std::fs::write(project.join("main.mbt"), "// existing program\n").unwrap();
-
-    // Refusing an occupied entry point must leave both it and the project
-    // manifests untouched, rather than partially scaffolding over user code.
-    moon_cmd(&dir)
-        .env("MOON_TOOLCHAIN_ROOT", &toolchain)
-        .args(["new", "hello", "--user", "moonbitlang"])
-        .assert()
-        .failure();
-    assert_eq!(read(project.join("main.mbt")), "// existing program\n");
-    assert!(!project.join("moon.mod").exists());
-    assert!(!project.join("moon.pkg").exists());
+"#]]);
+    assert!(!dir.join("hello").exists());
 }
 
 #[test]
@@ -336,7 +287,7 @@ fn test_moon_new_reports_a_broken_bundled_generator() {
     std::fs::write(bin.join("moon_new.wasm"), b"invalid wasm").unwrap();
 
     // Use the real moonrun to prove an installed but invalid artifact fails
-    // without creating a project through the Rust fallback.
+    // before creating a project.
     moon_cmd(&dir)
         .env("MOON_TOOLCHAIN_ROOT", toolchain)
         .args(["new", "hello", "--user", "moonbitlang"])

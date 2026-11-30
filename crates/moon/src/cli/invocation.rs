@@ -189,19 +189,22 @@ fn select_command(raw_args: Vec<OsString>) -> Result<SelectedInvocation, clap::E
     }
     let external_cram = select_external_cram(&raw_args);
     // Clap validates only the Moon-owned prefix. Ask it to identify the
-    // command boundary too, since `testcli` can be an option value or a path
+    // command boundary too, since `new` or `testcli` can be an option value or a path
     // under another command. This also preserves non-UTF-8 paths in the prefix.
-    let testcli = raw_args
+    let opaque_tail = raw_args
         .iter()
         .enumerate()
         .skip(1)
-        .filter(|(_, arg)| *arg == OsStr::new("testcli"))
+        .filter(|(_, arg)| matches!(arg.to_str(), Some("testcli" | "new")))
         .find_map(|(index, _)| {
             let parsed = MoonBuildCli::try_parse_from(&raw_args[..=index]).ok()?;
-            matches!(parsed.subcommand, Some(MoonBuildSubcommands::TestCli))
-                .then_some((parsed, &raw_args[index + 1..]))
+            matches!(
+                parsed.subcommand,
+                Some(MoonBuildSubcommands::TestCli | MoonBuildSubcommands::New(_))
+            )
+            .then_some((parsed, &raw_args[index + 1..]))
         });
-    let (parsed, testcli_args) = match testcli {
+    let (parsed, forwarded_args) = match opaque_tail {
         Some((parsed, tail)) => (Ok(parsed), tail),
         None => (MoonBuildCli::try_parse_from(&raw_args), [].as_slice()),
     };
@@ -237,7 +240,10 @@ fn select_command(raw_args: Vec<OsString>) -> Result<SelectedInvocation, clap::E
             json: false,
             no_path: false,
         })
-    } else if let Some(command) = subcommand {
+    } else if let Some(mut command) = subcommand {
+        if let MoonBuildSubcommands::New(new) = &mut command {
+            new.args = forwarded_args.to_vec();
+        }
         command
     } else {
         return Ok(SelectedInvocation::Help);
@@ -250,7 +256,7 @@ fn select_command(raw_args: Vec<OsString>) -> Result<SelectedInvocation, clap::E
             flags.trace,
             DelegatedInvocation::TestCli {
                 current_dir,
-                args: testcli_args.to_vec(),
+                args: forwarded_args.to_vec(),
             },
         ),
         MoonBuildSubcommands::External(args) => {

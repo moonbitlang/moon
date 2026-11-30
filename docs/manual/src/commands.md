@@ -95,16 +95,13 @@ This document contains the help content for the `moon` command-line program.
 
 Create a new MoonBit module
 
-**Usage:** `moon new [OPTIONS] <PATH>`
+The SDK's project generator handles all arguments after `new`. Run `moon new --help` to see the options supported by your SDK.
+
+**Usage:** `moon new [ARGS]...`
 
 ###### **Arguments:**
 
-* `<PATH>` — The path of the new project
-
-###### **Options:**
-
-* `--user <USER>` — The username of the module. Default to the logged-in username
-* `--name <NAME>` — The name of the module. Default to the last part of the path
+* `<ARGS>` — Arguments forwarded to the project generator
 
 
 

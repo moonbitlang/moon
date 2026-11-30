@@ -74,7 +74,7 @@ upgrade also performs its Windows executable recovery.
 
 The selector owns the interaction between Clap and compatibility grammar. It
 first selects executable-name and hidden-tool parsers, then parses ordinary
-Moon commands. For `testcli`, selection splits off the opaque `Vec<OsString>`
+Moon commands. For `new` and `testcli`, selection splits off the opaque `Vec<OsString>`
 tail and uses Clap to validate the Moon-owned prefix and identify the command
 boundary. A private artifact-handoff prefix is restricted to `moon run` and
 `moonx`; selection retains its path, and runtime opens it before applying `-C`.
@@ -95,6 +95,11 @@ option after that point belongs to the delegated executable. For example:
 
 `cram --help` remains Clap-rendered help for the Moon wrapper. Other cram
 parent flags and non-`test` subcommands belong to `moon-cram`.
+
+`new` passes every argument after the subcommand to the SDK's
+`bin/moon_new.wasm` through moonrun, including `--help` and literal `--`.
+Moon options such as `-C` go before `new`. An SDK missing the generator
+produces an error asking the user to update it.
 
 `testcli` always delegates, even with no arguments. It executes
 `moonrun <toolchain>/bin/mooncram.wasm -- <args>`, preserving argument order,

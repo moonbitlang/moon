@@ -269,7 +269,7 @@ fn dispatch(
             super::deps::install_cli(flags, command, output.user_log()).map(Into::into)
         }
         Whoami(command) => super::whoami::run_whoami(&flags, command).map(Into::into),
-        New(command) => super::new::run_new(&flags, command, output.user_log()),
+        New(command) => super::new::run_new(&flags, command),
         Publish(command) => {
             super::mooncake_adapter::publish_cli(flags, command, output.user_log()).map(Into::into)
         }
