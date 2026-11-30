@@ -37,6 +37,7 @@ mod lower_build;
 mod moonc_command;
 
 pub use crate::execution_plan::{LoweredCommand, LoweredCommandExecution, LoweredResponseFile};
+pub use moonc_command::prepare_moonc_process;
 
 use command::BuildCommand;
 use context::LoweringContext;

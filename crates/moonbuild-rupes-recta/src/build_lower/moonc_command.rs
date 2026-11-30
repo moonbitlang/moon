@@ -16,7 +16,11 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::{OsStr, OsString},
+    path::Path,
+    process::Command,
+};
 
 use super::{LoweredCommand, LoweredResponseFile, LoweringError};
 
@@ -33,31 +37,66 @@ pub(super) fn lower(
         .args()
         .split_first()
         .expect("moonc command builders always provide an executable");
-    if commandline.inline_command().len() < RESPONSE_FILE_THRESHOLD {
+    let Some(file) = response_file(commandline.inline_command(), response_args, primary_output)?
+    else {
         return Ok(commandline);
-    }
-
-    let content = encode(response_args)?;
-    let mut rsp_path = primary_output.as_os_str().to_owned();
-    rsp_path.push(".rsp");
-    let rsp_path = PathBuf::from(rsp_path);
-    let rsp_path_arg = dunce::simplified(&rsp_path).to_string_lossy();
+    };
+    let rsp_path_arg = dunce::simplified(&file.path).to_string_lossy();
     let command = moonutil::shlex::join_native(
         [executable.as_str(), "-rsp-file", rsp_path_arg.as_ref()].into_iter(),
     );
 
-    Ok(commandline.with_response_file(
-        command,
-        LoweredResponseFile {
-            path: rsp_path,
-            content,
-        },
-    ))
+    Ok(commandline.with_response_file(command, file))
+}
+
+/// Prepare a compiler process outside the build graph. The caller writes the
+/// returned response file before spawning the process.
+pub fn prepare_moonc_process(
+    program: &Path,
+    args: &[OsString],
+    primary_output: &Path,
+) -> Result<(Command, Option<LoweredResponseFile>), LoweringError> {
+    // Only sizing uses display strings. Inline execution preserves native paths.
+    let display_args: Vec<_> = std::iter::once(program.as_os_str())
+        .chain(args.iter().map(OsString::as_os_str))
+        .map(OsStr::to_string_lossy)
+        .collect();
+    let inline = moonutil::shlex::join_native(display_args.iter().map(|arg| arg.as_ref()));
+    let file = response_file(&inline, args, primary_output)?;
+    let mut command = Command::new(program);
+    if let Some(file) = &file {
+        command.arg("-rsp-file").arg(dunce::simplified(&file.path));
+    } else {
+        command.args(args);
+    }
+    Ok((command, file))
+}
+
+fn response_file(
+    inline: &str,
+    args: &[impl AsRef<OsStr>],
+    primary_output: &Path,
+) -> Result<Option<LoweredResponseFile>, LoweringError> {
+    if inline.len() < RESPONSE_FILE_THRESHOLD {
+        return Ok(None);
+    }
+    Ok(Some(LoweredResponseFile {
+        path: primary_output.with_added_extension("rsp"),
+        content: encode(args)?,
+    }))
 }
 
 /// Encode arguments in the line-based format accepted by `moonc -rsp-file`.
-fn encode(args: &[String]) -> Result<String, LoweringError> {
+fn encode(args: &[impl AsRef<OsStr>]) -> Result<String, LoweringError> {
+    let mut content = String::new();
     for (index, arg) in args.iter().enumerate() {
+        let arg = arg
+            .as_ref()
+            .to_str()
+            .ok_or(LoweringError::MooncResponseFile {
+                index,
+                reason: "the argument is not valid UTF-8",
+            })?;
         let reason = if arg.is_empty() {
             Some("the argument is empty")
         } else if arg.trim() != arg {
@@ -75,15 +114,59 @@ fn encode(args: &[String]) -> Result<String, LoweringError> {
         if let Some(reason) = reason {
             return Err(LoweringError::MooncResponseFile { index, reason });
         }
+        content.push_str(arg);
+        content.push('\n');
     }
-
-    Ok(format!("{}\n", args.join("\n")))
+    Ok(content)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::build_lower::LoweredCommandExecution;
+
+    #[test]
+    fn standalone_process_switches_at_the_rendered_command_limit() -> Result<(), LoweringError> {
+        let program = Path::new("moonc-prove");
+        let output = Path::new("report.json");
+        // The program and its separator also count toward the limit.
+        let padding = RESPONSE_FILE_THRESHOLD - "moonc-prove ".len();
+        let mut args = [OsString::from("x".repeat(padding - 1))];
+        let (command, file) = prepare_moonc_process(program, &args, output)?;
+        assert!(file.is_none());
+        assert!(command.get_args().eq(&args));
+
+        args[0].push("x");
+        let (command, file) = prepare_moonc_process(program, &args, output)?;
+        let file = file.expect("command at the threshold should use a response file");
+        assert_eq!(file.path, Path::new("report.json.rsp"));
+        assert!(
+            command
+                .get_args()
+                .eq([OsStr::new("-rsp-file"), file.path.as_os_str()])
+        );
+        assert_eq!(file.content, format!("{}\n", "x".repeat(padding)));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standalone_process_preserves_non_utf8_inline_arguments() -> Result<(), LoweringError> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = OsStr::from_bytes(b"file\xff");
+        let program = Path::new("moonc-prove");
+        let output = Path::new("report.json");
+        let (command, file) = prepare_moonc_process(program, &[path.to_owned()], output)?;
+        assert!(file.is_none());
+        assert!(command.get_args().eq([path]));
+
+        let args = ["x".repeat(RESPONSE_FILE_THRESHOLD).into(), path.to_owned()];
+        assert!(matches!(
+            prepare_moonc_process(program, &args, output),
+            Err(LoweringError::MooncResponseFile { index: 1, .. })
+        ));
+        Ok(())
+    }
 
     #[test]
     fn preserves_logical_args_while_selecting_execution_transport() {
