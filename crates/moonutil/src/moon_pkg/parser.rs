@@ -22,7 +22,7 @@ use crate::target::TargetBackend;
 use super::lexer::{Token, TokenKind};
 use anyhow::anyhow;
 use serde_json_lenient::{Map, Number, Value, json};
-use std::{cell::Cell, fmt};
+use std::{cell::Cell, fmt, ops::Range};
 
 /// Parser for MoonPkg DSL
 pub struct Parser<'src> {
@@ -88,7 +88,7 @@ impl Parser<'_> {
     fn unexpected(&self, token: &Token) -> ParseError {
         ParseError::UnexpectedToken {
             spelling: self.spelling(token).to_owned(),
-            loc: token.loc.clone(),
+            loc: lexer::source_loc(self.source, &token.bytes),
         }
     }
 
@@ -207,19 +207,25 @@ impl Parser<'_> {
             TokenKind::RBrace,
             TokenKind::Comma,
             |s| {
-                let loc = s.peek().loc.clone();
+                let bytes = s.peek().bytes.clone();
                 let (key, value) = s.parse_map_elem()?;
-                Ok((key, value, loc))
+                Ok((key, value, bytes))
             },
         )?;
-        Self::unique_object(elems)
+        self.unique_object(elems)
     }
 
-    fn unique_object(entries: Vec<(String, Value, lexer::Loc)>) -> Result<Value, ParseError> {
+    fn unique_object(
+        &self,
+        entries: Vec<(String, Value, Range<usize>)>,
+    ) -> Result<Value, ParseError> {
         let mut object = Map::new();
-        for (key, value, loc) in entries {
+        for (key, value, bytes) in entries {
             if object.insert(key.clone(), value).is_some() {
-                return Err(ParseError::DuplicateKey { key, loc });
+                return Err(ParseError::DuplicateKey {
+                    key,
+                    loc: lexer::source_loc(self.source, &bytes),
+                });
             }
         }
         Ok(Value::Object(object))
@@ -236,7 +242,7 @@ impl Parser<'_> {
             .or_else(|_| literal.parse::<u64>().map(Number::from))
             .map_err(|_| ParseError::IntegerOutOfRange {
                 literal: literal.clone(),
-                loc: self.peek().loc.clone(),
+                loc: lexer::source_loc(self.source, &self.peek().bytes),
             })?;
         self.skip();
         Ok(Value::Number(number))
@@ -272,7 +278,7 @@ impl Parser<'_> {
             |s| {
                 match (&s.peek().kind, &s.peek_nth(1).kind) {
                     (TokenKind::Ident(key) | TokenKind::String(key), TokenKind::Colon) => {
-                        let loc = s.peek().loc.clone();
+                        let bytes = s.peek().bytes.clone();
                         // skip label
                         s.skip();
                         let TokenKind::Colon = &s.peek().kind else {
@@ -281,13 +287,13 @@ impl Parser<'_> {
                         // skip ':'
                         s.skip();
                         let expr = s.parse_expr()?;
-                        Ok((key.clone(), expr, loc))
+                        Ok((key.clone(), expr, bytes))
                     }
                     _ => Err(s.unexpected(s.peek())),
                 }
             },
         )?;
-        Ok((func_name, Self::unique_object(args)?))
+        Ok((func_name, self.unique_object(args)?))
     }
 
     /// Leave this wrapper for clarity
@@ -323,12 +329,12 @@ impl Parser<'_> {
                     return Err(self.unexpected(self.peek()));
                 }
                 self.skip();
-                let loc = self.peek().loc.clone();
+                let token = self.peek();
                 let name = self.parse_string()?;
                 let target =
                     TargetBackend::str_to_backend(&name).map_err(|err| ParseError::InvalidCfg {
                         message: err.to_string(),
-                        loc,
+                        loc: lexer::source_loc(self.source, &token.bytes),
                     })?;
                 // Expand native to include LLVM before evaluating boolean conditions,
                 // matching source-file selection and the compiler's #cfg semantics.
@@ -349,7 +355,7 @@ impl Parser<'_> {
                 if op == "not" && args.len() != 1 {
                     return Err(ParseError::InvalidCfg {
                         message: "`not` requires exactly one cfg expression".to_owned(),
-                        loc: token.loc.clone(),
+                        loc: lexer::source_loc(self.source, &token.bytes),
                     });
                 }
                 Ok(TargetBackend::all()
@@ -370,7 +376,7 @@ impl Parser<'_> {
                      `all(...)`, `any(...)`, `not(...)`, `true`, or `false`",
                     self.spelling(token)
                 ),
-                loc: token.loc.clone(),
+                loc: lexer::source_loc(self.source, &token.bytes),
             }),
         }
     }
@@ -379,7 +385,7 @@ impl Parser<'_> {
         let cfg_token = self.peek();
         let mut targets = TargetBackend::all().to_vec();
         while self.peek().kind == TokenKind::Cfg {
-            let loc = self.peek().loc.clone();
+            let token = self.peek();
             self.skip();
             let args = self.surround_series(
                 TokenKind::LParen,
@@ -390,7 +396,7 @@ impl Parser<'_> {
             let [condition] = args.as_slice() else {
                 return Err(ParseError::InvalidCfg {
                     message: "`#cfg` requires exactly one cfg expression".to_owned(),
-                    loc,
+                    loc: lexer::source_loc(self.source, &token.bytes),
                 });
             };
             targets.retain(|backend| condition.contains(backend));
@@ -973,4 +979,17 @@ fn unexpected_string_shows_its_source_spelling() {
         error.to_string(),
         r#"Parsing error: unexpected token "x\u0041" at line 1, column 15"#
     );
+}
+
+#[test]
+fn duplicate_keys_report_the_repeated_key_after_unicode() {
+    for source in [
+        "options(\r\n  \"猫\": \"😀\", \"猫\": true)",
+        "options = {\r\n  \"猫\": \"😀\", \"猫\": true}",
+    ] {
+        assert_eq!(
+            parse(source).unwrap_err().to_string(),
+            "Parsing error: duplicate key `猫` at line 2, column 13",
+        );
+    }
 }

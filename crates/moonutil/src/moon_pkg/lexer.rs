@@ -46,12 +46,20 @@ impl Pos {
 /// Half-open range in source coordinates.
 pub type Loc = Range<Pos>;
 
+/// Resolve a diagnostic's byte range against the exact source that was tokenized.
+pub(super) fn source_loc(source: &str, bytes: &Range<usize>) -> Loc {
+    let mut pos = Pos { line: 1, column: 1 };
+    pos.advance(&source[..bytes.start]);
+    let start = pos;
+    pos.advance(&source[bytes.clone()]);
+    start..pos
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     pub kind: TokenKind,
     /// Half-open UTF-8 byte range for slicing the original input.
     pub bytes: Range<usize>,
-    pub loc: Loc,
 }
 
 #[derive(Logos, Debug, PartialEq, Clone)]
@@ -165,29 +173,27 @@ pub struct LexError {
 
 pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
     let mut tokens = Vec::new();
-    let mut pos = Pos { line: 1, column: 1 };
-    let mut offset = 0;
-    // Passing EOF through the same cursor counts trailing whitespace and comments.
-    let eof = (Ok(TokenKind::Eof), input.len()..input.len());
-    for (matched, span) in TokenKind::lexer(input).spanned().chain([eof]) {
-        let (kind, bytes) = match matched {
-            Ok(kind) => (Ok(kind), span),
-            Err(Some(escape)) => (Err(LexErrorKind::StringEscape), escape),
-            Err(None) if input[span.clone()].starts_with('"') => {
-                (Err(LexErrorKind::UnterminatedString), span.end..span.end)
+    for (matched, bytes) in TokenKind::lexer(input).spanned() {
+        let kind = matched.map_err(|escape| {
+            let (kind, bytes) = match escape {
+                Some(escape) => (LexErrorKind::StringEscape, escape),
+                None if input[bytes.clone()].starts_with('"') => {
+                    (LexErrorKind::UnterminatedString, bytes.end..bytes.end)
+                }
+                None => (LexErrorKind::UnrecognizedToken, bytes.clone()),
+            };
+            LexError {
+                kind,
+                loc: source_loc(input, &bytes),
+                bytes,
             }
-            Err(None) => (Err(LexErrorKind::UnrecognizedToken), span),
-        };
-        pos.advance(&input[offset..bytes.start]);
-        let start = pos;
-        pos.advance(&input[bytes.clone()]);
-        let loc = start..pos;
-        offset = bytes.end;
-        match kind {
-            Ok(kind) => tokens.push(Token { kind, bytes, loc }),
-            Err(kind) => return Err(LexError { kind, bytes, loc }),
-        }
+        })?;
+        tokens.push(Token { kind, bytes });
     }
+    tokens.push(Token {
+        kind: TokenKind::Eof,
+        bytes: input.len()..input.len(),
+    });
     Ok(tokens)
 }
 
@@ -195,13 +201,8 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
 fn describe_tokens(input: &str) -> String {
     use std::fmt::Write;
     let mut text = String::new();
-    for Token { kind, bytes, loc } in tokenize(input).unwrap() {
-        writeln!(
-            text,
-            "{kind:?} {bytes:?} {}:{}..{}:{}",
-            loc.start.line, loc.start.column, loc.end.line, loc.end.column,
-        )
-        .unwrap();
+    for Token { kind, bytes } in tokenize(input).unwrap() {
+        writeln!(text, "{kind:?} {bytes:?}").unwrap();
     }
     text
 }
@@ -230,47 +231,47 @@ options(
 
   "#;
     expect![[r#"
-        Import 0..6 1:1..1:7
-        LBrace 7..8 1:8..1:9
-        String("path/to/pkg1") 11..25 2:3..2:17
-        As 26..28 2:18..2:20
-        PackageName("path/alias") 29..40 2:21..2:32
-        Comma 40..41 2:32..2:33
-        String("path/to/pkg2") 44..58 3:3..3:17
-        As 59..61 3:18..3:20
-        PackageName("alias") 62..68 3:21..3:27
-        Comma 68..69 3:27..3:28
-        RBrace 70..71 4:1..4:2
-        Import 73..79 6:1..6:7
-        LBrace 80..81 6:8..6:9
-        String("path/to/pkg1") 84..98 7:3..7:17
-        Comma 98..99 7:17..7:18
-        RBrace 100..101 8:1..8:2
-        For 102..105 8:3..8:6
-        String("test") 106..112 8:7..8:13
-        Ident("warnings") 114..122 10:1..10:9
-        Equal 123..124 10:10..10:11
-        String("-fragile_match+all@deprecated_syntax") 125..163 10:12..10:50
-        Ident("options") 165..172 12:1..12:8
-        LParen 172..173 12:8..12:9
-        String("is_main") 176..185 13:3..13:12
-        Colon 185..186 13:12..13:13
-        True 187..191 13:14..13:18
-        Comma 191..192 13:18..13:19
-        Ident("formatter") 195..204 14:3..14:12
-        Colon 204..205 14:12..14:13
-        LBrace 206..207 14:14..14:15
-        String("ignore") 212..220 15:5..15:13
-        Colon 220..221 15:13..15:14
-        LBracket 222..223 15:15..15:16
-        String("file1.mbt") 230..241 16:7..16:18
-        Comma 241..242 16:18..16:19
-        RBracket 247..248 17:5..17:6
-        Comma 248..249 17:6..17:7
-        RBrace 252..253 18:3..18:4
-        Comma 253..254 18:4..18:5
-        RParen 255..256 19:1..19:2
-        Eof 260..260 21:3..21:3
+        Import 0..6
+        LBrace 7..8
+        String("path/to/pkg1") 11..25
+        As 26..28
+        PackageName("path/alias") 29..40
+        Comma 40..41
+        String("path/to/pkg2") 44..58
+        As 59..61
+        PackageName("alias") 62..68
+        Comma 68..69
+        RBrace 70..71
+        Import 73..79
+        LBrace 80..81
+        String("path/to/pkg1") 84..98
+        Comma 98..99
+        RBrace 100..101
+        For 102..105
+        String("test") 106..112
+        Ident("warnings") 114..122
+        Equal 123..124
+        String("-fragile_match+all@deprecated_syntax") 125..163
+        Ident("options") 165..172
+        LParen 172..173
+        String("is_main") 176..185
+        Colon 185..186
+        True 187..191
+        Comma 191..192
+        Ident("formatter") 195..204
+        Colon 204..205
+        LBrace 206..207
+        String("ignore") 212..220
+        Colon 220..221
+        LBracket 222..223
+        String("file1.mbt") 230..241
+        Comma 241..242
+        RBracket 247..248
+        Comma 248..249
+        RBrace 252..253
+        Comma 253..254
+        RParen 255..256
+        Eof 260..260
     "#]]
     .assert_eq(&describe_tokens(input));
 }
@@ -299,9 +300,9 @@ fn test_comment_lexing() {
     "pkg" // trailing comment
     "#;
     expect![[r#"
-        Import 30..36 3:5..3:11
-        String("pkg") 60..65 4:5..4:10
-        Eof 90..90 5:5..5:5
+        Import 30..36
+        String("pkg") 60..65
+        Eof 90..90
     "#]]
     .assert_eq(&describe_tokens(input));
 
@@ -309,9 +310,9 @@ fn test_comment_lexing() {
     let input = r#"import // comment
     "pkg""#;
     expect![[r#"
-        Import 0..6 1:1..1:7
-        String("pkg") 22..27 2:5..2:10
-        Eof 27..27 2:10..2:10
+        Import 0..6
+        String("pkg") 22..27
+        Eof 27..27
     "#]]
     .assert_eq(&describe_tokens(input));
 }
@@ -321,16 +322,16 @@ fn test_escape_sequences() {
     // Test all escape sequences: \n \t \r \f \b \\ \" \/ \uXXXX
     let input = r#""\n\t\f\b\r\\\"\/""#;
     expect![[r#"
-        String("\n\t\u{c}\u{8}\r\\\"/") 0..18 1:1..1:19
-        Eof 18..18 1:19..1:19
+        String("\n\t\u{c}\u{8}\r\\\"/") 0..18
+        Eof 18..18
     "#]]
     .assert_eq(&describe_tokens(input));
 
     // Test unicode escape \uXXXX
     let input = r#""\u0041\u2665\uFFFF""#;
     expect![[r#"
-        String("A♥\u{ffff}") 0..20 1:1..1:21
-        Eof 20..20 1:21..1:21
+        String("A♥\u{ffff}") 0..20
+        Eof 20..20
     "#]]
     .assert_eq(&describe_tokens(input));
 
@@ -388,11 +389,5 @@ fn source_spans_cover_unicode_and_trailing_trivia() {
     };
     assert_eq!(&source[string.bytes.clone()], r#""😀\n""#);
     assert_eq!(string.kind, TokenKind::String("😀\n".into()));
-    assert_eq!(
-        string.loc,
-        Pos { line: 2, column: 1 }..Pos { line: 2, column: 6 }
-    );
-    let end = Pos { line: 3, column: 2 };
-    assert_eq!(eof.loc, end..end);
     assert_eq!(eof.bytes, source.len()..source.len());
 }
