@@ -67,20 +67,20 @@ fn removed_package_name_is_unknown_and_does_not_select_an_executable() {
                 format!(r#"{{"name": {value}}}"#)
             };
             std::fs::write(&path, source).unwrap();
-            for warn_manifest_author in [true, false] {
+            for is_project_owned in [true, false] {
                 let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
                 let (package, _) = read_package_desc_file_from_path_with_supported_targets_decl(
                     &path,
                     &log,
                     true,
-                    warn_manifest_author,
+                    is_project_owned,
                 )
                 .unwrap();
                 assert!(!package.is_main);
                 assert!(!package.force_link);
                 let warnings = capture.take();
-                assert_eq!(warnings.len(), usize::from(warn_manifest_author));
-                if warn_manifest_author {
+                assert_eq!(warnings.len(), usize::from(is_project_owned));
+                if is_project_owned {
                     assert_eq!(
                         warnings[0].message,
                         format!("Unknown configuration key `name` in `{}`.", path.display())
@@ -130,17 +130,17 @@ fn unknown_package_keys_warn_without_rejecting_the_package() {
     ] {
         let path = dir.path().join(name);
         std::fs::write(&path, source).unwrap();
-        for warn_manifest_author in [true, false] {
+        for is_project_owned in [true, false] {
             let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
             read_package_desc_file_from_path_with_supported_targets_decl(
                 &path,
                 &log,
                 true,
-                warn_manifest_author,
+                is_project_owned,
             )
             .unwrap();
             let warnings = capture.take();
-            assert_eq!(warnings.len(), if warn_manifest_author { 11 } else { 0 });
+            assert_eq!(warnings.len(), if is_project_owned { 11 } else { 0 });
             for key in [
                 "future",
                 "bin-name",
@@ -154,7 +154,7 @@ fn unknown_package_keys_warn_without_rejecting_the_package() {
                 "import[0].future",
                 "pre-build[0].future",
             ] {
-                if warn_manifest_author {
+                if is_project_owned {
                     assert!(
                         warnings
                             .iter()
@@ -190,13 +190,13 @@ options(link: {"native": {
     ] {
         let path = dir.path().join(name);
         std::fs::write(&path, source).unwrap();
-        for warn_manifest_author in [true, false] {
+        for is_project_owned in [true, false] {
             let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
             read_package_desc_file_from_path_with_supported_targets_decl(
                 &path,
                 &log,
                 true,
-                warn_manifest_author,
+                is_project_owned,
             )
             .unwrap();
             let warnings: Vec<_> = capture
@@ -204,7 +204,7 @@ options(link: {"native": {
                 .into_iter()
                 .map(|entry| entry.message)
                 .collect();
-            let expected = if warn_manifest_author {
+            let expected = if is_project_owned {
                 vec![
                     format!(
                         "Unknown configuration key `link.native.stub-cc-link-flags` in `{}`.",

@@ -161,13 +161,13 @@ pub(super) fn scan_packages(
                 let package = PackagePath::new_from_rel_path(&relative)
                     .expect("directory relative to module is a valid package path");
                 for &index in indexes {
-                    let (source, _, _, warn_manifest_author) = modules[index];
+                    let (source, _, _, is_project_owned) = modules[index];
                     if let Some(input) = read_package_manifest(
                         source,
                         path,
                         package.clone(),
                         allow_legacy,
-                        warn_manifest_author,
+                        is_project_owned,
                         user_log,
                     )? {
                         collected.packages.push((index, input));
@@ -259,14 +259,14 @@ fn read_package_manifest(
     dir: &Path,
     package: PackagePath,
     allow_legacy: bool,
-    warn_manifest_author: bool,
+    is_project_owned: bool,
     user_log: &UserLog,
 ) -> Result<Option<PackageInput>, DiscoverError> {
     let Some((path, manifest_format)) = preferred_manifest_in_dir(dir, MOON_PKG, MOON_PKG_JSON)
     else {
         return Ok(None);
     };
-    if warn_manifest_author
+    if is_project_owned
         && matches!(manifest_format, ManifestFormat::New)
         && dir.join(MOON_PKG_JSON).exists()
     {
@@ -283,7 +283,7 @@ fn read_package_manifest(
             &path,
             user_log,
             allow_legacy,
-            warn_manifest_author,
+            is_project_owned,
         )
         .map_err(|inner| DiscoverError::CantReadPackageFile {
             module: source.clone(),

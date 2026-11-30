@@ -82,13 +82,13 @@ fn package_kind_resolution_and_migration_warnings() {
                 format!("{{{fields}}}")
             };
             std::fs::write(&path, source).unwrap();
-            for warn_manifest_author in [true, false] {
+            for is_project_owned in [true, false] {
                 let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
                 let (package, _) = read_package_desc_file_from_path_with_supported_targets_decl(
                     &path,
                     &log,
                     true,
-                    warn_manifest_author,
+                    is_project_owned,
                 )
                 .unwrap();
                 assert_eq!((package.is_main, package.force_link), kind);
@@ -99,7 +99,7 @@ fn package_kind_resolution_and_migration_warnings() {
                     .collect();
                 assert_eq!(
                     actual,
-                    if warn_manifest_author {
+                    if is_project_owned {
                         expected.clone()
                     } else {
                         vec![]
@@ -127,13 +127,13 @@ fn backend_exports_warn_including_empty_lists() {
             format!("{{{fields}}}")
         };
         std::fs::write(&path, source).unwrap();
-        for warn_manifest_author in [true, false] {
+        for is_project_owned in [true, false] {
             let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
             let (package, _) = read_package_desc_file_from_path_with_supported_targets_decl(
                 &path,
                 &log,
                 true,
-                warn_manifest_author,
+                is_project_owned,
             )
             .unwrap();
             assert_eq!(
@@ -149,7 +149,7 @@ fn backend_exports_warn_including_empty_lists() {
                 "Package manifest `{}` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.",
                 path.display()
             );
-            let expected = if warn_manifest_author {
+            let expected = if is_project_owned {
                 vec![
                     missing_kind.as_str(),
                     "`link.wasm.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
