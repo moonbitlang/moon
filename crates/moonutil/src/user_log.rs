@@ -183,7 +183,8 @@ impl UserLog {
                 diagnostic.path, diagnostic.loc, diagnostic.error_code, diagnostic.message
             )),
             (_, DiagnosticOutput::Rendered) => {
-                diagnostic.render_manifest_warning(source, std::io::stderr().is_terminal())
+                let mut stderr = std::io::stderr().lock();
+                diagnostic.render_manifest_warning(source, stderr.is_terminal(), &mut stderr)?;
             }
         }
         Ok(())

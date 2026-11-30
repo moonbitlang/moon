@@ -18,14 +18,16 @@
 
 //! Unicode source positions and terminal frames shared by manifest and compiler diagnostics.
 
+use std::io::{self, Write};
+
 use super::{Diagnostic, Pos};
 use crate::error_code_docs::get_error_code_doc;
 use ariadne::Fmt;
 use log::warn;
 
 pub struct DiagnosticSource {
-    pub display_filename: String,
-    pub source: ariadne::Source,
+    display_filename: String,
+    source: ariadne::Source,
     line_offsets: Vec<usize>,
 }
 
@@ -49,6 +51,14 @@ impl DiagnosticSource {
         }
     }
 
+    pub fn display_filename(&self) -> &str {
+        &self.display_filename
+    }
+
+    pub fn text(&self) -> &str {
+        self.source.text()
+    }
+
     pub fn calculate_offset(&self, position: &Pos) -> Option<usize> {
         let line_offset = self.line_offsets.get(position.line.checked_sub(1)?)?;
         let offset = line_offset.checked_add(position.column.checked_sub(1)?)?;
@@ -57,7 +67,12 @@ impl DiagnosticSource {
 }
 
 impl Diagnostic {
-    pub(crate) fn render_manifest_warning(&self, source: &str, color: bool) {
+    pub(crate) fn render_manifest_warning(
+        &self,
+        source: &str,
+        color: bool,
+        writer: &mut dyn Write,
+    ) -> io::Result<()> {
         let source = DiagnosticSource::new(self.path.clone(), source.to_owned());
         let start = source
             .calculate_offset(&self.loc.start)
@@ -65,7 +80,7 @@ impl Diagnostic {
         let end = source
             .calculate_offset(&self.loc.end)
             .expect("manifest end is in parsed source");
-        self.render_source(&source, start..end, color, false);
+        self.render_source(&source, start..end, color, false, writer)
     }
 
     pub fn render_source(
@@ -74,7 +89,8 @@ impl Diagnostic {
         span: std::ops::Range<usize>,
         use_fancy: bool,
         explain: bool,
-    ) {
+        writer: &mut dyn Write,
+    ) -> io::Result<()> {
         let (kind, color) = self.get_level_and_color();
         let display_filename = &source.display_filename;
 
@@ -105,15 +121,9 @@ impl Diagnostic {
                 report_builder.with_config(ariadne::Config::default().with_color(false));
         }
 
-        match report_builder
+        report_builder
             .finish()
-            .eprint((display_filename, &source.source))
-        {
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("internal rendering error: {e:?}");
-            }
-        };
+            .write((display_filename, &source.source), writer)
     }
 
     pub fn get_level_and_color(&self) -> (ariadne::ReportKind<'static>, ariadne::Color) {
@@ -130,6 +140,21 @@ impl Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn render_source_propagates_writer_failure() {
+        let diagnostic = Diagnostic::warning(
+            std::path::Path::new("moon.pkg"),
+            Pos { line: 1, column: 1 }..Pos { line: 1, column: 5 },
+            27,
+            "test warning".into(),
+        );
+        let mut full: &mut [u8] = &mut [];
+        let error = diagnostic
+            .render_manifest_warning("link", false, &mut full)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+    }
+
     #[test]
     fn diagnostic_positions_use_unicode_scalar_columns_and_lf_lines() {
         let source =

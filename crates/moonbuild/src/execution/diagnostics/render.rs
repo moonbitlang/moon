@@ -20,6 +20,7 @@
 
 use std::{
     collections::HashMap,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -196,8 +197,6 @@ struct SourceMapping {
 }
 
 impl DiagnosticSources {
-    // TODO: Accept a writer when build commands complete the ADR 0004 output
-    // migration; keep the current stderr behavior until then.
     pub(super) fn render(
         &mut self,
         diagnostic: &Diagnostic,
@@ -205,14 +204,8 @@ impl DiagnosticSources {
         check_patch_file: Option<&PathBuf>,
         explain: bool,
         render_no_loc_level: DiagnosticLevel,
-    ) -> Option<ReportKind<'static>> {
-        let bail_print_original = || {
-            eprintln!(
-                "{}",
-                serde_json_lenient::to_string(diagnostic).unwrap_or_default()
-            );
-            None
-        };
+        writer: &mut dyn Write,
+    ) -> io::Result<Option<ReportKind<'static>>> {
         let (kind, color) = diagnostic.get_level_and_color();
 
         // for no-location diagnostic, like Missing main function in the main package(4067)
@@ -221,7 +214,8 @@ impl DiagnosticSources {
             if DiagnosticLevel::from_str(&diagnostic.level, true)
                 .is_ok_and(|l| l >= render_no_loc_level)
             {
-                eprintln!(
+                writeln!(
+                    writer,
                     "{}",
                     format!(
                         "{}: [{}] {}",
@@ -230,32 +224,35 @@ impl DiagnosticSources {
                         diagnostic.message
                     )
                     .fg(color)
-                );
+                )?;
             }
-            return Some(kind);
+            return Ok(Some(kind));
         }
 
         let Some(source) = self.get_file(&diagnostic.path, check_patch_file) else {
-            eprintln!(
+            writeln!(
+                writer,
                 "failed to read file `{}`, [{}] {}: {}",
                 diagnostic.path,
                 diagnostic.formatted_error_code(),
                 diagnostic.level,
                 diagnostic.message
-            );
-            return Some(kind);
+            )?;
+            return Ok(Some(kind));
         };
 
         let (start_position, end_position) = diagnostic.loc.as_range();
-        let Some(start_offset) = source.calculate_offset(start_position) else {
-            error!("failed to calculate start offset for diagnostic");
-            bail_print_original()?;
-            return None;
-        };
-        let Some(end_offset) = source.calculate_offset(end_position) else {
-            error!("failed to calculate end offset for diagnostic");
-            bail_print_original()?;
-            return None;
+        let (Some(start_offset), Some(end_offset)) = (
+            source.calculate_offset(start_position),
+            source.calculate_offset(end_position),
+        ) else {
+            error!("failed to calculate source offsets for diagnostic");
+            writeln!(
+                writer,
+                "{}",
+                serde_json_lenient::to_string(diagnostic).unwrap_or_default()
+            )?;
+            return Ok(None);
         };
 
         // Remapping if there's .map.json file
@@ -274,8 +271,8 @@ impl DiagnosticSources {
         let source = self
             .get_file(&source_path, patch_file)
             .expect("diagnostic source was already loaded");
-        diagnostic.render_source(source, start_offset..end_offset, use_fancy, explain);
-        Some(kind)
+        diagnostic.render_source(source, start_offset..end_offset, use_fancy, explain, writer)?;
+        Ok(Some(kind))
     }
 }
 

@@ -315,7 +315,7 @@ pub(super) fn collect_json_diagnostics(
 pub(super) fn process_captured_diagnostics(
     sources: &[CapturedDiagnosticSource<'_>],
     cfg: &BuildConfig,
-) -> ProcessedDiagnostics {
+) -> std::io::Result<ProcessedDiagnostics> {
     if cfg.output_style == OutputStyle::Json {
         let collected = collect_json_diagnostics(sources, cfg, false);
         for content in &collected.non_diagnostic_output {
@@ -324,7 +324,7 @@ pub(super) fn process_captured_diagnostics(
         for content in &collected.diagnostics {
             println!("{content}");
         }
-        return collected.processed;
+        return Ok(collected.processed);
     }
 
     let mut catcher = ResultCatcher::default();
@@ -380,6 +380,7 @@ pub(super) fn process_captured_diagnostics(
                 };
             }
 
+            let mut writer = std::io::stderr().lock();
             let patch_file = cfg.patch_file.as_ref();
             let mut sources = DiagnosticSources::default();
             match cfg.diagnostic_limit {
@@ -392,7 +393,8 @@ pub(super) fn process_captured_diagnostics(
                                 patch_file,
                                 cfg.explain_errors,
                                 cfg.render_no_loc,
-                            );
+                                &mut writer,
+                            )?;
                             catcher.append_kind(kind);
                         }
                     }
@@ -419,7 +421,8 @@ pub(super) fn process_captured_diagnostics(
                                         patch_file,
                                         build_config.explain_errors,
                                         build_config.render_no_loc,
-                                    );
+                                        &mut writer,
+                                    )?;
                                     catcher.append_kind(kind);
                                     displayed += 1;
                                 } else {
@@ -445,7 +448,8 @@ pub(super) fn process_captured_diagnostics(
                                 patch_file,
                                 build_config.explain_errors,
                                 build_config.render_no_loc,
-                            );
+                                &mut writer,
+                            )?;
                             catcher.append_kind(kind);
                             displayed += 1;
                             if diagnostic_is_warning(diag) {
@@ -471,12 +475,12 @@ pub(super) fn process_captured_diagnostics(
             }
         }
     }
-    ProcessedDiagnostics {
+    Ok(ProcessedDiagnostics {
         n_errors: catcher.n_errors,
         n_warnings: catcher.n_warnings,
         hidden_errors: hidden_errors_total,
         hidden_warnings: hidden_warnings_total,
-    }
+    })
 }
 
 fn diagnostic_is_error(diag: &MooncDiagnostic) -> bool {

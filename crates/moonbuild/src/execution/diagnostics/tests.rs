@@ -291,7 +291,8 @@ fn generated_test_driver_errors_are_counted() {
             build_meta: None,
         }],
         &cfg,
-    );
+    )
+    .unwrap();
 
     assert_eq!(processed.n_warnings, 0);
     assert_eq!(processed.n_errors, 1);
@@ -330,7 +331,8 @@ fn diagnostic_limit_is_shared_across_captured_build_errors() {
             },
         ],
         &cfg,
-    );
+    )
+    .unwrap();
 
     assert_eq!(processed.n_errors, 2);
     assert_eq!(processed.n_warnings, 0);
