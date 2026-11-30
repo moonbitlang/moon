@@ -50,13 +50,13 @@ mod tests;
 pub fn parse_package(
     source: &str,
     path: &Path,
-    emit_warnings: bool,
+    warn_manifest_author: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<MoonPkg> {
     Ok(convert_pkg_dsl_to_package_with_supported_targets_decl(
         moon_pkg::parse(source)?,
         path,
-        emit_warnings,
+        warn_manifest_author,
         user_log,
     )?
     .0)
@@ -64,20 +64,24 @@ pub fn parse_package(
 
 pub(super) fn read_package_from_json_with_supported_targets_decl(
     path: &Path,
-    emit_warnings: bool,
+    warn_manifest_author: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let contents = std::fs::read_to_string(path)?;
     let j: MoonPkgJSON = serde_json_lenient::from_str(&contents)
         .with_context(|| format!("Failed to parse {path:?}"))?;
-    let mut unknown = if emit_warnings {
+    let mut unknown = if warn_manifest_author {
         j.consumed_unknown_fields()
     } else {
         Vec::new()
     };
-    let package =
-        convert_pkg_json_to_package_with_supported_targets_decl(j, path, emit_warnings, user_log)?;
-    if emit_warnings {
+    let package = convert_pkg_json_to_package_with_supported_targets_decl(
+        j,
+        path,
+        warn_manifest_author,
+        user_log,
+    )?;
+    if warn_manifest_author {
         unknown.extend(package.0.unknown_fields());
         warn_unknown_fields(&unknown, path, user_log);
     }
@@ -87,13 +91,18 @@ pub(super) fn read_package_from_json_with_supported_targets_decl(
 /// Reads a moon.pkg from the given path.
 pub(super) fn read_package_from_dsl_with_supported_targets_decl(
     path: &Path,
-    emit_warnings: bool,
+    warn_manifest_author: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let file = File::open(path)?;
     let str = std::io::read_to_string(file)?;
     let dsl = moon_pkg::parse(&str)?;
-    convert_pkg_dsl_to_package_with_supported_targets_decl(dsl, path, emit_warnings, user_log)
+    convert_pkg_dsl_to_package_with_supported_targets_decl(
+        dsl,
+        path,
+        warn_manifest_author,
+        user_log,
+    )
 }
 
 impl BoolOrLink {
@@ -273,7 +282,7 @@ fn warn_duplicate_imports(imports: &[Import], kind: &str, user_log: &UserLog) {
 fn normalize_pkg_dsl(
     dsl: moon_pkg::Dsl,
     path: &Path,
-    emit_warnings: bool,
+    warn_manifest_author: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(Map<String, Value>, PackageImports)> {
     // Top-level DSL keys accepted in `moon.pkg`; the boolean says whether
@@ -345,7 +354,7 @@ fn normalize_pkg_dsl(
                     bail!("duplicate field `{key}`");
                 }
                 let value = Option::<PkgJSONImport>::deserialize(v)?;
-                if emit_warnings && let Some(value) = &value {
+                if warn_manifest_author && let Some(value) = &value {
                     warn_unknown_fields(&value.unknown_fields(&k), path, user_log);
                 }
                 *imports = pkg_json_imports_to_imports(value);
@@ -364,7 +373,7 @@ fn normalize_pkg_dsl(
             map.insert(String::from("warn-list"), Value::String(warnings));
         }
     }
-    if emit_warnings
+    if warn_manifest_author
         && map.contains_key("supported-targets")
         && !map.contains_key("supported_targets")
     {
@@ -381,10 +390,10 @@ fn normalize_pkg_dsl(
 fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     dsl: moon_pkg::Dsl,
     path: &Path,
-    emit_warnings: bool,
+    warn_manifest_author: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let (map, imports) = normalize_pkg_dsl(dsl, path, emit_warnings, user_log)?;
+    let (map, imports) = normalize_pkg_dsl(dsl, path, warn_manifest_author, user_log)?;
     let mut options = ManifestOptions {
         fields: map,
         manifest: "moon.pkg",
@@ -416,7 +425,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let max_concurrent_tests =
         options.read("max_concurrent_tests", Some("max-concurrent-tests"))?;
     let regex_backend = options.read("regex_backend", Some("regex-backend"))?;
-    if emit_warnings {
+    if warn_manifest_author {
         let mut unknown: Vec<_> = unknown_field_paths(&options.fields, "").collect();
         if let Some(formatter) = &formatter {
             unknown.extend(unknown_field_paths(&formatter.extra, "formatter"));
@@ -436,7 +445,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         is_main,
         link.as_ref(),
         path,
-        emit_warnings,
+        warn_manifest_author,
         user_log,
     )?;
     let (supported_targets, supported_targets_decl_kind) =
@@ -468,7 +477,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         regex_backend,
         local_rules,
     };
-    if emit_warnings {
+    if warn_manifest_author {
         warn_unknown_fields(&package.unknown_fields(), path, user_log);
         if let Some(link) = &package.link {
             link.warn_deprecated_exports(user_log);
@@ -480,7 +489,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
 fn convert_pkg_json_to_package_with_supported_targets_decl(
     j: MoonPkgJSON,
     path: &Path,
-    emit_warnings: bool,
+    warn_manifest_author: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let imports = PackageImports {
@@ -488,7 +497,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         whitebox: pkg_json_imports_to_imports(j.wbtest_import),
         blackbox: pkg_json_imports_to_imports(j.test_import),
     };
-    if emit_warnings {
+    if warn_manifest_author {
         if j.legacy_test_import_all.is_some() {
             user_log.warn(
                 "`test-import-all` in moon.pkg.json is deprecated; use explicit imports instead.",
@@ -502,7 +511,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         j.is_main,
         j.link.as_ref(),
         path,
-        emit_warnings,
+        warn_manifest_author,
         user_log,
     )?;
     let (supported_backends, supported_targets_decl_kind) =
@@ -534,7 +543,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         regex_backend: j.regex_backend,
         local_rules: j.rule,
     };
-    if emit_warnings && let Some(link) = &result.link {
+    if warn_manifest_author && let Some(link) = &result.link {
         link.warn_deprecated_exports(user_log);
     }
     Ok((result, supported_targets_decl_kind))
@@ -547,7 +556,7 @@ fn resolve_package_kind(
     is_main: Option<bool>,
     link: Option<&BoolOrLink>,
     path: &Path,
-    emit_warnings: bool,
+    warn_manifest_author: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(bool, bool)> {
     let flags = match pkgtype.map(|p| p.kind) {
@@ -564,7 +573,7 @@ fn resolve_package_kind(
                         kind.as_str(),
                         is_main_flag
                     );
-                } else if emit_warnings {
+                } else if warn_manifest_author {
                     let warning = format!(
                         "`is-main` is redundant with `pkgtype(kind: \"{}\")` in `moon.pkg`. `is-main` is deprecated; please remove it.",
                         kind.as_str()
@@ -581,7 +590,7 @@ fn resolve_package_kind(
                         link_flag
                     );
                 }
-                if emit_warnings {
+                if warn_manifest_author {
                     user_log.warn(format!(
                         "Remove the deprecated `link: {link_flag}` setting. The package kind is already declared as `{}`.",
                         kind.as_str()
@@ -591,7 +600,7 @@ fn resolve_package_kind(
             (want_main, want_force_link)
         }
         None => {
-            if emit_warnings {
+            if warn_manifest_author {
                 if let Some(is_main) = is_main {
                     let migration = if is_main {
                         "use `pkgtype(kind: \"executable\")` instead"

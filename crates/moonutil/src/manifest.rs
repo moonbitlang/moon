@@ -593,15 +593,20 @@ pub fn read_dependency_module_manifest(dir: &Path) -> anyhow::Result<MoonMod> {
 
 pub fn read_package_desc_file_in_dir(
     dir: &Path,
-    emit_warnings: bool,
+    warn_manifest_author: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<MoonPkg> {
-    Ok(read_package_desc_file_in_dir_with_supported_targets_decl(dir, emit_warnings, user_log)?.0)
+    Ok(read_package_desc_file_in_dir_with_supported_targets_decl(
+        dir,
+        warn_manifest_author,
+        user_log,
+    )?
+    .0)
 }
 
 pub fn read_package_desc_file_in_dir_with_supported_targets_decl(
     dir: &Path,
-    emit_warnings: bool,
+    warn_manifest_author: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     match preferred_manifest_in_dir(dir, MOON_PKG, MOON_PKG_JSON) {
@@ -609,7 +614,7 @@ pub fn read_package_desc_file_in_dir_with_supported_targets_decl(
             &path,
             user_log,
             false,
-            emit_warnings,
+            warn_manifest_author,
         ),
         None => bail!(
             "Failed to find `{}` or `{}` for package at path `{}`",
@@ -626,11 +631,11 @@ pub fn read_package_desc_file_from_path_with_supported_targets_decl(
     path: &Path,
     user_log: &UserLog,
     allow_legacy: bool,
-    emit_warnings: bool,
+    warn_manifest_author: bool,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     match path.file_name() {
         Some(filename) if filename == OsStr::new(MOON_PKG) => {
-            read_package_from_dsl_with_supported_targets_decl(path, emit_warnings, user_log)
+            read_package_from_dsl_with_supported_targets_decl(path, warn_manifest_author, user_log)
         }
         Some(filename) if filename == OsStr::new(MOON_PKG_JSON) => {
             if !allow_legacy {
@@ -639,7 +644,7 @@ pub fn read_package_desc_file_from_path_with_supported_targets_decl(
                     path.parent().unwrap_or(path).display()
                 );
             }
-            read_package_from_json_with_supported_targets_decl(path, emit_warnings, user_log)
+            read_package_from_json_with_supported_targets_decl(path, warn_manifest_author, user_log)
                 .context(format!("Failed to load {:?}", path))
         }
         _ => bail!(

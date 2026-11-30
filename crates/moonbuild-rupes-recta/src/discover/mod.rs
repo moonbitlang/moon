@@ -79,9 +79,9 @@ pub fn discover_for_build(
         // Author-facing diagnostics depend on the module's role, not its storage
         // directory. Dependencies still receive ordinary parse/validation errors,
         // but obsolete packaging filters only prevent loading project manifests.
-        let emit_warnings = module_graph.input_module_ids().contains(&id)
+        let warn_manifest_author = module_graph.input_module_ids().contains(&id)
             && !matches!(source.source(), ModuleSourceKind::Stdlib(_));
-        let manifest = if emit_warnings {
+        let manifest = if warn_manifest_author {
             read_module_manifest(dir, false).map(|(format, manifest)| {
                 warn_module_manifest(dir, format, &manifest, user_log);
                 manifest
@@ -110,13 +110,18 @@ pub fn discover_for_build(
             })?;
         let manifest = Arc::new(manifest);
         res.set_module_info(id, Arc::clone(&manifest));
-        modules.push((id, source, dir, manifest, targets, emit_warnings));
+        modules.push((id, source, dir, manifest, targets, warn_manifest_author));
     }
     let scans = scan::scan_packages(
         &modules
             .iter()
-            .map(|(_, source, dir, manifest, _, emit)| {
-                (*source, dir.as_path(), manifest.as_ref(), *emit)
+            .map(|(_, source, dir, manifest, _, warn_manifest_author)| {
+                (
+                    *source,
+                    dir.as_path(),
+                    manifest.as_ref(),
+                    *warn_manifest_author,
+                )
             })
             .collect::<Vec<_>>(),
         false,
@@ -125,10 +130,10 @@ pub fn discover_for_build(
     )?;
     // Preserve module/lexical package order for IDs and build preparation,
     // independently of the order in which scanning completes.
-    for ((id, _, _, _, targets, emit_warnings), packages) in modules.into_iter().zip(scans) {
+    for ((id, _, _, _, targets, warn_manifest_author), packages) in modules.into_iter().zip(scans) {
         for input in packages {
             let package = prepare::prepare_package(id, input, &targets)?;
-            if emit_warnings {
+            if warn_manifest_author {
                 scan::warn_package_name(&package.fqn, user_log);
             }
             res.add_package(id, package.fqn.package().clone(), package)?;

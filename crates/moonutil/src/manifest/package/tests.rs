@@ -24,43 +24,43 @@ use crate::{
 
 fn convert_test_pkg_dsl(
     dsl: moon_pkg::Dsl,
-    emit_warnings: bool,
+    warn_manifest_author: bool,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     convert_pkg_dsl_to_package_with_supported_targets_decl(
         dsl,
         Path::new("moon.pkg"),
-        emit_warnings,
+        warn_manifest_author,
         &UserLog::new(log::LevelFilter::Error),
     )
 }
 
 fn convert_test_pkg_json(
     json: MoonPkgJSON,
-    emit_warnings: bool,
+    warn_manifest_author: bool,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     convert_pkg_json_to_package_with_supported_targets_decl(
         json,
         Path::new("moon.pkg.json"),
-        emit_warnings,
+        warn_manifest_author,
         &UserLog::new(log::LevelFilter::Error),
     )
 }
 
 fn assert_pkg_dsl_matches_json(source: &str, json: Value) {
-    for emit_warnings in [false, true] {
+    for warn_manifest_author in [false, true] {
         let (dsl_log, dsl_capture) = UserLog::captured(log::LevelFilter::Warn);
         let (json_log, json_capture) = UserLog::captured(log::LevelFilter::Warn);
         let (actual, actual_decl) = convert_pkg_dsl_to_package_with_supported_targets_decl(
             moon_pkg::parse(source).unwrap(),
             Path::new("moon.pkg"),
-            emit_warnings,
+            warn_manifest_author,
             &dsl_log,
         )
         .unwrap();
         let (expected, expected_decl) = convert_pkg_json_to_package_with_supported_targets_decl(
             serde_json_lenient::from_value(json.clone()).unwrap(),
             Path::new("moon.pkg"),
-            emit_warnings,
+            warn_manifest_author,
             &json_log,
         )
         .unwrap();
@@ -632,7 +632,7 @@ import { "example/lib/wbtest" } for "wbtest"
 fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
     for key in ["import", "test-import", "wbtest-import"] {
         for alias in ["", "@named", "*", "@named *"] {
-            for emit_warnings in [false, true] {
+            for warn_manifest_author in [false, true] {
                 let dsl = moon_pkg::parse(&format!(
                     "import {{ \"example/lib\" {alias}, \"example/lib\" {alias} }} {}",
                     match key {
@@ -646,7 +646,7 @@ fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
                 let (pkg, _) = convert_pkg_dsl_to_package_with_supported_targets_decl(
                     dsl,
                     Path::new("moon.pkg"),
-                    emit_warnings,
+                    warn_manifest_author,
                     &user_log,
                 )
                 .unwrap();
@@ -657,8 +657,8 @@ fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
                 };
                 assert_eq!(imports.len(), 2);
                 let warnings = capture.take();
-                assert_eq!(warnings.len(), usize::from(emit_warnings));
-                if emit_warnings {
+                assert_eq!(warnings.len(), usize::from(warn_manifest_author));
+                if warn_manifest_author {
                     assert_eq!(
                         warnings[0].message,
                         format!("Duplicate import of package `example/lib` in `{key}`.",)
@@ -748,7 +748,7 @@ fn convert_pkg_dsl_duplicate_warnings_respect_import_conditions() {
             (r#"target = "native""#, r#"target = "native""#, true),
         ] {
             for alias in ["", "@named", "*", "@named *"] {
-                for emit_warnings in [false, true] {
+                for warn_manifest_author in [false, true] {
                     let dsl = moon_pkg::parse(&format!(
                         r#"
 #cfg({first})
@@ -762,7 +762,7 @@ import {{ "example/lib" {alias} }} {suffix}
                     let (pkg, _) = convert_pkg_dsl_to_package_with_supported_targets_decl(
                         dsl,
                         Path::new("moon.pkg"),
-                        emit_warnings,
+                        warn_manifest_author,
                         &user_log,
                     )
                     .unwrap();
@@ -775,10 +775,10 @@ import {{ "example/lib" {alias} }} {suffix}
                     let warnings = capture.take();
                     assert_eq!(
                         warnings.len(),
-                        usize::from(overlaps && emit_warnings),
+                        usize::from(overlaps && warn_manifest_author),
                         "{first}, {second}, {alias}, {key}"
                     );
-                    if overlaps && emit_warnings {
+                    if overlaps && warn_manifest_author {
                         assert_eq!(
                             warnings[0].message,
                             format!("Duplicate import of package `example/lib` in `{key}`.")
