@@ -216,6 +216,14 @@ fn test_moon_new_rejects_invalid_pkg_id_project_names() {
 }
 
 #[test]
+fn test_moon_new_help_uses_the_sdk_generator_for_both_spellings() {
+    let dir = TestDir::new_empty();
+    let help = get_stdout(&dir, ["new", "--help"]);
+    assert!(help.contains("--template"));
+    assert_eq!(get_stdout(&dir, ["help", "new"]), help);
+}
+
+#[test]
 fn test_moon_new_delegates_arguments_and_exit_status() {
     let dir = TestDir::new_empty();
     let toolchain = dir.join("sdk");
