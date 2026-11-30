@@ -188,6 +188,7 @@ impl BuildPlanNode {
             }
             BuildPlanNode::GenerateDsym(target) => format!("{:?}@GenerateDsym", target),
             BuildPlanNode::GenerateTestInfo(target) => format!("{:?}@GenerateTestInfo", target),
+            BuildPlanNode::GenerateTestDriver(target) => format!("{:?}@GenerateTestDriver", target),
             BuildPlanNode::GenerateNodeTestPackageConfig(package) => {
                 format!("{:?}@GenerateNodeTestPackageConfig", package)
             }
@@ -259,6 +260,10 @@ impl BuildPlanNode {
                 let fqn = packages.fqn(target.package);
                 format!("{}\\nGenerateTestInfo", fqn)
             }
+            BuildPlanNode::GenerateTestDriver(target) => {
+                let fqn = packages.fqn(target.package);
+                format!("{}\\nGenerateTestDriver", fqn)
+            }
             BuildPlanNode::GenerateNodeTestPackageConfig(package) => {
                 let fqn = packages.fqn(*package);
                 format!("{}\\nGenerateNodeTestPackageConfig", fqn)
@@ -296,7 +301,9 @@ impl BuildPlanNode {
             BuildPlanNode::CompileGeneratedC(_) => "lightcoral",
             BuildPlanNode::ArchiveForeignLibrary(_) => "lightpink",
             BuildPlanNode::GenerateDsym(_) => "pink",
-            BuildPlanNode::GenerateTestInfo(_) => "lightgray",
+            BuildPlanNode::GenerateTestInfo(_) | BuildPlanNode::GenerateTestDriver(_) => {
+                "lightgray"
+            }
             BuildPlanNode::GenerateNodeTestPackageConfig(_) => "lightgray",
             BuildPlanNode::GenerateMbti(_) => "lightcyan",
             BuildPlanNode::BuildRuntimeObject(_) => "orange",

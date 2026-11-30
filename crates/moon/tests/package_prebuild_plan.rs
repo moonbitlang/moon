@@ -254,9 +254,11 @@ fn generated_mbt_md_is_a_blackbox_test_input() {
 [..]
 [..]
 [..]
+[..]
 moon tool embed --text -i ./src/lib/guide.txt -o ./src/lib/generated.mbt.md --name ignored
   cwd: .
-moon generate-test-driver [..] ./src/lib/generated.mbt.md [..]
+moonc gen-test-info -json ./src/lib/generated.mbt.md [..] -o ./_build/wasm-gc/debug/test/lib/__blackbox_test_info.json
+moon generate-test-driver --input-metadata ./_build/wasm-gc/debug/test/lib/__blackbox_test_info.json [..]
 moonc build-package ./src/lib/generated.mbt.md [..]
 [..]
 

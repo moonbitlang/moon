@@ -28,6 +28,34 @@ use crate::dry_run_utils::assert_lines_in_order;
 use super::*;
 
 #[test]
+fn single_blackbox_test_in_a_package_with_many_doctest_inputs() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/many-sources\"\n").unwrap();
+    std::fs::write(dir.join("moon.pkg"), "").unwrap();
+    std::fs::write(dir.join("one_test.mbt"), "test \"selected\" { () }\n").unwrap();
+
+    // Even a single selected blackbox test scans the package sources for
+    // doctests. The filenames alone exceed the Windows process command limit.
+    let prefix = "source".repeat(14);
+    for index in 0..400 {
+        std::fs::write(dir.join(format!("{prefix}_{index}.mbt")), "").unwrap();
+    }
+
+    moon_cmd(&dir)
+        .args(["test", "one_test.mbt", "--target", "wasm-gc"])
+        .assert()
+        .success()
+        .stdout_eq("Total tests: 1, passed: 1, failed: 0.\n");
+
+    let rsp = dir.join("_build/wasm-gc/debug/test/__blackbox_test_info.json.rsp");
+    let args = std::fs::read_to_string(rsp).unwrap();
+    assert_eq!(
+        args.lines().filter(|arg| *arg == "-doctest-only").count(),
+        400
+    );
+}
+
+#[test]
 fn test_moon_test_succ() {
     let dir = Fixture::readonly("moon_test/succ");
     moon_cmd(&dir)

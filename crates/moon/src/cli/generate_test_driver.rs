@@ -19,48 +19,24 @@
 use crate::cli::UniversalFlags;
 use anyhow::{Context, bail};
 use indexmap::IndexMap;
-use moonutil::{
-    constants::{
-        MOON_TEST_DELIMITER_BEGIN, MOON_TEST_DELIMITER_END, MOONBITLANG_CORE,
-        MOONBITLANG_CORE_BUILTIN, MOONBITLANG_CORE_PRELUDE,
-    },
-    target::TargetBackend,
+use moonutil::constants::{
+    MOON_TEST_DELIMITER_BEGIN, MOON_TEST_DELIMITER_END, MOONBITLANG_CORE, MOONBITLANG_CORE_BUILTIN,
+    MOONBITLANG_CORE_PRELUDE,
 };
-use std::ffi::OsStr;
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::test_metadata::{FileName, MbtTestInfo, MooncGenTestInfo};
 
-#[derive(Debug, clap::ValueEnum, Clone, Copy)]
-enum DriverKind {
-    Internal,
-    Whitebox,
-    Blackbox,
-}
-
-/// Generate tests for a provided package. This is a thin wrapper around
-/// `moonc gen-test-info`, which does the actual parsing and generation.
+/// Render a test entry point from compiler-generated test metadata.
 #[derive(Debug, clap::Parser)]
 pub(super) struct GenerateTestDriverSubcommand {
-    /// The paths of the source files to be mapped
-    files: Vec<PathBuf>,
-
-    /// Files that need to be mapped, but only extract the doctests, not main contents
-    #[clap(long = "doctest-only")]
-    doctest_only_files: Vec<PathBuf>,
+    /// Test metadata produced by `moonc gen-test-info`.
+    #[clap(long)]
+    input_metadata: PathBuf,
 
     /// The output test driver `.mbt` file
     #[clap(long)]
     output_driver: PathBuf,
-
-    /// The output test metadata file
-    #[clap(long)]
-    output_metadata: PathBuf,
-
-    /// The target backend for the generated test driver.
-    #[clap(long = "target")]
-    target_backend: TargetBackend,
 
     /// The name of the package for which the test driver is generated for.
     #[clap(long)]
@@ -80,14 +56,6 @@ pub(super) struct GenerateTestDriverSubcommand {
     #[clap(long)]
     coverage_package_override: Option<String>,
 
-    /// The test driver kind
-    #[clap(long)]
-    driver_kind: DriverKind,
-
-    /// Path to the patch file
-    #[clap(long)]
-    patch_file: Option<PathBuf>,
-
     /// Max concurrent tests for `async test`
     #[clap(long)]
     max_concurrent_tests: Option<u32>,
@@ -95,88 +63,6 @@ pub(super) struct GenerateTestDriverSubcommand {
     /// Package that provides the async test runtime
     #[clap(long)]
     async_runtime_package: String,
-}
-
-fn moonc_gen_test_info(
-    files: &[PathBuf],
-    doctest_only_files: &[PathBuf],
-    driver_kind: DriverKind,
-    output_path: &Path,
-    patch_file: Option<PathBuf>,
-    target_backend: TargetBackend,
-) -> anyhow::Result<MooncGenTestInfo> {
-    let patch_args = if let Some(patch_file) = patch_file {
-        vec!["-patch-file".to_string(), patch_file.display().to_string()]
-    } else {
-        vec![]
-    };
-    let include_doctests = match driver_kind {
-        DriverKind::Blackbox => Some("-include-doctests"),
-        _ => None,
-    };
-    let mut generated = std::process::Command::new(&*moonutil::toolchain::BINARIES.moonc)
-        .arg("gen-test-info")
-        .arg("-json")
-        .args(files)
-        .args(
-            doctest_only_files
-                .iter()
-                .flat_map(|x| [OsStr::new("-doctest-only"), x.as_os_str()]),
-        )
-        .arg("-target")
-        .arg(target_backend.to_flag())
-        .args(patch_args)
-        .args(include_doctests)
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .with_context(|| gen_error_message(files))?;
-    let mut out = String::new();
-    generated
-        .stdout
-        .take()
-        .context("failed to capture `moonc gen-test-info` stdout")?
-        .read_to_string(&mut out)
-        .with_context(|| gen_error_message(files))?;
-    generated.wait()?;
-
-    // when mauanlly execute command to generate test driver, we need to create the parent directory
-    let output_parent = output_path
-        .parent()
-        .with_context(|| format!("output path `{}` has no parent", output_path.display()))?;
-    if !output_parent.exists() {
-        std::fs::create_dir_all(output_parent)?;
-    }
-
-    let test_info_json_path = output_path;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(test_info_json_path)
-        .context(format!(
-            "failed to open file: {}",
-            test_info_json_path.display()
-        ))?
-        .write_all(out.as_bytes())
-        .context(format!(
-            "failed to write file: {}",
-            test_info_json_path.display()
-        ))?;
-
-    let t: MooncGenTestInfo = serde_json_lenient::from_str(&out)?;
-    return Ok(t);
-
-    fn gen_error_message(files: &[PathBuf]) -> String {
-        format!(
-            "failed to execute `{:?} gen-test-info {}`",
-            moonutil::toolchain::BINARIES.moonc,
-            files
-                .iter()
-                .map(|it| it.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join(" ")
-        )
-    }
 }
 
 pub(super) fn generate_test_driver(
@@ -187,27 +73,9 @@ pub(super) fn generate_test_driver(
         bail!("dry-run is not supported for generate-test-driver");
     }
 
-    // Create directories if not exists
-    cmd.output_metadata
-        .parent()
-        .map(std::fs::create_dir_all)
-        .transpose()?;
-    cmd.output_driver
-        .parent()
-        .map(std::fs::create_dir_all)
-        .transpose()?;
-
-    let mbts_test_data = moonc_gen_test_info(
-        &cmd.files,
-        &cmd.doctest_only_files,
-        cmd.driver_kind,
-        &cmd.output_metadata,
-        cmd.patch_file.clone(),
-        cmd.target_backend,
-    )?;
-
+    let metadata = MooncGenTestInfo::read(&cmd.input_metadata)?;
     let generated_content = generate_driver(
-        &mbts_test_data,
+        &metadata,
         &cmd.pkg_name,
         cmd.enable_coverage,
         cmd.bench,
@@ -215,7 +83,15 @@ pub(super) fn generate_test_driver(
         cmd.max_concurrent_tests,
         &cmd.async_runtime_package,
     );
-    std::fs::write(&cmd.output_driver, generated_content)?;
+    if let Some(parent) = cmd.output_driver.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&cmd.output_driver, generated_content).with_context(|| {
+        format!(
+            "Failed to write test driver at {}",
+            cmd.output_driver.display()
+        )
+    })?;
 
     Ok(0)
 }

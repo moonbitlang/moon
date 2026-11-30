@@ -350,7 +350,10 @@ impl<'a> LoweringContext<'a> {
                 self.lower_generate_dsym(&action_artifacts, target, dsymutil)
             }
             BuildAction::GenerateTestInfo { target, info } => {
-                self.lower_gen_test_driver(&action_artifacts, target, info)
+                self.lower_gen_test_info(&action_artifacts, target, info)?
+            }
+            BuildAction::GenerateTestDriver { target } => {
+                self.lower_gen_test_driver(&action_artifacts, target)
             }
             BuildAction::GenerateNodeTestPackageConfig { package } => {
                 self.lower_generate_node_test_package_config(&action_artifacts, package)
@@ -442,6 +445,7 @@ impl<'a> LoweringContext<'a> {
             | BuildAction::ArchiveForeignLibrary { .. }
             | BuildAction::GenerateDsym { .. }
             | BuildAction::GenerateTestInfo { .. }
+            | BuildAction::GenerateTestDriver { .. }
             | BuildAction::GenerateNodeTestPackageConfig { .. }
             | BuildAction::GenerateMbti { .. }
             | BuildAction::BuildVirtual { .. }
@@ -489,6 +493,7 @@ impl<'a> LoweringContext<'a> {
             | BuildAction::ArchiveForeignLibrary { .. }
             | BuildAction::GenerateDsym { .. }
             | BuildAction::GenerateTestInfo { .. }
+            | BuildAction::GenerateTestDriver { .. }
             | BuildAction::GenerateNodeTestPackageConfig { .. }
             | BuildAction::GenerateMbti { .. }
             | BuildAction::BuildRuntimeObject { .. }

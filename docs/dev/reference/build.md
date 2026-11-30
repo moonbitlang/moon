@@ -525,8 +525,11 @@ and then generate a test driver and related metadata.
   It is used by `moon` itself to get the list of tests,
   and determine the tests to run based on user request.
 
-Both files are generated per-build-target via `moon generate-test-driver` (`GenerateTestInfo`).
-The driver is used in `BuildPackage` like a regular source file.
+For each test target, `moonc gen-test-info -json -o` writes the metadata from the
+selected sources and optional patch. Long commands use the compiler response-file
+transport. `moon generate-test-driver` reads that metadata and writes the driver
+source consumed by `BuildPackage`. Selecting individual test cases reuses the
+same artifacts.
 
 ## Glossary of major Build Plan actions
 
@@ -549,7 +552,8 @@ Backend build-plan nodes and package prebuild actions are peer action kinds.
 | `BuildRuntimeObject(int)`       | C compiler                  | object file           | N/A                                        | Builds one runtime translation unit            |
 | `BuildRuntimeLib`               | archiver or C compiler      | runtime library       | runtime objects, release SIMDUTF objects    | Collects the native runtime                    |
 | `GenerateMbti(BuildTarget)`     | `mooninfo`                  | `.mbti`               | `.mi`                                      | Get text repr of `.mi`                         |
-| `GenerateTestInfo(BuildTarget)` | `moon generate-test-driver` | test driver, metadata | source files                               | Generate the test driver and metadata          |
+| `GenerateTestInfo(BuildTarget)` | `moonc gen-test-info` | test metadata | source and doctest files, optional patch | Extract tests for the selected backend |
+| `GenerateTestDriver(BuildTarget)` | `moon generate-test-driver` | test driver | test metadata | Render the test entry point |
 | `GenerateNodeTestPackageConfig(PackageId)` | `moon tool generate-node-test-package-config` | `package.json` | N/A | Create a type-neutral Node package boundary |
 | `BuildVirtual(PackageId)`       | `moonc build-interface`     | `.mi`                 | `.mbti`                                    | Get interface from `.mbti`                     |
 

@@ -79,7 +79,7 @@ pub(super) fn source_inputs(
             .unwrap_or(path);
         let path = path.strip_prefix(".").unwrap_or(path);
         let path = path.to_string_lossy().replace('\\', "/");
-        let doctest = matches!(previous, Some("-doctest-only" | "--doctest-only"));
+        let doctest = previous == Some("-doctest-only");
         inputs[usize::from(doctest)].push(path);
     }
     for files in &mut inputs {
@@ -91,30 +91,36 @@ pub(super) fn source_inputs(
 #[then(expr = "the {string} commands use exactly these source inputs:")]
 fn compiler_inputs(world: &mut World, kind: String, step: &Step) {
     let commands = commands(world);
-    let drivers = commands
+    // Join the scanner, driver and compiler by the actual intermediate paths.
+    let mut metadata = BTreeMap::new();
+    let mut drivers = BTreeMap::new();
+    for args in commands
         .iter()
-        .filter(|args| args.get(1).is_some_and(|arg| arg == "generate-test-driver"))
-        .map(|args| {
-            (
-                option(args, "--output-driver")
-                    .expect("driver output")
-                    .to_owned(),
-                format!(
-                    "{}:{}",
-                    option(args, "--pkg-name").expect("driver package"),
-                    option(args, "--driver-kind").expect("driver kind")
-                ),
-            )
-        })
-        .collect();
+        .filter(|args| args[1] == "generate-test-driver")
+    {
+        let input = option(args, "--input-metadata").expect("driver metadata");
+        let output = option(args, "--output-driver").expect("driver output");
+        let package = option(args, "--pkg-name").expect("driver package");
+        let role = Path::new(input)
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_prefix("__")
+            .and_then(|name| name.strip_suffix("_test_info.json"))
+            .expect("test metadata kind");
+        metadata.insert(input, (package, role));
+        drivers.insert(output.to_owned(), format!("{package}:{role}"));
+    }
     let mut actual = commands
         .iter()
         .filter(|args| args.get(1) == Some(&kind))
         .map(|args| {
-            let package = option(args, "-pkg")
-                .or_else(|| option(args, "--pkg-name"))
-                .expect("package of compiler or driver command");
-            let role = option(args, "--driver-kind").unwrap_or("");
+            let (package, role) = if kind == "gen-test-info" {
+                metadata[option(args, "-o").expect("metadata output")]
+            } else {
+                (option(args, "-pkg").expect("compiler package"), "")
+            };
             (
                 package.to_owned(),
                 role.to_owned(),

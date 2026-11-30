@@ -46,10 +46,9 @@ directory's n2 database; build execution remains serialized. Releasing the lock
 does not reserve the test artifacts against replacement by another build.
 
 `--outline` plans only generated test metadata, using the same test-target
-selection as an ordinary test invocation. Required prebuild steps still run,
-and metadata generation may also emit test-driver source, but MoonBit and native
-compilation and executable linking are skipped. Outline collection reads the
-metadata directly and does not require executable artifacts.
+selection as an ordinary test invocation. Required prebuild steps run before
+`moonc gen-test-info` extracts the metadata. Outline collection reads that JSON directly. A test execution also
+needs the generated driver, which a separate action renders from the same JSON.
 
 1. For test execution, the CLI resolves packages and test targets (via Rupes
    Recta build planning). Each selected `BuildTarget` produces two artifacts: the
@@ -126,9 +125,9 @@ Moon's private `test_metadata` module owns the compiler-produced test-info JSON
 model shared by driver generation, filtering, and reporting. Rendering that
 metadata into MoonBit source belongs to `cli::generate_test_driver`, using the
 templates in `crates/moon/template/test_driver_project`. The template project is
-checked and format-checked by `cargo xtask ci`. RR plans the generation action
-and encodes its existing `TargetKind` as `--driver-kind`; it does not consume the
-test-info JSON model or driver templates.
+checked and format-checked by `cargo xtask ci`. RR selects the compiler inputs
+and doctest flags for each test target and connects its metadata output to the
+driver generation action.
 
 `moon bench` remains sequential by default to avoid contention affecting
 measurements. Explicit `-j N` still opts benchmarks into parallel execution, and
