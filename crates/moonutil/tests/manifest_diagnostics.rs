@@ -173,7 +173,8 @@ fn removed_stub_link_settings_are_unknown_in_both_package_formats() {
     for (name, source) in [
         (
             "moon.pkg",
-            r#"options(link: {"native": {
+            r#"pkgtype(kind: "library")
+options(link: {"native": {
   "stub-cc-link-flags": "-lunused",
   "stub-lib-deps": ["unused.o"]
 }})"#,
@@ -181,7 +182,7 @@ fn removed_stub_link_settings_are_unknown_in_both_package_formats() {
         // Removed fields accept arbitrary values, like other unknown keys.
         (
             "moon.pkg.json",
-            r#"{"link": {"native": {
+            r#"{"pkgtype": {"kind": "library"}, "link": {"native": {
   "stub-cc-link-flags": 123,
   "stub-lib-deps": ["unused.o"]
 }}}"#,

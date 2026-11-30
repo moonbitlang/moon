@@ -53,6 +53,7 @@ Warning: Unknown configuration key `scripts.prebuild` in `[..]/moon.mod`.
 Warning: Legacy stdin JSON for prebuild script `build.js` in module `test/diagnostics` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead.
 Warning: Unknown configuration key `bin-name` in `[..]/moon.pkg`.
 Warning: `is-main: true` is deprecated; use `pkgtype(kind: "executable")` instead.
+Warning: Package manifest `[..]/moon.pkg` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.
 Warning: Unknown configuration key `link.native.cc_link_flags` in `[..]/moon.pkg`.
 Warning: `link.wasm-gc.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.
 Finished. moon: ran 2 tasks, now up to date

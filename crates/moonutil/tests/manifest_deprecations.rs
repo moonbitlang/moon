@@ -23,7 +23,7 @@ use moonutil::manifest::{
 use moonutil::user_log::UserLog;
 
 #[test]
-fn legacy_package_kinds_warn_without_changing_the_selected_kind() {
+fn package_kind_resolution_and_migration_warnings() {
     let dir = tempfile::tempdir().unwrap();
     for (fields, kind, expected) in [
         (
@@ -53,6 +53,25 @@ fn legacy_package_kinds_warn_without_changing_the_selected_kind() {
                 "`is-main: true` is deprecated; use `pkgtype(kind: \"executable\")` instead.",
                 "`link: true` is deprecated; remove it from executable packages.",
             ],
+        ),
+        (
+            r#""pkgtype": {"kind": "executable"}, "link": true"#,
+            (true, false),
+            vec![
+                "Remove the deprecated `link: true` setting. The package kind is already declared as `executable`.",
+            ],
+        ),
+        (
+            r#""pkgtype": {"kind": "executable"}, "link": false"#,
+            (true, false),
+            vec![
+                "Remove the deprecated `link: false` setting. The package kind is already declared as `executable`.",
+            ],
+        ),
+        (
+            r#""pkgtype": {"kind": "executable"}, "link": {"native": {"cc-link-flags": "-lm"}}"#,
+            (true, false),
+            vec![],
         ),
     ] {
         for filename in ["moon.pkg", "moon.pkg.json"] {
@@ -126,8 +145,13 @@ fn backend_exports_warn_including_empty_lists() {
                 .into_iter()
                 .map(|entry| entry.message)
                 .collect();
+            let missing_kind = format!(
+                "Package manifest `{}` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.",
+                path.display()
+            );
             let expected = if emit_warnings {
                 vec![
+                    missing_kind.as_str(),
                     "`link.wasm.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
                     "`link.wasm-gc.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
                     "`link.js.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
