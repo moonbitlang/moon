@@ -19,6 +19,48 @@
 use super::*;
 
 #[test]
+fn package_kind_warning_has_the_same_source_range_in_both_json_formats() {
+    let dir = TestDir::new_empty();
+    let manifest = dir.join("moon.pkg");
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    std::fs::write(dir.join("lib.mbt"), "pub fn answer() -> Int { 42 }\n").unwrap();
+    // The quoted key starts at column 36 in Unicode scalars, after both a CJK
+    // character and a surrogate pair in UTF-16. A comment mentions it first.
+    std::fs::write(
+        &manifest,
+        "// link\r\nformatter(ignore: [\"日😀\"]); options(\"link\": {})\r\n",
+    )
+    .unwrap();
+
+    let stream = moon_cmd(&dir)
+        .args(["check", "--output-json", "--quiet"])
+        .assert()
+        .success();
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&stream.get_output().stdout).unwrap();
+    assert_eq!(diagnostic["$message_type"], "diagnostic");
+    assert_eq!(diagnostic["level"], "warning");
+    assert_eq!(diagnostic["loc"], "2:36-2:42");
+    assert_eq!(
+        Path::new(diagnostic["path"].as_str().unwrap()),
+        dunce::canonicalize(manifest).unwrap()
+    );
+    assert!(diagnostic["message"].as_str().unwrap().contains("pkgtype"));
+
+    // An up-to-date check still diagnoses its manifest once, independently of
+    // compiler actions. The aggregate counts it alongside source diagnostics.
+    let report = moon_cmd(&dir)
+        .args(["check", "--json", "--quiet"])
+        .assert()
+        .success()
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    assert_eq!(report["diagnostics"], serde_json::json!([diagnostic]));
+    assert_eq!(report["summary"]["diagnostic_warnings"], 1);
+    assert_eq!(report["summary"]["moon_warnings"], 0);
+}
+
+#[test]
 fn manifest_diagnostics_reach_build_commands() {
     let dir = TestDir::new_empty();
     std::fs::write(
