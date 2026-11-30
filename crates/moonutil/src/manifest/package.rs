@@ -44,19 +44,19 @@ mod tests;
 
 /// Parse a `moon.pkg` declaration without accessing the filesystem.
 ///
-/// `path` identifies the source in diagnostics; it need not exist. The caller
-/// decides whether author-facing warnings apply, while `user_log` controls their
-/// visibility and capture, as for file loading.
+/// `path` identifies the source in diagnostics; it need not exist.
+/// Project-owned manifests get author-facing warnings. `user_log` controls
+/// their visibility and capture, as for file loading.
 pub fn parse_package(
     source: &str,
     path: &Path,
-    emit_warnings: bool,
+    is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<MoonPkg> {
     Ok(convert_pkg_dsl_to_package_with_supported_targets_decl(
         moon_pkg::parse(source)?,
         path,
-        emit_warnings,
+        is_project_owned,
         user_log,
     )?
     .0)
@@ -64,20 +64,24 @@ pub fn parse_package(
 
 pub(super) fn read_package_from_json_with_supported_targets_decl(
     path: &Path,
-    emit_warnings: bool,
+    is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let contents = std::fs::read_to_string(path)?;
     let j: MoonPkgJSON = serde_json_lenient::from_str(&contents)
         .with_context(|| format!("Failed to parse {path:?}"))?;
-    let mut unknown = if emit_warnings {
+    let mut unknown = if is_project_owned {
         j.consumed_unknown_fields()
     } else {
         Vec::new()
     };
-    let package =
-        convert_pkg_json_to_package_with_supported_targets_decl(j, emit_warnings, user_log)?;
-    if emit_warnings {
+    let package = convert_pkg_json_to_package_with_supported_targets_decl(
+        j,
+        path,
+        is_project_owned,
+        user_log,
+    )?;
+    if is_project_owned {
         unknown.extend(package.0.unknown_fields());
         warn_unknown_fields(&unknown, path, user_log);
     }
@@ -87,13 +91,13 @@ pub(super) fn read_package_from_json_with_supported_targets_decl(
 /// Reads a moon.pkg from the given path.
 pub(super) fn read_package_from_dsl_with_supported_targets_decl(
     path: &Path,
-    emit_warnings: bool,
+    is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let file = File::open(path)?;
     let str = std::io::read_to_string(file)?;
     let dsl = moon_pkg::parse(&str)?;
-    convert_pkg_dsl_to_package_with_supported_targets_decl(dsl, path, emit_warnings, user_log)
+    convert_pkg_dsl_to_package_with_supported_targets_decl(dsl, path, is_project_owned, user_log)
 }
 
 impl BoolOrLink {
@@ -273,7 +277,7 @@ fn warn_duplicate_imports(imports: &[Import], kind: &str, user_log: &UserLog) {
 fn normalize_pkg_dsl(
     dsl: moon_pkg::Dsl,
     path: &Path,
-    emit_warnings: bool,
+    is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(Map<String, Value>, PackageImports)> {
     // Top-level DSL keys accepted in `moon.pkg`; the boolean says whether
@@ -345,7 +349,7 @@ fn normalize_pkg_dsl(
                     bail!("duplicate field `{key}`");
                 }
                 let value = Option::<PkgJSONImport>::deserialize(v)?;
-                if emit_warnings && let Some(value) = &value {
+                if is_project_owned && let Some(value) = &value {
                     warn_unknown_fields(&value.unknown_fields(&k), path, user_log);
                 }
                 *imports = pkg_json_imports_to_imports(value);
@@ -364,7 +368,7 @@ fn normalize_pkg_dsl(
             map.insert(String::from("warn-list"), Value::String(warnings));
         }
     }
-    if emit_warnings
+    if is_project_owned
         && map.contains_key("supported-targets")
         && !map.contains_key("supported_targets")
     {
@@ -381,10 +385,10 @@ fn normalize_pkg_dsl(
 fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     dsl: moon_pkg::Dsl,
     path: &Path,
-    emit_warnings: bool,
+    is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let (map, imports) = normalize_pkg_dsl(dsl, path, emit_warnings, user_log)?;
+    let (map, imports) = normalize_pkg_dsl(dsl, path, is_project_owned, user_log)?;
     let mut options = ManifestOptions {
         fields: map,
         manifest: "moon.pkg",
@@ -416,7 +420,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let max_concurrent_tests =
         options.read("max_concurrent_tests", Some("max-concurrent-tests"))?;
     let regex_backend = options.read("regex_backend", Some("regex-backend"))?;
-    if emit_warnings {
+    if is_project_owned {
         let mut unknown: Vec<_> = unknown_field_paths(&options.fields, "").collect();
         if let Some(formatter) = &formatter {
             unknown.extend(unknown_field_paths(&formatter.extra, "formatter"));
@@ -435,7 +439,8 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         pkgtype.as_ref(),
         is_main,
         link.as_ref(),
-        emit_warnings,
+        path,
+        is_project_owned,
         user_log,
     )?;
     let (supported_targets, supported_targets_decl_kind) =
@@ -467,7 +472,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         regex_backend,
         local_rules,
     };
-    if emit_warnings {
+    if is_project_owned {
         warn_unknown_fields(&package.unknown_fields(), path, user_log);
         if let Some(link) = &package.link {
             link.warn_deprecated_exports(user_log);
@@ -478,7 +483,8 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
 
 fn convert_pkg_json_to_package_with_supported_targets_decl(
     j: MoonPkgJSON,
-    emit_warnings: bool,
+    path: &Path,
+    is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let imports = PackageImports {
@@ -486,7 +492,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         whitebox: pkg_json_imports_to_imports(j.wbtest_import),
         blackbox: pkg_json_imports_to_imports(j.test_import),
     };
-    if emit_warnings {
+    if is_project_owned {
         if j.legacy_test_import_all.is_some() {
             user_log.warn(
                 "`test-import-all` in moon.pkg.json is deprecated; use explicit imports instead.",
@@ -499,7 +505,8 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         j.pkgtype.as_ref(),
         j.is_main,
         j.link.as_ref(),
-        emit_warnings,
+        path,
+        is_project_owned,
         user_log,
     )?;
     let (supported_backends, supported_targets_decl_kind) =
@@ -531,7 +538,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         regex_backend: j.regex_backend,
         local_rules: j.rule,
     };
-    if emit_warnings && let Some(link) = &result.link {
+    if is_project_owned && let Some(link) = &result.link {
         link.warn_deprecated_exports(user_log);
     }
     Ok((result, supported_targets_decl_kind))
@@ -543,21 +550,10 @@ fn resolve_package_kind(
     pkgtype: Option<&PkgType>,
     is_main: Option<bool>,
     link: Option<&BoolOrLink>,
-    emit_warnings: bool,
+    path: &Path,
+    is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(bool, bool)> {
-    // Legacy `force_link` from the boolean `link: true` (a structured
-    // `link: { ... }` config is not a force-link signal).
-    let legacy_force_link = match link {
-        None => false,
-        Some(BoolOrLink::Bool(b)) => *b,
-        Some(BoolOrLink::Link(_)) => false,
-    };
-
-    // `pkgtype` is the source of truth when present. The legacy `is-main` /
-    // `link: true` flags are honored only as a fallback during migration; an
-    // explicitly-set legacy flag that contradicts `pkgtype` is a hard error,
-    // while a redundant-but-consistent one only warns.
     let flags = match pkgtype.map(|p| p.kind) {
         Some(kind) => {
             let (want_main, want_force_link) = match kind {
@@ -572,7 +568,7 @@ fn resolve_package_kind(
                         kind.as_str(),
                         is_main_flag
                     );
-                } else if emit_warnings {
+                } else if is_project_owned {
                     let warning = format!(
                         "`is-main` is redundant with `pkgtype(kind: \"{}\")` in `moon.pkg`. `is-main` is deprecated; please remove it.",
                         kind.as_str()
@@ -581,25 +577,25 @@ fn resolve_package_kind(
                 }
             }
             if let Some(BoolOrLink::Bool(link_flag)) = link {
-                if *link_flag != want_force_link {
+                // An explicitly declared executable links regardless of the legacy boolean.
+                if kind != PackageKind::Executable && *link_flag != want_force_link {
                     bail!(
                         "`pkgtype(kind: \"{}\")` conflicts with `link: {}` in moon.pkg.",
                         kind.as_str(),
                         link_flag
                     );
-                } else if emit_warnings {
-                    let warning = format!(
-                        "`link: {}` is redundant with `pkgtype(kind: \"{}\")` in `moon.pkg`. The boolean `link` is deprecated; please remove it.",
-                        link_flag,
+                }
+                if is_project_owned {
+                    user_log.warn(format!(
+                        "Remove the deprecated `link: {link_flag}` setting. The package kind is already declared as `{}`.",
                         kind.as_str()
-                    );
-                    user_log.warn(warning);
+                    ));
                 }
             }
             (want_main, want_force_link)
         }
         None => {
-            if emit_warnings {
+            if is_project_owned {
                 if let Some(is_main) = is_main {
                     let migration = if is_main {
                         "use `pkgtype(kind: \"executable\")` instead"
@@ -608,18 +604,26 @@ fn resolve_package_kind(
                     };
                     user_log.warn(format!("`is-main: {is_main}` is deprecated; {migration}."));
                 }
-                if let Some(BoolOrLink::Bool(link)) = link {
-                    let migration = if !link {
-                        "remove it"
-                    } else if is_main == Some(true) {
-                        "remove it from executable packages"
-                    } else {
-                        "use `pkgtype(kind: \"foreign_library\")` instead"
-                    };
-                    user_log.warn(format!("`link: {link}` is deprecated; {migration}."));
+                match link {
+                    Some(BoolOrLink::Bool(link)) => {
+                        let migration = if !link {
+                            "remove it"
+                        } else if is_main == Some(true) {
+                            "remove it from executable packages"
+                        } else {
+                            "use `pkgtype(kind: \"foreign_library\")` instead"
+                        };
+                        user_log.warn(format!("`link: {link}` is deprecated; {migration}."));
+                    }
+                    Some(BoolOrLink::Link(_)) => user_log.warn(format!(
+                        "Package manifest `{}` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.",
+                        path.display()
+                    )),
+                    None => (),
                 }
             }
-            (is_main.unwrap_or(false), legacy_force_link)
+            let force_link = matches!(link, Some(BoolOrLink::Bool(true)));
+            (is_main.unwrap_or(false), force_link)
         }
     };
     Ok(flags)

@@ -67,20 +67,20 @@ fn removed_package_name_is_unknown_and_does_not_select_an_executable() {
                 format!(r#"{{"name": {value}}}"#)
             };
             std::fs::write(&path, source).unwrap();
-            for emit_warnings in [true, false] {
+            for is_project_owned in [true, false] {
                 let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
                 let (package, _) = read_package_desc_file_from_path_with_supported_targets_decl(
                     &path,
                     &log,
                     true,
-                    emit_warnings,
+                    is_project_owned,
                 )
                 .unwrap();
                 assert!(!package.is_main);
                 assert!(!package.force_link);
                 let warnings = capture.take();
-                assert_eq!(warnings.len(), usize::from(emit_warnings));
-                if emit_warnings {
+                assert_eq!(warnings.len(), usize::from(is_project_owned));
+                if is_project_owned {
                     assert_eq!(
                         warnings[0].message,
                         format!("Unknown configuration key `name` in `{}`.", path.display())
@@ -130,17 +130,17 @@ fn unknown_package_keys_warn_without_rejecting_the_package() {
     ] {
         let path = dir.path().join(name);
         std::fs::write(&path, source).unwrap();
-        for emit_warnings in [true, false] {
+        for is_project_owned in [true, false] {
             let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
             read_package_desc_file_from_path_with_supported_targets_decl(
                 &path,
                 &log,
                 true,
-                emit_warnings,
+                is_project_owned,
             )
             .unwrap();
             let warnings = capture.take();
-            assert_eq!(warnings.len(), if emit_warnings { 11 } else { 0 });
+            assert_eq!(warnings.len(), if is_project_owned { 11 } else { 0 });
             for key in [
                 "future",
                 "bin-name",
@@ -154,7 +154,7 @@ fn unknown_package_keys_warn_without_rejecting_the_package() {
                 "import[0].future",
                 "pre-build[0].future",
             ] {
-                if emit_warnings {
+                if is_project_owned {
                     assert!(
                         warnings
                             .iter()
@@ -173,7 +173,8 @@ fn removed_stub_link_settings_are_unknown_in_both_package_formats() {
     for (name, source) in [
         (
             "moon.pkg",
-            r#"options(link: {"native": {
+            r#"pkgtype(kind: "library")
+options(link: {"native": {
   "stub-cc-link-flags": "-lunused",
   "stub-lib-deps": ["unused.o"]
 }})"#,
@@ -181,7 +182,7 @@ fn removed_stub_link_settings_are_unknown_in_both_package_formats() {
         // Removed fields accept arbitrary values, like other unknown keys.
         (
             "moon.pkg.json",
-            r#"{"link": {"native": {
+            r#"{"pkgtype": {"kind": "library"}, "link": {"native": {
   "stub-cc-link-flags": 123,
   "stub-lib-deps": ["unused.o"]
 }}}"#,
@@ -189,13 +190,13 @@ fn removed_stub_link_settings_are_unknown_in_both_package_formats() {
     ] {
         let path = dir.path().join(name);
         std::fs::write(&path, source).unwrap();
-        for emit_warnings in [true, false] {
+        for is_project_owned in [true, false] {
             let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
             read_package_desc_file_from_path_with_supported_targets_decl(
                 &path,
                 &log,
                 true,
-                emit_warnings,
+                is_project_owned,
             )
             .unwrap();
             let warnings: Vec<_> = capture
@@ -203,7 +204,7 @@ fn removed_stub_link_settings_are_unknown_in_both_package_formats() {
                 .into_iter()
                 .map(|entry| entry.message)
                 .collect();
-            let expected = if emit_warnings {
+            let expected = if is_project_owned {
                 vec![
                     format!(
                         "Unknown configuration key `link.native.stub-cc-link-flags` in `{}`.",
@@ -355,6 +356,7 @@ fn compiler_owned_options_are_not_unknown_keys() {
     std::fs::write(
         &path,
         r#"
+pkgtype(kind: "executable")
 regex_backend = "table"
 options(
   "alert-list": "+all",
@@ -370,6 +372,8 @@ options(
     let (package, _) =
         read_package_desc_file_from_path_with_supported_targets_decl(&path, &log, false, true)
             .unwrap();
+    assert!(package.is_main);
+    assert!(!package.force_link);
     assert_eq!(package.alert_list.as_deref(), Some("+all"));
     assert_eq!(
         package.link.unwrap().wasm_gc.unwrap().use_js_builtin_string,

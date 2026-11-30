@@ -30,11 +30,15 @@ fn run(source: &str) -> String {
 #[test]
 fn in_memory_package_warnings_follow_the_callers_context() {
     let path = std::path::Path::new("in-memory/moon.pkg");
-    for emit_warnings in [false, true] {
+    for is_project_owned in [false, true] {
         let (log, capture) = moonutil::user_log::UserLog::captured(log::LevelFilter::Warn);
-        let package =
-            moonutil::manifest::parse_package("options(unknown: true)", path, emit_warnings, &log)
-                .unwrap();
+        let package = moonutil::manifest::parse_package(
+            "options(unknown: true)",
+            path,
+            is_project_owned,
+            &log,
+        )
+        .unwrap();
         assert!(!package.is_main);
         assert_eq!(
             capture
@@ -42,7 +46,7 @@ fn in_memory_package_warnings_follow_the_callers_context() {
                 .into_iter()
                 .map(|entry| entry.message)
                 .collect::<Vec<_>>(),
-            if emit_warnings {
+            if is_project_owned {
                 vec![format!(
                     "Unknown configuration key `unknown` in `{}`.",
                     path.display()

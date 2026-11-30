@@ -23,7 +23,7 @@ use moonutil::manifest::{
 use moonutil::user_log::UserLog;
 
 #[test]
-fn legacy_package_kinds_warn_without_changing_the_selected_kind() {
+fn package_kind_resolution_and_migration_warnings() {
     let dir = tempfile::tempdir().unwrap();
     for (fields, kind, expected) in [
         (
@@ -54,6 +54,25 @@ fn legacy_package_kinds_warn_without_changing_the_selected_kind() {
                 "`link: true` is deprecated; remove it from executable packages.",
             ],
         ),
+        (
+            r#""pkgtype": {"kind": "executable"}, "link": true"#,
+            (true, false),
+            vec![
+                "Remove the deprecated `link: true` setting. The package kind is already declared as `executable`.",
+            ],
+        ),
+        (
+            r#""pkgtype": {"kind": "executable"}, "link": false"#,
+            (true, false),
+            vec![
+                "Remove the deprecated `link: false` setting. The package kind is already declared as `executable`.",
+            ],
+        ),
+        (
+            r#""pkgtype": {"kind": "executable"}, "link": {"native": {"cc-link-flags": "-lm"}}"#,
+            (true, false),
+            vec![],
+        ),
     ] {
         for filename in ["moon.pkg", "moon.pkg.json"] {
             let path = dir.path().join(filename);
@@ -63,13 +82,13 @@ fn legacy_package_kinds_warn_without_changing_the_selected_kind() {
                 format!("{{{fields}}}")
             };
             std::fs::write(&path, source).unwrap();
-            for emit_warnings in [true, false] {
+            for is_project_owned in [true, false] {
                 let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
                 let (package, _) = read_package_desc_file_from_path_with_supported_targets_decl(
                     &path,
                     &log,
                     true,
-                    emit_warnings,
+                    is_project_owned,
                 )
                 .unwrap();
                 assert_eq!((package.is_main, package.force_link), kind);
@@ -80,7 +99,7 @@ fn legacy_package_kinds_warn_without_changing_the_selected_kind() {
                     .collect();
                 assert_eq!(
                     actual,
-                    if emit_warnings {
+                    if is_project_owned {
                         expected.clone()
                     } else {
                         vec![]
@@ -108,13 +127,13 @@ fn backend_exports_warn_including_empty_lists() {
             format!("{{{fields}}}")
         };
         std::fs::write(&path, source).unwrap();
-        for emit_warnings in [true, false] {
+        for is_project_owned in [true, false] {
             let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
             let (package, _) = read_package_desc_file_from_path_with_supported_targets_decl(
                 &path,
                 &log,
                 true,
-                emit_warnings,
+                is_project_owned,
             )
             .unwrap();
             assert_eq!(
@@ -126,8 +145,13 @@ fn backend_exports_warn_including_empty_lists() {
                 .into_iter()
                 .map(|entry| entry.message)
                 .collect();
-            let expected = if emit_warnings {
+            let missing_kind = format!(
+                "Package manifest `{}` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.",
+                path.display()
+            );
+            let expected = if is_project_owned {
                 vec![
+                    missing_kind.as_str(),
                     "`link.wasm.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
                     "`link.wasm-gc.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
                     "`link.js.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
