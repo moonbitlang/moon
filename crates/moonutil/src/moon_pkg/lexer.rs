@@ -35,7 +35,8 @@ pub type Loc = Range<Pos>;
 #[derive(Logos, Debug, PartialEq, Clone)]
 #[logos(extras = (usize, usize))]
 #[logos(skip(r"(\n|\r\n)", newline_callback))]
-#[logos(skip(r"//[^\n\r]*"))] // Skip single-line comments
+// A line comment consumes everything up to the first CR, LF, or EOF.
+#[logos(skip(r"//[^\n\r]*", allow_greedy = true))]
 #[logos(skip(r"[ \t\f]+"))]
 pub enum Token {
     #[token("#cfg", with_span)]
