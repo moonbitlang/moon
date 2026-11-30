@@ -28,6 +28,16 @@
 import 配置。空块和空的选项列表也算显式声明。普通、黑盒测试和白盒测试 import 相互独立。
 仍可声明多个 `rule` 和 `dev_build`，其中规则名必须唯一。
 
+如果只需要执行包的 `fn init`，可写 `import { "user/module/plugin" @_ }`。
+这种导入不绑定包名，也不会触发 `unused_package` 警告。同一个导入块中可以有多个包使用 `@_`。
+prelude 是隐式导入的包。显式写出 `"moonbitlang/core/prelude" @_` 时，
+跟踪该隐式导入的编译器仍可能报 `unused_package`。
+
+`import { "user/module/math" * }` 和 `import { "user/module/math" @m * }`
+末尾的 `*` 在 `.mbtx` 脚本中已弃用，普通包使用该语法会收到编译器错误 `E4228`。
+移除 `*` 后，可用包名或别名引用符号（例如 `@m.sum`），
+也可以在源码中通过 `using @m {sum}` 显式引入需要的名字。
+
 每条 `dev_build` 或旧 `pre-build` 必须在 `command` 和 `rule` 中选择一项，
 同时指定两项会报错，JSON 清单中的条目也遵循此规则。
 

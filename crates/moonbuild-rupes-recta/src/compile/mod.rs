@@ -840,7 +840,7 @@ mod tests {
             script_target,
             dependency_target,
             DepEdge {
-                short_alias: "dependency".into(),
+                alias: Some("dependency".into()),
                 import_all: false,
                 kind: TargetKind::Source,
             },

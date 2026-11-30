@@ -1412,7 +1412,9 @@ impl<'a> LoweringContext<'a> {
             .rel
             .dep_graph
             .edges_directed(target, Direction::Outgoing)
-            .map(|(_, dep, w)| {
+            .filter_map(|(_, dep, w)| {
+                // Side-effect imports remain in the link closure and bind no interface.
+                let alias = w.alias.as_deref()?;
                 let in_file = if self
                     .artifact_paths
                     .uses_prebuilt_stdlib(self.packages.get_package(dep.package))
@@ -1445,7 +1447,7 @@ impl<'a> LoweringContext<'a> {
                         )
                     })
                 };
-                MiDependency::new(in_file, w.short_alias.as_str(), w.import_all)
+                Some(MiDependency::new(in_file, alias, w.import_all))
             })
             .collect::<Vec<_>>();
         deps.sort_by(|x, y| x.alias.cmp(&y.alias));

@@ -393,6 +393,8 @@ fn convert_pkg_imports_preserve_aliases() {
     }
 }
 
+const IMPORT_ALL_WARNING: &str = "Importing all symbols from `example/lib` with `*` is deprecated. Use qualified names or explicit `using` declarations.";
+
 #[test]
 fn convert_pkg_imports_preserve_import_all() {
     for (alias_syntax, alias) in [("", None), ("@named", Some("named"))] {
@@ -420,12 +422,21 @@ fn convert_pkg_imports_preserve_import_all() {
         r#"{"example/lib": "*"}"#,
         r#"[{"path": "example/lib", "alias": "*"}]"#,
     ] {
-        let imports =
-            pkg_json_imports_to_imports(Some(serde_json_lenient::from_str(source).unwrap()));
+        let json = serde_json_lenient::from_str(&format!(r#"{{"import": {source}}}"#)).unwrap();
+        let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
+        let (pkg, _) = convert_pkg_json_to_package_with_supported_targets_decl(
+            json,
+            Path::new("moon.pkg.json"),
+            true,
+            &log,
+        )
+        .unwrap();
         assert!(matches!(
-            &imports[..],
+            &pkg.imports[..],
             [Import::Alias { alias: Some(alias), import_all: false, .. }] if alias == "*"
         ));
+        let messages: Vec<_> = capture.take().into_iter().map(|w| w.message).collect();
+        assert_eq!(messages, [IMPORT_ALL_WARNING]);
     }
 }
 
@@ -628,6 +639,20 @@ import { "example/lib/wbtest" } for "wbtest"
     }
 }
 
+// Both declarations in these scenarios import example/lib with the same spelling.
+fn repeated_import_warnings(kind: &str, deprecated: bool, duplicate: bool) -> Vec<String> {
+    let mut expected = Vec::new();
+    if deprecated {
+        expected.extend([IMPORT_ALL_WARNING.to_owned(), IMPORT_ALL_WARNING.to_owned()]);
+    }
+    if duplicate {
+        expected.push(format!(
+            "Duplicate import of package `example/lib` in `{kind}`."
+        ));
+    }
+    expected
+}
+
 #[test]
 fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
     for key in ["import", "test-import", "wbtest-import"] {
@@ -656,14 +681,15 @@ fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
                     _ => pkg.wbtest_imports,
                 };
                 assert_eq!(imports.len(), 2);
-                let warnings = capture.take();
-                assert_eq!(warnings.len(), usize::from(is_project_owned));
-                if is_project_owned {
-                    assert_eq!(
-                        warnings[0].message,
-                        format!("Duplicate import of package `example/lib` in `{key}`.",)
-                    );
-                }
+                let messages: Vec<_> = capture.take().into_iter().map(|w| w.message).collect();
+                assert_eq!(
+                    messages,
+                    repeated_import_warnings(
+                        key,
+                        is_project_owned && alias.ends_with('*'),
+                        is_project_owned
+                    ),
+                );
             }
         }
         let json = serde_json_lenient::from_value(serde_json_lenient::json!({
@@ -772,18 +798,16 @@ import {{ "example/lib" {alias} }} {suffix}
                         _ => pkg.wbtest_imports,
                     };
                     assert_eq!(imports.len(), 2);
-                    let warnings = capture.take();
+                    let messages: Vec<_> = capture.take().into_iter().map(|w| w.message).collect();
                     assert_eq!(
-                        warnings.len(),
-                        usize::from(overlaps && is_project_owned),
-                        "{first}, {second}, {alias}, {key}"
+                        messages,
+                        repeated_import_warnings(
+                            key,
+                            is_project_owned && alias.ends_with('*'),
+                            is_project_owned && overlaps
+                        ),
+                        "{first}, {second}, {alias}, {key}",
                     );
-                    if overlaps && is_project_owned {
-                        assert_eq!(
-                            warnings[0].message,
-                            format!("Duplicate import of package `example/lib` in `{key}`.")
-                        );
-                    }
                 }
             }
         }

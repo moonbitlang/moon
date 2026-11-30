@@ -34,6 +34,18 @@ blocks and empty option lists also count as declarations. Regular, test, and
 whitebox imports are independent. Multiple `rule` and `dev_build` declarations
 remain supported; rule names must be unique.
 
+Use `import { "user/module/plugin" @_ }` to run the package's `fn init`
+without binding a name or triggering an `unused_package` warning. Several
+packages can use `@_` in the same import block. The prelude is imported
+implicitly. Explicitly listing `"moonbitlang/core/prelude" @_` can still
+trigger `unused_package` on compilers that track its implicit import.
+
+The trailing `*` in `import { "user/module/math" * }` or
+`import { "user/module/math" @m * }` is deprecated in `.mbtx` scripts. In ordinary packages the compiler reports
+`E4228` for this syntax. Remove `*` and qualify
+references such as `@m.sum`, or bring individual names into scope with
+`using @m {sum}` in the source file.
+
 Each `dev_build` or legacy `pre-build` entry must specify exactly one of
 `command` or `rule`. Supplying both is an error, including in JSON manifests.
 

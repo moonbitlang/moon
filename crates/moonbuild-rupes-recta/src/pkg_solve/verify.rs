@@ -191,17 +191,18 @@ fn verify_no_duplicated_alias(
             .dep_graph
             .edges_directed(node, petgraph::Direction::Outgoing)
         {
-            // `*` imports names unqualified; the compiler resolves those names.
-            if edge.short_alias == "*" {
+            let Some(alias) = &edge.alias else { continue };
+            // A legacy `*` alias imports names unqualified.
+            if alias == "*" {
                 continue;
             }
 
-            match map.entry(&edge.short_alias) {
+            match map.entry(alias) {
                 Entry::Occupied(e) => {
                     let (first_to, first_edge) = e.get();
 
                     errs.push(PackageResolutionError::ConflictingImportAlias {
-                        alias: edge.short_alias.to_string(),
+                        alias: alias.to_string(),
                         package_node: node,
                         package_fqn: packages.fqn(node.package).into(),
                         first_import_node: *first_to,

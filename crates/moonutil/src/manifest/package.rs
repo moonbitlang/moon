@@ -232,6 +232,24 @@ impl MoonPkg {
     }
 }
 
+impl Import {
+    // TODO: Remove import-all support after the deprecation window.
+    pub fn warn_deprecated_import_all(&self, user_log: &UserLog) {
+        if let Self::Alias {
+            path,
+            alias,
+            import_all,
+            ..
+        } = self
+            && (*import_all || alias.as_deref() == Some("*"))
+        {
+            user_log.warn(format!(
+                "Importing all symbols from `{path}` with `*` is deprecated. Use qualified names or explicit `using` declarations."
+            ));
+        }
+    }
+}
+
 /// Imports collected in source order before duplicate-item warnings are emitted.
 #[derive(Default)]
 struct PackageImports {
@@ -241,10 +259,10 @@ struct PackageImports {
 }
 
 impl PackageImports {
-    fn warn_duplicates(&self, user_log: &UserLog) {
-        warn_duplicate_imports(&self.regular, "import", user_log);
-        warn_duplicate_imports(&self.whitebox, "wbtest-import", user_log);
-        warn_duplicate_imports(&self.blackbox, "test-import", user_log);
+    fn warn(&self, user_log: &UserLog) {
+        warn_about_imports(&self.regular, "import", user_log);
+        warn_about_imports(&self.whitebox, "wbtest-import", user_log);
+        warn_about_imports(&self.blackbox, "test-import", user_log);
     }
 
     fn get_mut(&mut self, key: &str) -> Option<(&'static str, &mut Vec<Import>)> {
@@ -257,10 +275,11 @@ impl PackageImports {
     }
 }
 
-fn warn_duplicate_imports(imports: &[Import], kind: &str, user_log: &UserLog) {
+fn warn_about_imports(imports: &[Import], kind: &str, user_log: &UserLog) {
     let mut seen = HashSet::new();
     let mut warned = HashSet::new();
     for import in imports {
+        import.warn_deprecated_import_all(user_log);
         let path = import.get_path();
         for &backend in TargetBackend::all() {
             if import.supports_backend(backend)
@@ -433,7 +452,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
             user_log
                 .warn("`test-import-all` in moon.pkg is deprecated; use explicit imports instead.");
         }
-        imports.warn_duplicates(user_log);
+        imports.warn(user_log);
     }
     let (is_main, force_link) = resolve_package_kind(
         pkgtype.as_ref(),
@@ -498,7 +517,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
                 "`test-import-all` in moon.pkg.json is deprecated; use explicit imports instead.",
             );
         }
-        imports.warn_duplicates(user_log);
+        imports.warn(user_log);
     }
 
     let (is_main, force_link) = resolve_package_kind(

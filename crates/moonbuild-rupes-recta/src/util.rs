@@ -157,7 +157,9 @@ pub fn print_package_relations_dot(
                 writeln!(
                     writer,
                     "    \"{}\" -> \"{}\" [label=\"{}\"];",
-                    id_from, id_to, edge.short_alias
+                    id_from,
+                    id_to,
+                    edge.display_alias()
                 )?;
             }
         }

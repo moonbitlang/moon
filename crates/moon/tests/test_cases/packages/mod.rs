@@ -17,6 +17,84 @@ fn test_error_duplicate_alias() {
 }
 
 #[test]
+fn side_effect_imports_run_each_initializer_without_unused_warnings() {
+    // Given two libraries imported only for their initialization. An unused
+    // package warning in main would be a compilation error.
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/init\"\n").unwrap();
+    // First is also a dependency of second, so it must initialize once and first.
+    for (name, imports) in [
+        ("first", ""),
+        ("second", r#"import { "test/init/first" @_ }"#),
+    ] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+        std::fs::write(dir.join(format!("{name}/moon.pkg")), imports).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}/init.mbt")),
+            format!("fn init {{ println(\"{name}\") }}\n"),
+        )
+        .unwrap();
+    }
+    let manifest = r#"pkgtype(kind: "executable")
+warnings = "@unused_package"
+import { "test/init/first" @_, "test/init/second" @_ }
+"#;
+    std::fs::write(dir.join("moon.pkg"), manifest).unwrap();
+    std::fs::write(dir.join("main.mbt"), "fn main { println(\"main\") }\n").unwrap();
+
+    // When the WasmGC executable runs, both initializers execute before main.
+    moon_cmd(&dir)
+        .args(["run", ".", "--target", "wasm-gc", "--release"])
+        .assert()
+        .success()
+        .stdout_eq("first\nsecond\nmain\n")
+        .stderr_eq("");
+
+    // With only the second import changed to a named one, only it is unused.
+    std::fs::write(
+        dir.join("moon.pkg"),
+        manifest.replace(r#""test/init/second" @_"#, r#""test/init/second""#),
+    )
+    .unwrap();
+    moon_cmd(&dir)
+        .args([
+            "check",
+            ".",
+            "--target",
+            "wasm-gc",
+            "--no-render",
+            "--quiet",
+        ])
+        .assert()
+        .failure()
+        .stdout_eq(snapbox::str![[r#"
+[..]moon.pkg:3:32-3:50 [E0029] Error Warning (unused_package): Unused package 'test/init/second'
+
+"#]]);
+}
+
+#[test]
+fn side_effect_imports_preserve_implicit_interfaces_for_test_drivers() {
+    // Generated test drivers need both interfaces even when the manifest
+    // declares only side-effect imports and the test has an empty body.
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), r#"name = "test/implicit""#).unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        r#"import { "moonbitlang/core/builtin" @_, "moonbitlang/core/prelude" @_ }"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib.mbt"), r#"test "empty" { () }"#).unwrap();
+
+    moon_cmd(&dir)
+        .args(["test", "--target", "wasm-gc"])
+        .assert()
+        .success()
+        .stdout_eq("Total tests: 1, passed: 1, failed: 0.\n")
+        .stderr_eq("");
+}
+
+#[test]
 fn test_import_all_with_named_alias_dry_run() {
     let dir = TestDir::new("packages/import_all_with_named_alias");
     let out = get_stdout(&dir, ["build", "--target", "wasm-gc", "--dry-run"]);

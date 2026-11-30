@@ -53,7 +53,7 @@ fn assert_implicit_import(package: &str, alias: &str) {
                 core.build_target(TargetKind::Source),
             )
             .unwrap_or_else(|| panic!("{backend:?} {kind:?}: missing {package}"));
-        assert_eq!(edge.short_alias.as_str(), alias);
+        assert_eq!(edge.alias.as_deref(), Some(alias));
         assert!(!edge.import_all);
     }
 }
