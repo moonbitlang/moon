@@ -17,24 +17,28 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use anyhow::anyhow;
-use logos::{Lexer, Logos, Skip};
+use logos::{Lexer, Logos};
 use std::{fmt::Display, ops::Range};
 
-/// Position in the source code
-#[derive(Debug, PartialEq, Clone)]
+/// One-based line and Unicode scalar column. LF starts a new line.
+#[derive(Debug, Clone, Ord, PartialOrd, Eq, PartialEq)]
 pub struct Pos {
-    /// Line number (1-based)
     pub line: usize,
-    /// Column number (1-based)
     pub column: usize,
+}
+
+impl Default for Pos {
+    fn default() -> Self {
+        Self { line: 1, column: 1 }
+    }
 }
 
 /// Location range in the source code, from start (inclusive) to end (exclusive)
 pub type Loc = Range<Pos>;
 
 #[derive(Logos, Debug, PartialEq, Clone)]
-#[logos(extras = (usize, usize))]
-#[logos(skip(r"(\n|\r\n)", newline_callback))]
+#[logos(extras = (usize, Pos))]
+#[logos(skip(r"(\n|\r\n)"))]
 #[logos(skip(r"//[^\n\r]*"))] // Skip single-line comments
 #[logos(skip(r"[ \t\f]+"))]
 pub enum Token {
@@ -86,23 +90,25 @@ pub enum Token {
     EOF(Loc),
 }
 
-fn newline_callback(lex: &mut Lexer<Token>) -> Skip {
-    lex.extras.0 += 1;
-    lex.extras.1 = lex.span().end;
-    Skip
-}
-
-fn get_loc<'a>(lex: &mut Lexer<'a, Token>) -> Loc {
+// Count skipped text as well as tokens. Advancing the cursor once per
+// character keeps locations accurate even when a token spans multiple lines.
+fn get_loc(lex: &mut Lexer<'_, Token>) -> Loc {
     let span = lex.span();
-    let start = Pos {
-        line: lex.extras.0,
-        column: span.start - lex.extras.1 + 1,
+    let source = lex.source();
+    let (offset, position) = &mut lex.extras;
+    let mut advance = |end| {
+        for ch in source[*offset..end].chars() {
+            if ch == '\n' {
+                position.line += 1;
+                position.column = 1;
+            } else {
+                position.column += 1;
+            }
+        }
+        *offset = end;
+        position.clone()
     };
-    let end = Pos {
-        line: lex.extras.0,
-        column: span.end - lex.extras.1 + 1,
-    };
-    start..end
+    advance(span.start)..advance(span.end)
 }
 
 fn with_span<'a>(lex: &mut Lexer<'a, Token>) -> Loc {
@@ -277,8 +283,6 @@ impl Display for Token {
 
 pub fn tokenize(input: &str) -> anyhow::Result<Vec<Token>> {
     let mut lexer = Token::lexer(input);
-    // Current line number and offset of current line start
-    lexer.extras = (1, 0);
     let mut tokens = Vec::new();
     while let Some(token) = lexer.next() {
         match token {
@@ -286,11 +290,7 @@ pub fn tokenize(input: &str) -> anyhow::Result<Vec<Token>> {
             Err(_) => return Err(anyhow!("Lexing error at {:?}", lexer.span())),
         }
     }
-    let pos = Pos {
-        line: lexer.extras.0,
-        column: lexer.span().end - lexer.extras.1 + 1,
-    };
-    tokens.push(Token::EOF(pos.clone()..pos));
+    tokens.push(Token::EOF(get_loc(&mut lexer)));
     Ok(tokens)
 }
 
@@ -924,4 +924,27 @@ fn tokenize_preserves_integer_lexemes() {
         &tokens[0],
         Token::INT((_, value)) if value == "18446744073709551616"
     ));
+}
+
+#[test]
+fn token_locations_count_scalars_and_newlines_inside_strings() {
+    let tokens = tokenize("// 注释\r\n\"前😀\n尾\" link \t").unwrap();
+    let positions: Vec<_> = tokens
+        .iter()
+        .map(|token| {
+            let loc = token.range();
+            (
+                (loc.start.line, loc.start.column),
+                (loc.end.line, loc.end.column),
+            )
+        })
+        .collect();
+    assert_eq!(
+        positions,
+        [
+            ((2, 1), (3, 3)),   // quoted string
+            ((3, 4), (3, 8)),   // link
+            ((3, 10), (3, 10)), // EOF after skipped whitespace
+        ]
+    );
 }
