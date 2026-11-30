@@ -18,10 +18,12 @@
 
 use std::{
     fmt::Display,
+    io::IsTerminal,
     io::Write,
     sync::{Arc, Mutex},
 };
 
+use crate::diagnostic::Diagnostic;
 use anstyle::{AnsiColor, Style};
 use log::LevelFilter;
 
@@ -47,9 +49,14 @@ pub struct UserLogEntry {
 #[derive(Debug, Clone, Default)]
 pub struct UserLogCapture {
     entries: Arc<Mutex<Vec<UserLogEntry>>>,
+    diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
 }
 
 impl UserLogCapture {
+    pub fn take_diagnostics(&self) -> Vec<Diagnostic> {
+        std::mem::take(&mut *self.diagnostics.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     pub fn take(&self) -> Vec<UserLogEntry> {
         std::mem::take(&mut *self.entries.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -61,10 +68,20 @@ enum UserLogDestination {
     Capture(UserLogCapture),
 }
 
+/// Discovery can run before a build plan exists. The command selects where its
+/// source diagnostics go, independently of the verbosity of ordinary messages.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum DiagnosticOutput {
+    Rendered,
+    Raw,
+    Json(fn(&Diagnostic) -> anyhow::Result<()>),
+}
+
 #[derive(Debug, Clone)]
 pub struct UserLog {
     level: LevelFilter,
     destination: UserLogDestination,
+    pub(crate) diagnostics: DiagnosticOutput,
 }
 
 /// Maps legacy CLI verbosity flags to the shared user-log level.
@@ -85,6 +102,7 @@ impl UserLog {
         Self {
             level,
             destination: UserLogDestination::Stderr,
+            diagnostics: DiagnosticOutput::Rendered,
         }
     }
 
@@ -94,6 +112,7 @@ impl UserLog {
             Self {
                 level,
                 destination: UserLogDestination::Capture(capture.clone()),
+                diagnostics: DiagnosticOutput::Rendered,
             },
             capture,
         )
@@ -102,7 +121,7 @@ impl UserLog {
     pub fn with_level(&self, level: LevelFilter) -> Self {
         Self {
             level,
-            destination: self.destination.clone(),
+            ..self.clone()
         }
     }
 
@@ -144,6 +163,30 @@ impl UserLog {
                 }),
             UserLogDestination::Capture(_) => {}
         }
+    }
+
+    /// Machine-readable diagnostics are command output even when user logs are quiet.
+    pub(crate) fn warn_at(&self, diagnostic: Diagnostic, source: &str) -> anyhow::Result<()> {
+        match (&self.destination, self.diagnostics) {
+            (UserLogDestination::Capture(capture), DiagnosticOutput::Json(_)) => {
+                capture
+                    .diagnostics
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(diagnostic);
+            }
+            (UserLogDestination::Stderr, DiagnosticOutput::Json(emit)) => emit(&diagnostic)?,
+            (UserLogDestination::Capture(_), _) => self.warn(diagnostic.message),
+            _ if !self.is_enabled(log::Level::Warn) => {}
+            (_, DiagnosticOutput::Raw) => self.warn(format!(
+                "{}:{} [E{:04}] {}",
+                diagnostic.path, diagnostic.loc, diagnostic.error_code, diagnostic.message
+            )),
+            (_, DiagnosticOutput::Rendered) => {
+                diagnostic.render_manifest_warning(source, std::io::stderr().is_terminal())
+            }
+        }
+        Ok(())
     }
 
     pub fn info(&self, message: impl Display) {

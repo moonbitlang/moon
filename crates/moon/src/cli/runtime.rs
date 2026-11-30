@@ -199,6 +199,7 @@ fn run_moon(mut invocation: MoonInvocation) -> i32 {
         MoonBuildSubcommands::Prove(cmd) => cmd.to_build_flags().output_style(),
         _ => OutputStyle::Fancy,
     };
+    let output = output.with_diagnostic_style(style);
     let result = dispatch(invocation.flags, command, &output);
     drop(trace_guard);
     match report_manifest_failure(result.and_then(process::execute), style, &output, 1) {

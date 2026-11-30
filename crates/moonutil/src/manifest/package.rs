@@ -99,13 +99,19 @@ fn parse_package_dsl(
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let dsl = moon_pkg::parse(source)?;
-    convert_pkg_dsl_to_package_with_supported_targets_decl(dsl, path, is_project_owned, user_log)
-        .map_err(|mut error| {
-            if let Some(field) = error.downcast_mut::<ManifestFieldError>() {
-                field.source_text = Some(source.into());
-            }
-            error
-        })
+    convert_pkg_dsl_to_package_with_supported_targets_decl(
+        &dsl,
+        source,
+        path,
+        is_project_owned,
+        user_log,
+    )
+    .map_err(|mut error| {
+        if let Some(field) = error.downcast_mut::<ManifestFieldError>() {
+            field.source_text = Some(source.into());
+        }
+        error
+    })
 }
 
 impl BoolOrLink {
@@ -410,12 +416,13 @@ fn normalize_pkg_dsl(
 }
 
 fn convert_pkg_dsl_to_package_with_supported_targets_decl(
-    dsl: moon_pkg::Dsl,
+    dsl: &moon_pkg::Dsl,
+    source: &str,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let (map, imports) = normalize_pkg_dsl(&dsl, path, is_project_owned, user_log)?;
+    let (map, imports) = normalize_pkg_dsl(dsl, path, is_project_owned, user_log)?;
     let mut options = ManifestOptions {
         fields: map,
         manifest: "moon.pkg",
@@ -466,7 +473,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         pkgtype.as_ref(),
         is_main,
         link.as_ref(),
-        dsl.field_keys(),
+        Some((dsl, source)),
         path,
         is_project_owned,
         user_log,
@@ -533,7 +540,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         j.pkgtype.as_ref(),
         j.is_main,
         j.link.as_ref(),
-        std::iter::empty(),
+        None,
         path,
         is_project_owned,
         user_log,
@@ -575,15 +582,35 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
 
 // TODO(1.0): Remove the is-main and boolean link compatibility paths after the
 // deprecation window. Keep structured link configuration and pkgtype resolution.
-fn resolve_package_kind<'a>(
+fn resolve_package_kind(
     pkgtype: Option<&PkgType>,
     is_main: Option<bool>,
     link: Option<&BoolOrLink>,
-    field_keys: impl Iterator<Item = (&'a str, &'a moon_pkg::Span)>,
+    manifest: Option<(&moon_pkg::Dsl, &str)>,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(bool, bool)> {
+    let warn_link = |message: String| -> anyhow::Result<()> {
+        let Some((dsl, source)) = manifest else {
+            user_log.warn(message);
+            return Ok(());
+        };
+        let (_, span) = dsl
+            .field_keys()
+            .find(|(key, _)| *key == "link")
+            .context("missing source range for the `link` option")?;
+        const DEPRECATED_SYNTAX: u32 = 27;
+        user_log.warn_at(
+            crate::diagnostic::Diagnostic::warning(
+                path,
+                span.loc.clone(),
+                DEPRECATED_SYNTAX,
+                message,
+            ),
+            source,
+        )
+    };
     let flags = match pkgtype.map(|p| p.kind) {
         Some(kind) => {
             let (want_main, want_force_link) = match kind {
@@ -601,7 +628,9 @@ fn resolve_package_kind<'a>(
                             kind.as_str(),
                         ),
                         path: path.to_owned(),
-                        declarations: field_keys
+                        declarations: manifest
+                            .into_iter()
+                            .flat_map(|(dsl, _)| dsl.field_keys())
                             .filter(|(key, _)| matches!(*key, "pkgtype" | "is-main" | "is_main"))
                             .map(|(key, span)| (key.to_owned(), span.clone()))
                             .collect(),
@@ -625,10 +654,10 @@ fn resolve_package_kind<'a>(
                     );
                 }
                 if is_project_owned {
-                    user_log.warn(format!(
+                    warn_link(format!(
                         "Remove the deprecated `link: {link_flag}` setting. The package kind is already declared as `{}`.",
                         kind.as_str()
-                    ));
+                    ))?;
                 }
             }
             (want_main, want_force_link)
@@ -652,12 +681,12 @@ fn resolve_package_kind<'a>(
                         } else {
                             "use `pkgtype(kind: \"foreign_library\")` instead"
                         };
-                        user_log.warn(format!("`link: {link}` is deprecated; {migration}."));
+                        warn_link(format!("`link: {link}` is deprecated; {migration}."))?;
                     }
-                    Some(BoolOrLink::Link(_)) => user_log.warn(format!(
+                    Some(BoolOrLink::Link(_)) => warn_link(format!(
                         "Package manifest `{}` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.",
                         path.display()
-                    )),
+                    ))?,
                     None => (),
                 }
             }

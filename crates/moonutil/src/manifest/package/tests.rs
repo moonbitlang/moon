@@ -23,11 +23,11 @@ use crate::{
 };
 
 fn convert_test_pkg_dsl(
-    dsl: moon_pkg::Dsl,
+    source: &str,
     is_project_owned: bool,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    convert_pkg_dsl_to_package_with_supported_targets_decl(
-        dsl,
+    parse_package_dsl(
+        source,
         Path::new("moon.pkg"),
         is_project_owned,
         &UserLog::new(log::LevelFilter::Error),
@@ -50,13 +50,8 @@ fn assert_pkg_dsl_matches_json(source: &str, json: Value) {
     for is_project_owned in [false, true] {
         let (dsl_log, dsl_capture) = UserLog::captured(log::LevelFilter::Warn);
         let (json_log, json_capture) = UserLog::captured(log::LevelFilter::Warn);
-        let (actual, actual_decl) = convert_pkg_dsl_to_package_with_supported_targets_decl(
-            moon_pkg::parse(source).unwrap(),
-            Path::new("moon.pkg"),
-            is_project_owned,
-            &dsl_log,
-        )
-        .unwrap();
+        let (actual, actual_decl) =
+            parse_package_dsl(source, Path::new("moon.pkg"), is_project_owned, &dsl_log).unwrap();
         let (expected, expected_decl) = convert_pkg_json_to_package_with_supported_targets_decl(
             serde_json_lenient::from_value(json.clone()).unwrap(),
             Path::new("moon.pkg"),
@@ -178,10 +173,7 @@ fn experimental_package_configuration_rejects_invalid_values() {
         } else {
             format!("options(\"{key}\": {value})")
         };
-        assert!(
-            convert_test_pkg_dsl(moon_pkg::parse(&source).unwrap(), false).is_err(),
-            "{source}"
-        );
+        assert!(convert_test_pkg_dsl(&source, false).is_err(), "{source}");
         assert!(
             serde_json_lenient::from_str::<MoonPkgJSON>(&format!(r#"{{"{key}": {value}}}"#))
                 .is_err(),
@@ -220,13 +212,10 @@ fn convert_pkg_dsl_preserves_option_aliases_and_validation() {
             let json =
                 serde_json_lenient::from_str::<MoonPkgJSON>(&format!(r#"{{"{key}": {{}}}}"#));
             assert!(json.is_err(), "{key}");
-            assert!(
-                convert_test_pkg_dsl(moon_pkg::parse(&source).unwrap(), false).is_err(),
-                "{source}"
-            );
+            assert!(convert_test_pkg_dsl(&source, false).is_err(), "{source}");
         }
         let source = format!(r#"options("{key}": {value}, "{alias}": {value})"#);
-        let error = convert_test_pkg_dsl(moon_pkg::parse(&source).unwrap(), false).unwrap_err();
+        let error = convert_test_pkg_dsl(&source, false).unwrap_err();
         assert_eq!(error.to_string(), format!("duplicate field `{key}`"));
     }
 }
@@ -284,7 +273,7 @@ fn convert_pkg_dsl_rejects_duplicate_options() {
             format!("{declaration}\noptions({option})"),
             format!("options({option})\n{declaration}"),
         ] {
-            let error = convert_test_pkg_dsl(moon_pkg::parse(&source).unwrap(), false).unwrap_err();
+            let error = convert_test_pkg_dsl(&source, false).unwrap_err();
             assert_eq!(
                 error.to_string(),
                 format!("duplicate field `{field}`"),
@@ -314,13 +303,10 @@ fn convert_pkg_dsl_accepts_legacy_options() {
 fn ignore_unknown_package_fields() {
     for key in ["sub-package", "sub_package", "unknown-option"] {
         let json = format!(r#"{{"is-main": true, "{key}": {{"files": []}}}}"#);
-        let dsl = moon_pkg::parse(&format!(
-            r#"options("is-main": true, "{key}": {{"files": []}})"#
-        ))
-        .unwrap();
+        let source = format!(r#"options("is-main": true, "{key}": {{"files": []}})"#);
         for (pkg, _) in [
             convert_test_pkg_json(serde_json_lenient::from_str(&json).unwrap(), false).unwrap(),
-            convert_test_pkg_dsl(dsl, false).unwrap(),
+            convert_test_pkg_dsl(&source, false).unwrap(),
         ] {
             assert!(pkg.is_main);
             assert!(pkg.sub_package.is_none());
@@ -335,12 +321,11 @@ fn ignore_unknown_import_fields() {
             for value in ["true", "false"] {
                 let imports = format!(r#"[{{"path": "example/dep", "{key}": {value}}}]"#);
                 let json = format!(r#"{{"{import_key}": {imports}}}"#);
-                let dsl =
-                    moon_pkg::parse(&format!(r#"options("{import_key}": {imports})"#)).unwrap();
+                let source = format!(r#"options("{import_key}": {imports})"#);
                 for (pkg, _) in [
                     convert_test_pkg_json(serde_json_lenient::from_str(&json).unwrap(), false)
                         .unwrap(),
-                    convert_test_pkg_dsl(dsl, false).unwrap(),
+                    convert_test_pkg_dsl(&source, false).unwrap(),
                 ] {
                     let imports = pkg
                         .imports
@@ -376,10 +361,8 @@ fn convert_pkg_imports_normalize_aliases() {
 
 #[test]
 fn convert_pkg_imports_preserve_aliases() {
-    let dsl =
-        crate::moon_pkg::parse(r#"import { "example/lib/default", "example/lib/named" @named }"#)
-            .unwrap();
-    let (dsl_pkg, _) = convert_test_pkg_dsl(dsl, false).unwrap();
+    let source = r#"import { "example/lib/default", "example/lib/named" @named }"#;
+    let (dsl_pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
     for imports in [
         r#"["example/lib/default", {"path": "example/lib/named", "alias": "named"}]"#,
         r#"{"example/lib/default": null, "example/lib/named": "named"}"#,
@@ -398,10 +381,8 @@ const IMPORT_ALL_WARNING: &str = "Importing all symbols from `example/lib` with 
 #[test]
 fn convert_pkg_imports_preserve_import_all() {
     for (alias_syntax, alias) in [("", None), ("@named", Some("named"))] {
-        let dsl =
-            crate::moon_pkg::parse(&format!(r#"import {{ "example/lib" {alias_syntax} * }}"#,))
-                .unwrap();
-        let (dsl_pkg, _) = convert_test_pkg_dsl(dsl, false).unwrap();
+        let source = format!(r#"import {{ "example/lib" {alias_syntax} * }}"#);
+        let (dsl_pkg, _) = convert_test_pkg_dsl(&source, false).unwrap();
         assert!(matches!(
             &dsl_pkg.imports[..],
             [Import::Alias { alias: actual_alias, import_all: true, .. }]
@@ -448,14 +429,13 @@ fn convert_pkg_dsl_combines_repeated_import_blocks() {
         ("for \"wbtest\"", "wbtest-import"),
     ] {
         for first in ["", r#""example/lib/first""#] {
-            let dsl = crate::moon_pkg::parse(&format!(
+            let source = format!(
                 r#"
 import {{ {first} }} {suffix}
 import {{ "example/lib/second" }} {suffix}
 "#,
-            ))
-            .unwrap();
-            let (pkg, _) = convert_test_pkg_dsl(dsl, false).unwrap();
+            );
+            let (pkg, _) = convert_test_pkg_dsl(&source, false).unwrap();
             let imports = match key {
                 "import" => pkg.imports,
                 "test-import" => pkg.test_imports,
@@ -476,11 +456,8 @@ import {{ "example/lib/second" }} {suffix}
 #[test]
 fn convert_pkg_dsl_rejects_duplicate_import_option_spellings() {
     for kind in ["test", "wbtest"] {
-        let dsl = crate::moon_pkg::parse(&format!(
-            r#"options("{kind}-import": [], {kind}_import: [])"#,
-        ))
-        .unwrap();
-        let error = convert_test_pkg_dsl(dsl, false).unwrap_err();
+        let source = format!(r#"options("{kind}-import": [], {kind}_import: [])"#);
+        let error = convert_test_pkg_dsl(&source, false).unwrap_err();
         assert_eq!(
             error.to_string(),
             format!("duplicate field `{kind}-import`"),
@@ -500,11 +477,8 @@ fn convert_pkg_imports_preserve_repeated_packages() {
         }))
         .unwrap();
         let (json_pkg, _) = convert_test_pkg_json(json, false).unwrap();
-        let dsl = crate::moon_pkg::parse(&format!(
-            r#"import {{ "example/lib", "example/lib" @other }} {suffix}"#,
-        ))
-        .unwrap();
-        let (dsl_pkg, _) = convert_test_pkg_dsl(dsl, false).unwrap();
+        let source = format!(r#"import {{ "example/lib", "example/lib" @other }} {suffix}"#);
+        let (dsl_pkg, _) = convert_test_pkg_dsl(&source, false).unwrap();
         for pkg in [json_pkg, dsl_pkg] {
             let imports = match key {
                 "import" => pkg.imports,
@@ -577,14 +551,11 @@ fn convert_pkg_dsl_rejects_import_blocks_with_legacy_options() {
 
 #[test]
 fn convert_pkg_dsl_options_preserve_import_aliases() {
-    let dsl = crate::moon_pkg::parse(
-        r#"options(
+    let source = r#"options(
   test_import: ["example/lib/test"],
   wbtest_import: ["example/lib/wbtest"],
-)"#,
-    )
-    .unwrap();
-    let (pkg, _) = convert_test_pkg_dsl(dsl, false).unwrap();
+)"#;
+    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
     assert_eq!(pkg.test_imports.len(), 1);
     assert_eq!(pkg.test_imports[0].get_path(), "example/lib/test");
     assert_eq!(pkg.wbtest_imports.len(), 1);
@@ -593,8 +564,7 @@ fn convert_pkg_dsl_options_preserve_import_aliases() {
 
 #[test]
 fn convert_pkg_dsl_conditional_imports() {
-    let dsl = crate::moon_pkg::parse(
-        r#"
+    let source = r#"
 import { "example/lib/common" }
 #cfg(target = "native")
 import { "example/lib/native" @platform }
@@ -604,10 +574,8 @@ import { "example/lib/portable" @platform }
 import { "example/lib/test" } for "test"
 #cfg(all(target = "native", true))
 import { "example/lib/wbtest" } for "wbtest"
-"#,
-    )
-    .unwrap();
-    let (pkg, _) = convert_test_pkg_dsl(dsl, false).unwrap();
+"#;
+    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
     assert_eq!(
         pkg.imports.iter().map(Import::get_path).collect::<Vec<_>>(),
         [
@@ -658,23 +626,18 @@ fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
     for key in ["import", "test-import", "wbtest-import"] {
         for alias in ["", "@named", "*", "@named *"] {
             for is_project_owned in [false, true] {
-                let dsl = moon_pkg::parse(&format!(
+                let source = format!(
                     "import {{ \"example/lib\" {alias}, \"example/lib\" {alias} }} {}",
                     match key {
                         "test-import" => "for \"test\"",
                         "wbtest-import" => "for \"wbtest\"",
                         _ => "",
                     },
-                ))
-                .unwrap();
+                );
                 let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
-                let (pkg, _) = convert_pkg_dsl_to_package_with_supported_targets_decl(
-                    dsl,
-                    Path::new("moon.pkg"),
-                    is_project_owned,
-                    &user_log,
-                )
-                .unwrap();
+                let (pkg, _) =
+                    parse_package_dsl(&source, Path::new("moon.pkg"), is_project_owned, &user_log)
+                        .unwrap();
                 let imports = match key {
                     "import" => pkg.imports,
                     "test-import" => pkg.test_imports,
@@ -732,12 +695,9 @@ options(test_import: ["example/test"], wbtest_import: ["example/wbtest"])"#,
 
 #[test]
 fn convert_pkg_imports_preserves_alias_precedence() {
-    let dsl = moon_pkg::parse(
-        r#"import { "example/lib" @a, "example/lib" @b }
-import { "example/lib" @a }"#,
-    )
-    .unwrap();
-    let (pkg, _) = convert_test_pkg_dsl(dsl, false).unwrap();
+    let source = r#"import { "example/lib" @a, "example/lib" @b }
+import { "example/lib" @a }"#;
+    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
     let aliases = pkg
         .imports
         .iter()
@@ -775,18 +735,17 @@ fn convert_pkg_dsl_duplicate_warnings_respect_import_conditions() {
         ] {
             for alias in ["", "@named", "*", "@named *"] {
                 for is_project_owned in [false, true] {
-                    let dsl = moon_pkg::parse(&format!(
+                    let source = format!(
                         r#"
 #cfg({first})
 import {{ "example/lib" {alias} }} {suffix}
 #cfg({second})
 import {{ "example/lib" {alias} }} {suffix}
 "#,
-                    ))
-                    .unwrap();
+                    );
                     let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
-                    let (pkg, _) = convert_pkg_dsl_to_package_with_supported_targets_decl(
-                        dsl,
+                    let (pkg, _) = parse_package_dsl(
+                        &source,
                         Path::new("moon.pkg"),
                         is_project_owned,
                         &user_log,
@@ -816,8 +775,7 @@ import {{ "example/lib" {alias} }} {suffix}
 
 #[test]
 fn convert_pkg_dsl_cfg_boolean_and_stacked_conditions() {
-    let dsl = crate::moon_pkg::parse(
-        r#"
+    let source = r#"
 #cfg(all())
 import { "example/lib/all" }
 #cfg(any())
@@ -828,10 +786,8 @@ import { "example/lib/false" }
 #cfg(not(target = "js"))
 import "test" { "example/lib/native" * }
 import { "example/lib/unconditional" }
-"#,
-    )
-    .unwrap();
-    let (pkg, _) = convert_test_pkg_dsl(dsl, false).unwrap();
+"#;
+    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
     for &backend in TargetBackend::all() {
         assert!(pkg.imports[0].supports_backend(backend));
         assert!(!pkg.imports[1].supports_backend(backend));
@@ -853,15 +809,12 @@ import { "example/lib/unconditional" }
 
 #[test]
 fn convert_pkg_dsl_supports_u32_values() {
-    let json = crate::moon_pkg::parse(
-        r#"
+    let source = r#"
 options(
   link: { "wasm": { "heap-start-address": 2214592512 } },
 )
-"#,
-    )
-    .unwrap();
-    let (pkg, _) = convert_test_pkg_dsl(json, false).unwrap();
+"#;
+    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
 
     assert_eq!(
         pkg.link.unwrap().wasm.unwrap().heap_start_address,
@@ -871,29 +824,26 @@ options(
 
 #[test]
 fn convert_pkg_dsl_supports_leading_zero_integers() {
-    let json = crate::moon_pkg::parse(r#"options("max-concurrent-tests": 08)"#).unwrap();
-    let (pkg, _) = convert_test_pkg_dsl(json, false).unwrap();
+    let source = r#"options("max-concurrent-tests": 08)"#;
+    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
 
     assert_eq!(pkg.max_concurrent_tests, Some(8));
 }
 
 #[test]
 fn convert_pkg_dsl_rejects_values_above_u32() {
-    let json = crate::moon_pkg::parse(
-        r#"
+    let source = r#"
 options(
   link: { "wasm": { "heap-start-address": 4294967297 } },
 )
-"#,
-    )
-    .unwrap();
-    assert!(convert_test_pkg_dsl(json, false).is_err());
+"#;
+    assert!(convert_test_pkg_dsl(source, false).is_err());
 }
 
 #[test]
 fn convert_pkg_dsl_supports_supported_targets_shorthand() {
-    let json = crate::moon_pkg::parse(r#"supported_targets = "js""#).unwrap();
-    let (pkg, decl_kind) = convert_test_pkg_dsl(json, true).unwrap();
+    let source = r#"supported_targets = "js""#;
+    let (pkg, decl_kind) = convert_test_pkg_dsl(source, true).unwrap();
 
     assert_eq!(
         pkg.supported_targets.iter().copied().collect::<Vec<_>>(),
@@ -910,9 +860,8 @@ fn convert_pkgtype_derives_is_main_and_force_link() {
         ("foreign_library", false, true),
     ];
     for (kind, want_is_main, want_force_link) in cases {
-        let src = format!(r#"pkgtype(kind: "{kind}")"#);
-        let json = crate::moon_pkg::parse(&src).unwrap();
-        let (pkg, _) = convert_test_pkg_dsl(json, false).unwrap();
+        let source = format!(r#"pkgtype(kind: "{kind}")"#);
+        let (pkg, _) = convert_test_pkg_dsl(&source, false).unwrap();
         assert_eq!(pkg.is_main, want_is_main, "is_main for kind {kind}");
         assert_eq!(
             pkg.force_link, want_force_link,
@@ -923,8 +872,8 @@ fn convert_pkgtype_derives_is_main_and_force_link() {
 
 #[test]
 fn convert_pkgtype_defaults_to_library_when_absent() {
-    let json = crate::moon_pkg::parse("").unwrap();
-    let (pkg, _) = convert_test_pkg_dsl(json, false).unwrap();
+    let source = "";
+    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
     assert!(!pkg.is_main);
     assert!(!pkg.force_link);
 }
@@ -1001,14 +950,11 @@ fn json_pkgtype_conflicts_with_is_main() {
 
 #[test]
 fn convert_pkgtype_conflicts_with_link_bool() {
-    let json = crate::moon_pkg::parse(
-        r#"
+    let source = r#"
 pkgtype(kind: "library")
 options("link": true)
-"#,
-    )
-    .unwrap();
-    let err = convert_test_pkg_dsl(json, false).unwrap_err();
+"#;
+    let err = convert_test_pkg_dsl(source, false).unwrap_err();
     assert!(
         err.to_string().contains("conflicts with `link"),
         "unexpected error: {err}"
@@ -1017,14 +963,11 @@ options("link": true)
 
 #[test]
 fn convert_pkgtype_accepts_redundant_consistent_flags() {
-    let json = crate::moon_pkg::parse(
-        r#"
+    let source = r#"
 pkgtype(kind: "executable")
 options("is-main": true)
-"#,
-    )
-    .unwrap();
-    let (pkg, _) = convert_test_pkg_dsl(json, false).unwrap();
+"#;
+    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
     assert!(pkg.is_main);
     assert!(!pkg.force_link);
 }
@@ -1033,14 +976,11 @@ options("is-main": true)
 fn convert_pkgtype_foreign_library_allows_structured_link() {
     // A structured `link: { ... }` is pure config, not a force-link signal,
     // so it must not conflict with `pkgtype`.
-    let json = crate::moon_pkg::parse(
-        r#"
+    let source = r#"
 pkgtype(kind: "foreign_library")
 options("link": { "js": { "format": "esm" } })
-"#,
-    )
-    .unwrap();
-    let (pkg, _) = convert_test_pkg_dsl(json, false).unwrap();
+"#;
+    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
     assert!(!pkg.is_main);
     assert!(pkg.force_link);
     assert!(pkg.link.is_some());
@@ -1048,26 +988,19 @@ options("link": { "js": { "format": "esm" } })
 
 #[test]
 fn convert_pkg_dsl_supports_proof_enabled() {
-    let json = crate::moon_pkg::parse(
-        r#"
+    let source = r#"
 options(
   "proof-enabled": true,
 )
-"#,
-    )
-    .unwrap();
-    let (pkg, _) = convert_test_pkg_dsl(json, true).unwrap();
+"#;
+    let (pkg, _) = convert_test_pkg_dsl(source, true).unwrap();
 
     assert!(pkg.proof_enabled);
 }
 
 #[test]
 fn convert_pkg_dsl_rejects_removed_use_async_io() {
-    let err = convert_test_pkg_dsl(
-        crate::moon_pkg::parse("use_async_io = true").unwrap(),
-        false,
-    )
-    .unwrap_err();
+    let err = convert_test_pkg_dsl("use_async_io = true", false).unwrap_err();
     assert_eq!(
         err.to_string(),
         "Unexpected key 'use_async_io' found in moon.pkg."
@@ -1076,14 +1009,11 @@ fn convert_pkg_dsl_rejects_removed_use_async_io() {
 
 #[test]
 fn convert_pkg_dsl_supports_dev_build_rule() {
-    let json = crate::moon_pkg::parse(
-        r#"
+    let source = r#"
 dev_build(rule: "rule1", input: "abc", output: "def")
-"#,
-    )
-    .unwrap();
+"#;
 
-    let (pkg, _) = convert_test_pkg_dsl(json, true).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source, true).unwrap();
     let pre_build = pkg.pre_build.unwrap();
     let MoonPkgGenerate::Rule {
         rule,
@@ -1107,15 +1037,12 @@ dev_build(rule: "rule1", input: "abc", output: "def")
 
 #[test]
 fn convert_pkg_dsl_supports_package_local_rules() {
-    let json = crate::moon_pkg::parse(
-        r#"
+    let source = r#"
 rule(name: "rule1", command: "exe1 $input -o $output")
 dev_build(rule: "rule1", input: "abc", output: "def")
-"#,
-    )
-    .unwrap();
+"#;
 
-    let (pkg, _) = convert_test_pkg_dsl(json, true).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source, true).unwrap();
     let rules = pkg.local_rules.as_ref().expect("expected local rules");
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].name, "rule1");
@@ -1124,15 +1051,12 @@ dev_build(rule: "rule1", input: "abc", output: "def")
 
 #[test]
 fn convert_pkg_dsl_rejects_duplicate_package_local_rule_names() {
-    let json = crate::moon_pkg::parse(
-        r#"
+    let source = r#"
 rule(name: "rule1", command: "exe1")
 rule(name: "rule1", command: "exe2")
-"#,
-    )
-    .unwrap();
+"#;
 
-    let err = convert_test_pkg_dsl(json, true).unwrap_err();
+    let err = convert_test_pkg_dsl(source, true).unwrap_err();
     assert!(
         err.to_string()
             .contains("Duplicate rule name `rule1` found in moon.pkg.")
@@ -1152,7 +1076,7 @@ dev_build(rule: "rule1", input: "abc", output: "def")
 options("{option}": [])
 "#
         );
-        let err = convert_test_pkg_dsl(moon_pkg::parse(&source).unwrap(), true).unwrap_err();
+        let err = convert_test_pkg_dsl(&source, true).unwrap_err();
         assert_eq!(err.to_string(), format!("duplicate field `{field}`"));
     }
 }

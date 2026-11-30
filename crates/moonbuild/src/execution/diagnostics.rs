@@ -33,8 +33,10 @@ use clap::ValueEnum;
 use moonbuild_rupes_recta::{
     execution_plan::ActionOutputKind, target_layout::GENERATED_TEST_DRIVER_PREFIX,
 };
+pub(super) use moonutil::diagnostic::Diagnostic as MooncDiagnostic;
+#[cfg(test)]
+use moonutil::diagnostic::{Loc, Pos};
 use moonutil::{manifest::ManifestFieldError, user_log::UserLog};
-use serde::{Deserialize, Serialize};
 
 use super::{BuildConfig, JsonBuildDiagnostic, OutputStyle, n2};
 use crate::BuildMeta;
@@ -60,126 +62,13 @@ impl std::fmt::Display for DiagnosticLevel {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
-pub(super) struct MooncDiagnostic {
-    path: String,
-    loc: Loc,
-    pub(super) level: String,
-    message: String,
-    error_code: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    children: Vec<MooncDiagnostic>,
-}
-
 impl From<&ManifestFieldError> for JsonBuildDiagnostic {
     fn from(error: &ManifestFieldError) -> Self {
-        let mut declarations = error.declarations.iter();
-        let primary = declarations.next();
-        let location = |span: &moonutil::moon_pkg::Span| Loc {
-            start: Position {
-                line: span.loc.start.line,
-                col: span.loc.start.column,
-            },
-            end: Position {
-                line: span.loc.end.line,
-                col: span.loc.end.column,
-            },
-        };
-        let path = error.path.to_string_lossy();
-        let diagnostic = MooncDiagnostic {
-            path: path.to_string(),
-            loc: primary.map_or_else(Loc::zero, |(_, span)| location(span)),
-            level: "error".into(),
-            message: error.message.clone(),
-            error_code: error.error_code,
-            children: declarations
-                .map(|(key, span)| MooncDiagnostic {
-                    path: path.to_string(),
-                    loc: location(span),
-                    level: "info".into(),
-                    message: format!("`{key}` declared here"),
-                    error_code: error.error_code,
-                    children: Vec::new(),
-                })
-                .collect(),
-        };
-        let mut value = serde_json::to_value(diagnostic).expect("diagnostic is JSON-serializable");
-        value["$message_type"] = "diagnostic".into();
         Self {
-            value,
+            value: serde_json::to_value(MooncDiagnostic::from(error).as_message())
+                .expect("diagnostic is JSON-serializable"),
             target_backend: None,
         }
-    }
-}
-
-#[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
-struct Loc {
-    start: Position,
-    end: Position,
-}
-
-impl Loc {
-    fn zero() -> Self {
-        Self {
-            start: Position { line: 0, col: 0 },
-            end: Position { line: 0, col: 0 },
-        }
-    }
-
-    fn parse_span(text: &str) -> Option<Self> {
-        let (start, end) = text.split_once('-')?;
-
-        Some(Self {
-            start: Position::parse(start)?,
-            end: Position::parse(end)?,
-        })
-    }
-
-    fn as_range(&self) -> (&Position, &Position) {
-        (&self.start, &self.end)
-    }
-}
-
-impl Serialize for Loc {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&format!(
-            "{}:{}-{}:{}",
-            self.start.line, self.start.col, self.end.line, self.end.col
-        ))
-    }
-}
-
-impl<'de> Deserialize<'de> for Loc {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let text = String::deserialize(deserializer)?;
-        if text.is_empty() {
-            return Ok(Self::zero());
-        }
-        let loc = Self::parse_span(&text)
-            .ok_or_else(|| serde::de::Error::custom(format!("invalid location: {text}")))?;
-        Ok(loc)
-    }
-}
-
-#[derive(Debug, Ord, PartialOrd, Eq, PartialEq)]
-struct Position {
-    line: usize,
-    col: usize,
-}
-
-impl Position {
-    fn parse(text: &str) -> Option<Self> {
-        let (line, col) = text.split_once(':')?;
-        Some(Self {
-            line: line.parse::<usize>().ok()?,
-            col: col.parse::<usize>().ok()?,
-        })
     }
 }
 
@@ -497,10 +386,10 @@ pub(super) fn process_captured_diagnostics(
                 None => {
                     for file_diagnostics in by_file.values() {
                         for diag in file_diagnostics {
-                            let kind = diag.render_diagnostics(
+                            let kind = sources.render(
+                                diag,
                                 n2::use_fancy(),
                                 patch_file,
-                                &mut sources,
                                 cfg.explain_errors,
                                 cfg.render_no_loc,
                             );
@@ -524,10 +413,10 @@ pub(super) fn process_captured_diagnostics(
 
                             if diagnostic_is_error(diag) {
                                 if displayed < limit {
-                                    let kind = diag.render_diagnostics(
+                                    let kind = sources.render(
+                                        diag,
                                         n2::use_fancy(),
                                         patch_file,
-                                        &mut sources,
                                         build_config.explain_errors,
                                         build_config.render_no_loc,
                                     );
@@ -550,10 +439,10 @@ pub(super) fn process_captured_diagnostics(
 
                     if displayed < limit {
                         for diag in non_errors {
-                            let kind = diag.render_diagnostics(
+                            let kind = sources.render(
+                                diag,
                                 n2::use_fancy(),
                                 patch_file,
-                                &mut sources,
                                 build_config.explain_errors,
                                 build_config.render_no_loc,
                             );

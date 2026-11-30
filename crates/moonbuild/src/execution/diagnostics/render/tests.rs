@@ -17,7 +17,7 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use super::*;
-use crate::execution::diagnostics::Loc;
+use moonutil::diagnostic::Loc;
 
 #[test]
 fn render_diagnostics_accepts_no_location_diagnostic_json() {
@@ -26,13 +26,13 @@ fn render_diagnostics_accepts_no_location_diagnostic_json() {
     // no-location diagnostic with `path: ""` and `loc: "0:0-0:0"`.
     let diagnostic_json = r#"{"$message_type":"diagnostic","level":"error","error_code":4049,"path":"","loc":"0:0-0:0","message":"Magic number mismatch"}"#;
 
-    let diagnostic = serde_json_lenient::from_str::<MooncDiagnostic>(diagnostic_json).unwrap();
+    let diagnostic = serde_json_lenient::from_str::<Diagnostic>(diagnostic_json).unwrap();
     assert!(diagnostic.path.is_empty());
 
-    let rendered = diagnostic.render_diagnostics(
+    let rendered = DiagnosticSources::default().render(
+        &diagnostic,
         false,
         None,
-        &mut DiagnosticSources::default(),
         false,
         DiagnosticLevel::Error,
     );
@@ -50,37 +50,16 @@ fn diagnostic_batch_reuses_source_and_observes_edits_in_the_next_batch() {
     let mut sources = DiagnosticSources::default();
     let source = sources.get_file(path, None).unwrap();
     let source_address = &source.source as *const _;
-    let index_address = source.line_offsets.as_ptr();
     std::fs::write(path, "edited\n").unwrap();
 
     let source = sources.get_file(path, None).unwrap();
     assert_eq!(source.source.text(), "original\n");
     assert_eq!(&source.source as *const _, source_address);
-    assert_eq!(source.line_offsets.as_ptr(), index_address);
 
     let mut next_batch = DiagnosticSources::default();
     assert_eq!(
         next_batch.get_file(path, None).unwrap().source.text(),
         "edited\n"
-    );
-}
-
-#[test]
-fn diagnostic_positions_use_unicode_scalar_columns_and_lf_lines() {
-    let source = DiagnosticSource::new("source.mbt".to_owned(), "é🦀\r\nx\u{2028}z\n".to_owned());
-    for (line, col, offset) in [(1, 1, 0), (1, 3, 2), (2, 1, 4), (2, 3, 6), (3, 1, 8)] {
-        assert_eq!(
-            source.calculate_offset(&Position { line, col }),
-            Some(offset)
-        );
-    }
-    for (line, col) in [(0, 1), (1, 0), (4, 1), (3, 2), (1, usize::MAX)] {
-        assert_eq!(source.calculate_offset(&Position { line, col }), None);
-    }
-    let empty = DiagnosticSource::new("empty.mbt".to_owned(), String::new());
-    assert_eq!(
-        empty.calculate_offset(&Position { line: 1, col: 1 }),
-        Some(0)
     );
 }
 
@@ -185,20 +164,20 @@ fn remapped_source_uses_disk_cache_even_when_patch_fallback_has_a_cached_miss() 
         r#"{"mappings":[{"source":"original.mbt","original_offset":0,"generated_offset":0,"length":8}]}"#,
     )
     .unwrap();
-    let diagnostic = MooncDiagnostic {
+    let diagnostic = Diagnostic {
         path: generated.to_str().unwrap().to_owned(),
-        loc: Loc::parse_span("1:1-1:2").unwrap(),
+        loc: serde_json_lenient::from_str::<Loc>(r#""1:1-1:2""#).unwrap(),
         level: "warning".to_owned(),
         message: "mapped warning".to_owned(),
         error_code: 24,
         children: Vec::new(),
     };
     assert!(
-        diagnostic
-            .render_diagnostics(
+        sources
+            .render(
+                &diagnostic,
                 false,
                 Some(&patch_file),
-                &mut sources,
                 false,
                 DiagnosticLevel::Error
             )

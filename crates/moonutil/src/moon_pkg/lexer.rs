@@ -22,7 +22,7 @@ use logos::{Lexer, Logos};
 use std::ops::Range;
 
 /// One-based position in the manifest source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pos {
     /// LF and CRLF each start a new line.
     pub line: usize,

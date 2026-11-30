@@ -165,12 +165,6 @@ impl CheckJsonAccumulator {
                 user_log.error(message);
             }
         }
-        if result.hidden_errors != 0 || result.hidden_warnings != 0 {
-            user_log.warn(format!(
-                    "diagnostic output limited by --diagnostic-limit: {} errors and {} warnings were not displayed.",
-                    result.hidden_errors, result.hidden_warnings
-                ));
-        }
     }
 
     /// Collect the editable subset of planned compiler inputs. Checking a
@@ -265,8 +259,10 @@ impl CheckJsonOutcome {
         }
     }
 
-    fn exit_code(&self) -> i32 {
-        self.exit_code
+    fn into_command_outcome(self, diagnostic_limit: Option<usize>) -> JsonCommandOutcome {
+        JsonCommandOutcome::new(self.exit_code, move |output, capture| {
+            write_check_json(output, capture, self, diagnostic_limit)
+        })
     }
 }
 
@@ -281,22 +277,14 @@ pub(super) fn json_command(command: CheckSubcommand) -> Box<dyn JsonCommand> {
 
 impl JsonCommand for CheckJsonCommand {
     fn run(&self, flags: &UniversalFlags, output: &CommandOutput) -> JsonCommandOutcome {
-        check_json_outcome(run_check_json(flags, &self.command, output))
+        run_check_json(flags, &self.command, output)
+            .into_command_outcome(self.command.build_flags.diagnostic_limit)
     }
 
     fn bootstrap_error(&self, message: String) -> JsonCommandOutcome {
-        check_json_outcome(CheckJsonOutcome::from_error(
-            CHECK_JSON_ERROR_EXIT_CODE,
-            message,
-        ))
+        CheckJsonOutcome::from_error(CHECK_JSON_ERROR_EXIT_CODE, message)
+            .into_command_outcome(self.command.build_flags.diagnostic_limit)
     }
-}
-
-fn check_json_outcome(outcome: CheckJsonOutcome) -> JsonCommandOutcome {
-    let exit_code = outcome.exit_code();
-    JsonCommandOutcome::new(exit_code, move |output, capture| {
-        write_check_json(output, capture, outcome)
-    })
 }
 
 /// Check the current package, but don't build object files
@@ -359,14 +347,34 @@ pub(super) struct CheckSubcommand {
 fn write_check_json(
     output: &CommandOutput,
     capture: &UserLogCapture,
-    mut outcome: CheckJsonOutcome,
+    outcome: CheckJsonOutcome,
+    diagnostic_limit: Option<usize>,
 ) -> anyhow::Result<()> {
+    let CheckJsonOutcome {
+        exit_code,
+        mut accumulator,
+    } = outcome;
+    let mut manifest_diagnostics = capture.take_diagnostics();
+    accumulator.diagnostic_warnings += manifest_diagnostics.len();
+    if let Some(limit) = diagnostic_limit {
+        // Keep compiler diagnostics selected by the executor, including errors.
+        let remaining = limit.saturating_sub(accumulator.diagnostics.len());
+        accumulator.hidden_diagnostic_warnings +=
+            manifest_diagnostics.len().saturating_sub(remaining);
+        manifest_diagnostics.truncate(remaining);
+    }
+    if accumulator.hidden_diagnostic_errors != 0 || accumulator.hidden_diagnostic_warnings != 0 {
+        output.user_log().warn(format!(
+            "diagnostic output limited by --diagnostic-limit: {} errors and {} warnings were not displayed.",
+            accumulator.hidden_diagnostic_errors, accumulator.hidden_diagnostic_warnings
+        ));
+    }
     let mut captured_messages = capture
         .take()
         .into_iter()
         .map(MoonMessage::from)
         .collect::<Vec<_>>();
-    captured_messages.append(&mut outcome.accumulator.messages);
+    captured_messages.append(&mut accumulator.messages);
     let moon_errors = captured_messages
         .iter()
         .filter(|message| matches!(message.level, UserLogEntryLevel::Error))
@@ -375,30 +383,31 @@ fn write_check_json(
         .iter()
         .filter(|message| matches!(message.level, UserLogEntryLevel::Warning))
         .count();
-    let report = CheckJsonReport {
-        version: 1,
-        status: if outcome.exit_code == 0 {
-            "success"
-        } else {
-            "failure"
-        },
-        diagnostics: outcome
-            .accumulator
+    let mut diagnostics = manifest_diagnostics
+        .into_iter()
+        .map(|diagnostic| serde_json::to_value(diagnostic.as_message()))
+        .collect::<Result<Vec<_>, _>>()?;
+    diagnostics.extend(
+        accumulator
             .diagnostics
             .into_iter()
-            .map(project_check_json_diagnostic)
-            .collect(),
+            .map(project_check_json_diagnostic),
+    );
+    let report = CheckJsonReport {
+        version: 1,
+        status: if exit_code == 0 { "success" } else { "failure" },
+        diagnostics,
         messages: captured_messages,
         summary: CheckJsonSummary {
-            tasks_executed: outcome.accumulator.tasks_executed,
+            tasks_executed: accumulator.tasks_executed,
             moon_errors,
             moon_warnings,
-            diagnostic_errors: outcome.accumulator.diagnostic_errors,
-            diagnostic_warnings: outcome.accumulator.diagnostic_warnings,
-            hidden_diagnostic_errors: (outcome.accumulator.hidden_diagnostic_errors != 0)
-                .then_some(outcome.accumulator.hidden_diagnostic_errors),
-            hidden_diagnostic_warnings: (outcome.accumulator.hidden_diagnostic_warnings != 0)
-                .then_some(outcome.accumulator.hidden_diagnostic_warnings),
+            diagnostic_errors: accumulator.diagnostic_errors,
+            diagnostic_warnings: accumulator.diagnostic_warnings,
+            hidden_diagnostic_errors: (accumulator.hidden_diagnostic_errors != 0)
+                .then_some(accumulator.hidden_diagnostic_errors),
+            hidden_diagnostic_warnings: (accumulator.hidden_diagnostic_warnings != 0)
+                .then_some(accumulator.hidden_diagnostic_warnings),
         },
     };
     output.write_result(|writer| -> anyhow::Result<()> {
@@ -493,7 +502,8 @@ fn run_check_json(
     let mut json_cmd = cmd.clone();
     json_cmd.build_flags.output_json = true;
     let mut accumulator = CheckJsonAccumulator::default();
-    match run_check_impl(cli, &json_cmd, output, Some(&mut accumulator)) {
+    let output = output.with_diagnostic_style(json_cmd.build_flags.output_style());
+    match run_check_impl(cli, &json_cmd, &output, Some(&mut accumulator)) {
         Ok(exit_code) => CheckJsonOutcome {
             exit_code,
             accumulator,

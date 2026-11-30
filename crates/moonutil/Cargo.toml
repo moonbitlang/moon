@@ -27,6 +27,7 @@ rust-version.workspace = true
 
 [dependencies]
 anstream.workspace = true
+ariadne.workspace = true
 anstyle.workspace = true
 arcstr.workspace = true
 home.workspace = true

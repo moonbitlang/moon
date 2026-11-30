@@ -47,6 +47,7 @@ use diagnostics::{
     process_captured_diagnostics,
 };
 pub use diagnostics::{DiagnosticLevel, render_manifest_field_error};
+pub use moonutil::diagnostic::OutputStyle;
 
 /// Execution and diagnostic options. Planning inputs live in `BuildInput`.
 #[derive(Clone)]
@@ -95,24 +96,6 @@ impl Default for BuildConfig {
             suppress_progress: false,
             patch_file: None,
         }
-    }
-}
-
-/// The style to render diagnostics in.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum OutputStyle {
-    /// The human-readable raw format directly from `moonc`
-    Raw,
-    /// Source code snippets with colors and formatting, rendered from JSON
-    Fancy,
-    /// Machine-readable output in JSON
-    Json,
-}
-
-impl OutputStyle {
-    /// Whether the output style requires `moonc` to emit JSON diagnostics.
-    pub fn needs_moonc_json(&self) -> bool {
-        matches!(self, OutputStyle::Fancy | OutputStyle::Json)
     }
 }
 

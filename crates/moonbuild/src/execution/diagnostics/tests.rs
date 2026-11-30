@@ -127,8 +127,8 @@ fn diagnostic(path: &str, level: &str) -> MooncDiagnostic {
     MooncDiagnostic {
         path: path.to_string(),
         loc: Loc {
-            start: Position { line: 1, col: 1 },
-            end: Position { line: 1, col: 2 },
+            start: Pos { line: 1, column: 1 },
+            end: Pos { line: 1, column: 2 },
         },
         level: level.to_string(),
         message: String::new(),
