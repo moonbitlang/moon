@@ -396,7 +396,7 @@ pub(crate) fn execute_build(
     user_log: &UserLog,
 ) -> anyhow::Result<BuildStats> {
     let execution = execute_build_capturing(cfg, &input, target_dir)?;
-    Ok(finish_captured_build(cfg, &execution, None, user_log))
+    finish_captured_build(cfg, &execution, None, user_log)
 }
 
 /// Structured output from one build execution for a command-level JSON
@@ -530,12 +530,7 @@ pub(crate) fn execute_test_build(
     user_log: &UserLog,
 ) -> anyhow::Result<BuildStats> {
     let execution = execute_build_capturing(cfg, &input, target_dir)?;
-    Ok(finish_captured_build(
-        cfg,
-        &execution,
-        build_metas.iter().copied(),
-        user_log,
-    ))
+    finish_captured_build(cfg, &execution, build_metas.iter().copied(), user_log)
 }
 
 /// Rebuild only the requested outputs and their prerequisites, for example
@@ -550,7 +545,7 @@ pub(crate) fn execute_build_partial<'a>(
     outputs: impl IntoIterator<Item = &'a Path>,
 ) -> anyhow::Result<BuildStats> {
     let execution = n2::execute(cfg, &input, target_dir, outputs)?;
-    Ok(finish_captured_build(cfg, &execution, build_meta, user_log))
+    finish_captured_build(cfg, &execution, build_meta, user_log)
 }
 
 fn execute_build_capturing<'a>(
@@ -571,7 +566,7 @@ fn finish_captured_build<'a>(
     execution: &'a CapturedBuildExecution<'_>,
     build_metas: impl IntoIterator<Item = &'a BuildMeta>,
     user_log: &UserLog,
-) -> BuildStats {
+) -> anyhow::Result<BuildStats> {
     for (_, message) in execution.failures(cfg) {
         match message {
             FailureMessage::Error(error) => user_log.error(error),
@@ -579,11 +574,11 @@ fn finish_captured_build<'a>(
         }
     }
     let sources = execution.diagnostic_sources(build_metas);
-    let processed = process_captured_diagnostics(&sources, cfg);
+    let processed = process_captured_diagnostics(&sources, cfg)?;
     processed.warn_if_limited(user_log);
-    BuildStats {
+    Ok(BuildStats {
         n_tasks_executed: execution.n_tasks_executed,
         n_errors: processed.n_errors,
         n_warnings: processed.n_warnings,
-    }
+    })
 }

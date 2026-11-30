@@ -29,13 +29,16 @@ fn render_diagnostics_accepts_no_location_diagnostic_json() {
     let diagnostic = serde_json_lenient::from_str::<Diagnostic>(diagnostic_json).unwrap();
     assert!(diagnostic.path.is_empty());
 
-    let rendered = DiagnosticSources::default().render(
-        &diagnostic,
-        false,
-        None,
-        false,
-        DiagnosticLevel::Error,
-    );
+    let rendered = DiagnosticSources::default()
+        .render(
+            &diagnostic,
+            false,
+            None,
+            false,
+            DiagnosticLevel::Error,
+            &mut Vec::new(),
+        )
+        .unwrap();
 
     assert!(rendered.is_some());
 }
@@ -49,18 +52,15 @@ fn diagnostic_batch_reuses_source_and_observes_edits_in_the_next_batch() {
 
     let mut sources = DiagnosticSources::default();
     let source = sources.get_file(path, None).unwrap();
-    let source_address = &source.source as *const _;
+    let source_address = source as *const _;
     std::fs::write(path, "edited\n").unwrap();
 
     let source = sources.get_file(path, None).unwrap();
-    assert_eq!(source.source.text(), "original\n");
-    assert_eq!(&source.source as *const _, source_address);
+    assert_eq!(source.text(), "original\n");
+    assert_eq!(source as *const _, source_address);
 
     let mut next_batch = DiagnosticSources::default();
-    assert_eq!(
-        next_batch.get_file(path, None).unwrap().source.text(),
-        "edited\n"
-    );
+    assert_eq!(next_batch.get_file(path, None).unwrap().text(), "edited\n");
 }
 
 #[test]
@@ -76,8 +76,8 @@ fn diagnostic_batch_reuses_patch_source_and_preserves_file_precedence() {
     let generated = generated.to_str().unwrap();
     let mut sources = DiagnosticSources::default();
     let source = sources.get_file(generated, Some(&patch_file)).unwrap();
-    assert_eq!(source.display_filename, "generated.mbt");
-    assert_eq!(source.source.text(), "original\n");
+    assert_eq!(source.display_filename(), "generated.mbt");
+    assert_eq!(source.text(), "original\n");
 
     std::fs::write(
         &patch_file,
@@ -88,7 +88,6 @@ fn diagnostic_batch_reuses_patch_source_and_preserves_file_precedence() {
         sources
             .get_file(generated, Some(&patch_file))
             .unwrap()
-            .source
             .text(),
         "original\n"
     );
@@ -97,7 +96,6 @@ fn diagnostic_batch_reuses_patch_source_and_preserves_file_precedence() {
         next_batch
             .get_file(generated, Some(&patch_file))
             .unwrap()
-            .source
             .text(),
         "edited\n"
     );
@@ -105,8 +103,8 @@ fn diagnostic_batch_reuses_patch_source_and_preserves_file_precedence() {
     std::fs::write(generated, "on disk\n").unwrap();
     let mut next_batch = DiagnosticSources::default();
     let source = next_batch.get_file(generated, Some(&patch_file)).unwrap();
-    assert_eq!(source.display_filename, generated);
-    assert_eq!(source.source.text(), "on disk\n");
+    assert_eq!(source.display_filename(), generated);
+    assert_eq!(source.text(), "on disk\n");
 }
 
 #[test]
@@ -125,21 +123,13 @@ fn patch_fallback_and_disk_only_lookups_do_not_affect_each_other() {
     let mut sources = DiagnosticSources::default();
     assert!(sources.get_file(path, None).is_none());
     assert_eq!(
-        sources
-            .get_file(path, Some(&patch_file))
-            .unwrap()
-            .source
-            .text(),
+        sources.get_file(path, Some(&patch_file)).unwrap().text(),
         "patched\n"
     );
 
     let mut sources = DiagnosticSources::default();
     assert_eq!(
-        sources
-            .get_file(path, Some(&patch_file))
-            .unwrap()
-            .source
-            .text(),
+        sources.get_file(path, Some(&patch_file)).unwrap().text(),
         "patched\n"
     );
     assert!(sources.get_file(path, None).is_none());
@@ -179,8 +169,10 @@ fn remapped_source_uses_disk_cache_even_when_patch_fallback_has_a_cached_miss() 
                 false,
                 Some(&patch_file),
                 false,
-                DiagnosticLevel::Error
+                DiagnosticLevel::Error,
+                &mut Vec::new(),
             )
+            .unwrap()
             .is_some()
     );
 }
@@ -215,10 +207,7 @@ fn diagnostic_batch_reuses_source_maps_and_original_sources() {
         sources.remap(generated, 10, 12),
         Some((original.clone(), 1, 3))
     );
-    assert_eq!(
-        sources.get_file(&original, None).unwrap().source.text(),
-        "é🦀\n"
-    );
+    assert_eq!(sources.get_file(&original, None).unwrap().text(), "é🦀\n");
 
     let mut next_batch = DiagnosticSources::default();
     assert_eq!(
@@ -226,7 +215,7 @@ fn diagnostic_batch_reuses_source_maps_and_original_sources() {
         Some((original.clone(), 0, 2))
     );
     assert_eq!(
-        next_batch.get_file(&original, None).unwrap().source.text(),
+        next_batch.get_file(&original, None).unwrap().text(),
         "edited\n"
     );
 }
@@ -257,7 +246,7 @@ fn source_maps_preserve_non_utf8_canonical_paths() {
         Some((original.clone(), 0, 1))
     );
     assert_eq!(
-        sources.get_file(&original, None).unwrap().source.text(),
+        sources.get_file(&original, None).unwrap().text(),
         "original\n"
     );
 }
@@ -282,7 +271,7 @@ fn diagnostic_batch_caches_missing_files_and_source_maps() {
 
     let mut next_batch = DiagnosticSources::default();
     assert_eq!(
-        next_batch.get_file(generated, None).unwrap().source.text(),
+        next_batch.get_file(generated, None).unwrap().text(),
         "new\n"
     );
     assert!(next_batch.remap(generated, 0, 1).is_some());
