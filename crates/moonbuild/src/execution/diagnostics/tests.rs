@@ -33,6 +33,7 @@ fn composed_build_input() -> BuildInput {
     };
     use moonutil::{
         cond_expr::OptLevel,
+        diagnostic::IgnoreDiagnostics,
         resolution::{DEFAULT_VERSION, DirSyncResult, ModuleDependencyGraph, ModuleSource},
         user_log::user_log_level,
     };
@@ -61,6 +62,7 @@ fn composed_build_input() -> BuildInput {
         (modules, dirs),
         &[TargetBackend::WasmGC, TargetBackend::Js],
         &user_log,
+        &IgnoreDiagnostics,
     )
     .unwrap();
     let package = resolved

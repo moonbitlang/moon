@@ -16,6 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use moonutil::diagnostic::Diagnostic;
 use moonutil::manifest::{
     read_module_manifest, read_package_desc_file_from_path_with_supported_targets_decl,
     warn_module_manifest,
@@ -89,6 +90,10 @@ fn package_kind_resolution_and_migration_warnings() {
                     &log,
                     true,
                     is_project_owned,
+                    &|diagnostic: Diagnostic, _: &str| {
+                        log.warn(diagnostic.message);
+                        Ok(())
+                    },
                 )
                 .unwrap();
                 assert_eq!((package.is_main, package.force_link), kind);
@@ -134,6 +139,10 @@ fn backend_exports_warn_including_empty_lists() {
                 &log,
                 true,
                 is_project_owned,
+                &|diagnostic: Diagnostic, _: &str| {
+                    log.warn(diagnostic.message);
+                    Ok(())
+                },
             )
             .unwrap();
             assert_eq!(

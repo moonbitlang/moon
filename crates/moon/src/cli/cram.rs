@@ -16,6 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use crate::cli::diagnostic::CommandDiagnostics;
 use crate::cli::target::SurfaceTarget;
 use std::{
     ffi::{OsStr, OsString},
@@ -148,8 +149,12 @@ fn run_cram_test(
         build_cmd.build_flags.enable_coverage,
     )
     .with_jobs(build_cmd.build_flags.jobs);
-    let discovered =
-        moonbuild::prepare::sync_and_discover_project(&preparation_config, &dirs, user_log)?;
+    let discovered = moonbuild::prepare::sync_and_discover_project(
+        &preparation_config,
+        &dirs,
+        user_log,
+        &CommandDiagnostics::Terminal(user_log),
+    )?;
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
 
     let planned_runs = super::build::plan_build_rr_from_discovered(

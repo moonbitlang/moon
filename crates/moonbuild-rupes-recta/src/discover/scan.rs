@@ -27,6 +27,7 @@ use std::{
 use ignore::{WalkBuilder, WalkState};
 use moonutil::{
     constants::{MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON, is_ignored_directory_name},
+    diagnostic::DiagnosticReporter,
     manifest::{
         ManifestFormat, MoonMod, preferred_manifest_in_dir,
         read_package_desc_file_from_path_with_supported_targets_decl, warn_known_shadowed_manifest,
@@ -109,6 +110,7 @@ pub(super) fn scan_packages(
     allow_legacy: bool,
     workers: usize,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> Result<Vec<Vec<PackageInput>>, DiscoverError> {
     let mut roots = HashMap::<PathBuf, Vec<usize>>::new();
     for (index, (source, dir, module, _)) in modules.iter().enumerate() {
@@ -169,6 +171,7 @@ pub(super) fn scan_packages(
                         allow_legacy,
                         is_project_owned,
                         user_log,
+                        reporter,
                     )? {
                         collected.packages.push((index, input));
                     }
@@ -261,6 +264,7 @@ fn read_package_manifest(
     allow_legacy: bool,
     is_project_owned: bool,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> Result<Option<PackageInput>, DiscoverError> {
     let Some((path, manifest_format)) = preferred_manifest_in_dir(dir, MOON_PKG, MOON_PKG_JSON)
     else {
@@ -284,6 +288,7 @@ fn read_package_manifest(
             user_log,
             allow_legacy,
             is_project_owned,
+            reporter,
         )
         .map_err(|inner| DiscoverError::CantReadPackageFile {
             module: source.clone(),

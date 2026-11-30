@@ -644,6 +644,7 @@ mod tests {
     use moonbuild_rupes_recta::{
         DiscoveredProject, pkg_solve::PackageResolutionError, resolve::ProjectResolutionError,
     };
+    use moonutil::diagnostic::IgnoreDiagnostics;
     use moonutil::{
         constants::{MOON_MOD, MOON_PKG, MOON_WORK},
         project::{SourceTargetDirs, WorkspaceEnv},
@@ -710,7 +711,8 @@ mod tests {
         .unwrap()
         .package_dirs()
         .unwrap();
-        moonbuild::prepare::sync_and_discover_project(&cfg, &dirs, &user_log).unwrap()
+        moonbuild::prepare::sync_and_discover_project(&cfg, &dirs, &user_log, &IgnoreDiagnostics)
+            .unwrap()
     }
 
     #[test]

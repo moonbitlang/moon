@@ -208,6 +208,7 @@ mod tests {
             Path::new("moon.pkg"),
             true,
             &UserLog::new(log::LevelFilter::Error),
+            &moonutil::diagnostic::IgnoreDiagnostics,
         )
         .expect("empty package should parse");
 

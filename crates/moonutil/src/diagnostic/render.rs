@@ -67,7 +67,7 @@ impl DiagnosticSource {
 }
 
 impl Diagnostic {
-    pub(crate) fn render_manifest_warning(
+    pub fn render_manifest_warning(
         &self,
         source: &str,
         color: bool,

@@ -27,6 +27,7 @@ use serde_json_lenient::{Map, Value};
 
 use super::{ManifestOptions, unknown_field_paths, warn_unknown_fields};
 use crate::{
+    diagnostic::DiagnosticReporter,
     module::MoonModRule,
     moon_pkg,
     package::{
@@ -45,15 +46,23 @@ mod tests;
 /// Parse a `moon.pkg` declaration without accessing the filesystem.
 ///
 /// `path` identifies the source in diagnostics; it need not exist.
-/// Project-owned manifests get author-facing warnings. `user_log` controls
-/// their visibility and capture, as for file loading.
+/// Project-owned manifests get author-facing warnings. Located diagnostics
+/// include their parsed source for the caller to render or collect.
 pub fn parse_package(
     source: &str,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<MoonPkg> {
-    Ok(parse_package_with_supported_targets_decl(source, path, is_project_owned, user_log)?.0)
+    Ok(parse_package_with_supported_targets_decl(
+        source,
+        path,
+        is_project_owned,
+        user_log,
+        reporter,
+    )?
+    .0)
 }
 
 pub(super) fn read_package_from_json_with_supported_targets_decl(
@@ -87,9 +96,10 @@ pub(super) fn read_package_from_dsl_with_supported_targets_decl(
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let source = std::fs::read_to_string(path)?;
-    parse_package_with_supported_targets_decl(&source, path, is_project_owned, user_log)
+    parse_package_with_supported_targets_decl(&source, path, is_project_owned, user_log, reporter)
 }
 
 impl BoolOrLink {
@@ -379,6 +389,7 @@ fn parse_package_with_supported_targets_decl(
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let dsl = moon_pkg::parse(source)?;
     let (map, imports) = normalize_pkg_dsl(&dsl, path, is_project_owned, user_log)?;
@@ -440,7 +451,7 @@ fn parse_package_with_supported_targets_decl(
                 .option_key_range("link")
                 .context("missing source range for the `link` option")?;
             const DEPRECATED_SYNTAX: u32 = 27;
-            user_log.warn_at(
+            reporter.report(
                 crate::diagnostic::Diagnostic::warning(
                     path,
                     loc.clone(),

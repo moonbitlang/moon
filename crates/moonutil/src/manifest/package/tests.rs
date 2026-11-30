@@ -18,6 +18,8 @@
 
 use super::*;
 use crate::{
+    diagnostic::Diagnostic,
+    diagnostic::IgnoreDiagnostics,
     package::StringOrArray,
     target::TargetBackend::{Js, LLVM, Native},
 };
@@ -31,6 +33,7 @@ fn convert_test_pkg_dsl(
         Path::new("moon.pkg"),
         is_project_owned,
         &UserLog::new(log::LevelFilter::Error),
+        &IgnoreDiagnostics,
     )
 }
 
@@ -55,6 +58,10 @@ fn assert_pkg_dsl_matches_json(source: &str, json: Value) {
             Path::new("moon.pkg"),
             is_project_owned,
             &dsl_log,
+            &|diagnostic: Diagnostic, _: &str| {
+                dsl_log.warn(diagnostic.message);
+                Ok(())
+            },
         )
         .unwrap();
         let (expected, expected_decl) = convert_pkg_json_to_package_with_supported_targets_decl(
@@ -532,7 +539,14 @@ fn convert_pkg_dsl_rejects_import_blocks_with_legacy_options() {
         ),
     ] {
         let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
-        let error = parse_package(source, Path::new("moon.pkg"), true, &log).unwrap_err();
+        let error = parse_package(
+            source,
+            Path::new("moon.pkg"),
+            true,
+            &log,
+            &IgnoreDiagnostics,
+        )
+        .unwrap_err();
         assert_eq!(
             error.to_string(),
             format!("duplicate field `{field}`"),
@@ -620,6 +634,7 @@ fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
                     Path::new("moon.pkg"),
                     is_project_owned,
                     &user_log,
+                    &IgnoreDiagnostics,
                 )
                 .unwrap();
                 let imports = match key {
@@ -732,6 +747,7 @@ import {{ "example/lib" {alias} }} {suffix}
                         Path::new("moon.pkg"),
                         is_project_owned,
                         &user_log,
+                        &IgnoreDiagnostics,
                     )
                     .unwrap();
                     let imports = match key {

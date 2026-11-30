@@ -17,6 +17,7 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use crate::cli::UniversalFlags;
+use crate::cli::diagnostic::CommandDiagnostics;
 use crate::cli::target::{SurfaceTarget, lower_surface_targets};
 use anyhow::Context;
 use moonbuild::BuildMeta;
@@ -70,7 +71,7 @@ pub(super) fn run_bundle(
     }
 
     let targets = lower_surface_targets(&surface_targets);
-    let discovered = sync_and_discover_bundle_project(&cmd, &dirs, output.user_log())?;
+    let discovered = sync_and_discover_bundle_project(&cmd, &dirs, output)?;
     let session = BuildSession::new(&dirs.target_dir, cli.dry_run, output.user_log())?;
     run_bundle_rr_from_discovered(&session, &cli, &cmd, &dirs, &targets, discovered, output)
         .with_context(|| match targets.as_slice() {
@@ -100,7 +101,7 @@ pub(super) fn run_bundle_internal_rr(
     selected_target_backend: Option<TargetBackend>,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
-    let discovered = sync_and_discover_bundle_project(cmd, dirs, output.user_log())?;
+    let discovered = sync_and_discover_bundle_project(cmd, dirs, output)?;
     let session = BuildSession::new(&dirs.target_dir, cli.dry_run, output.user_log())?;
     run_bundle_rr_from_discovered(
         &session,
@@ -167,14 +168,19 @@ fn run_bundle_rr_from_discovered(
 fn sync_and_discover_bundle_project(
     cmd: &BundleSubcommand,
     dirs: &PackageDirs,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<moonbuild_rupes_recta::DiscoveredProject> {
     let preparation_config = moonbuild::prepare::ProjectPreparationConfig::new(
         cmd.auto_sync_flags.frozen,
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs);
-    moonbuild::prepare::sync_and_discover_project(&preparation_config, dirs, user_log)
+    moonbuild::prepare::sync_and_discover_project(
+        &preparation_config,
+        dirs,
+        output.user_log(),
+        &CommandDiagnostics::for_build(output, cmd.build_flags.output_style()),
+    )
 }
 
 /// Selects backends, resolves packages, then plans one bundle per backend.

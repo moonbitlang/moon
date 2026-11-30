@@ -27,6 +27,7 @@ use moonbuild_rupes_recta::{
 };
 use moonutil::{
     cond_expr::OptLevel,
+    diagnostic::IgnoreDiagnostics,
     manifest::read_module_desc_file_in_dir,
     project::{SourceTargetDirs, WorkspaceEnv},
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSource},
@@ -139,6 +140,7 @@ impl PlanningFixture {
             &discovery,
             (module_graph, module_dirs),
             &UserLog::new(log::LevelFilter::Error),
+            &IgnoreDiagnostics,
         )?;
         Ok(Self {
             target_dir: source_dir.join("_build"),
@@ -162,8 +164,12 @@ impl PlanningFixture {
         .select(&user_log)?
         .package_dirs()?;
         let preparation_config = moonbuild::prepare::ProjectPreparationConfig::new(true, false);
-        let discovered =
-            moonbuild::prepare::sync_and_discover_project(&preparation_config, &dirs, &user_log)?;
+        let discovered = moonbuild::prepare::sync_and_discover_project(
+            &preparation_config,
+            &dirs,
+            &user_log,
+            &IgnoreDiagnostics,
+        )?;
         let source_dir = dirs.source_dir;
         let target_dir = dirs.target_dir;
         Ok(Self {

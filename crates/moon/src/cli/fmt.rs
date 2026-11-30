@@ -16,6 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use crate::cli::diagnostic::CommandDiagnostics;
 use moonbuild::execution::{BuildConfig, BuildInput};
 use std::{collections::HashSet, path::PathBuf};
 
@@ -127,6 +128,7 @@ fn run_fmt_rr(
             &dirs.source_dir,
             &dirs.project_manifest,
             user_log,
+            &CommandDiagnostics::Terminal(user_log),
         )
         .context("Failed to discover project for formatting")?;
         let selected_packages = select_fmt_packages(&resolved, &package_paths, user_log)?

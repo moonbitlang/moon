@@ -31,6 +31,7 @@ use serde_json_lenient::{Map, Value};
 use crate::{
     constants::{MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON},
     dependency::SourceDependencyInfo,
+    diagnostic::DiagnosticReporter,
     module::ModuleValidationError,
     moon_pkg,
     target::TargetBackend,
@@ -595,17 +596,22 @@ pub fn read_package_desc_file_in_dir(
     dir: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<MoonPkg> {
-    Ok(
-        read_package_desc_file_in_dir_with_supported_targets_decl(dir, is_project_owned, user_log)?
-            .0,
-    )
+    Ok(read_package_desc_file_in_dir_with_supported_targets_decl(
+        dir,
+        is_project_owned,
+        user_log,
+        reporter,
+    )?
+    .0)
 }
 
 pub fn read_package_desc_file_in_dir_with_supported_targets_decl(
     dir: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     match preferred_manifest_in_dir(dir, MOON_PKG, MOON_PKG_JSON) {
         Some((path, _)) => read_package_desc_file_from_path_with_supported_targets_decl(
@@ -613,6 +619,7 @@ pub fn read_package_desc_file_in_dir_with_supported_targets_decl(
             user_log,
             false,
             is_project_owned,
+            reporter,
         ),
         None => bail!(
             "Failed to find `{}` or `{}` for package at path `{}`",
@@ -624,16 +631,22 @@ pub fn read_package_desc_file_in_dir_with_supported_targets_decl(
 }
 
 /// Read the selected package manifest. Project-owned manifests get author-facing
-/// warnings. `UserLog` controls their visibility.
+/// warnings and route source-located diagnostics to the supplied reporter.
 pub fn read_package_desc_file_from_path_with_supported_targets_decl(
     path: &Path,
     user_log: &UserLog,
     allow_legacy: bool,
     is_project_owned: bool,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     match path.file_name() {
         Some(filename) if filename == OsStr::new(MOON_PKG) => {
-            read_package_from_dsl_with_supported_targets_decl(path, is_project_owned, user_log)
+            read_package_from_dsl_with_supported_targets_decl(
+                path,
+                is_project_owned,
+                user_log,
+                reporter,
+            )
         }
         Some(filename) if filename == OsStr::new(MOON_PKG_JSON) => {
             if !allow_legacy {

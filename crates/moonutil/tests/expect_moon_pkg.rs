@@ -16,12 +16,14 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use moonutil::diagnostic::{Diagnostic, IgnoreDiagnostics};
 fn run(source: &str) -> String {
     moonutil::manifest::parse_package(
         source,
         std::path::Path::new("moon.pkg"),
         true,
         &moonutil::user_log::UserLog::new(log::LevelFilter::Error),
+        &IgnoreDiagnostics,
     )
     .map(|pkg| format!("{:#?}", pkg))
     .unwrap_or_else(|e| format!("Error: {:?}", e))
@@ -30,16 +32,32 @@ fn run(source: &str) -> String {
 #[test]
 fn in_memory_package_warnings_follow_the_callers_context() {
     let path = std::path::Path::new("in-memory/moon.pkg");
+    let source = "options(link: {}, unknown: true)";
     for is_project_owned in [false, true] {
         let (log, capture) = moonutil::user_log::UserLog::captured(log::LevelFilter::Warn);
+        let located = std::sync::Mutex::new(Vec::new());
         let package = moonutil::manifest::parse_package(
-            "options(unknown: true)",
+            source,
             path,
             is_project_owned,
             &log,
+            &|diagnostic: Diagnostic, text: &str| {
+                assert_eq!(text, source);
+                assert_eq!(std::path::Path::new(&diagnostic.path), path);
+                located.lock().unwrap().push(diagnostic.loc.to_string());
+                Ok(())
+            },
         )
         .unwrap();
         assert!(!package.is_main);
+        assert_eq!(
+            located.into_inner().unwrap(),
+            if is_project_owned {
+                vec!["1:9-1:13"]
+            } else {
+                vec![]
+            }
+        );
         assert_eq!(
             capture
                 .take()

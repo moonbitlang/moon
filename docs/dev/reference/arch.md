@@ -793,7 +793,11 @@ owns compiler diagnostic decoding, generated-driver path rewriting, filtering,
 deduplication, limits, and counts. Its nested `render` module owns compiler
 source lookup, patch and source-map interpretation, and the per-batch cache.
 `moonutil::diagnostic` owns the shared diagnostic fields, Unicode coordinates,
-and terminal frame. Manifest warnings render against the text the parser read.
+and the terminal frame. During discovery the manifest reader reports a diagnostic
+alongside the parsed source through `DiagnosticReporter`. The calling command
+chooses terminal rendering, JSON streaming, or collection. `moon check --json`
+keeps the collected diagnostics even if discovery or later preparation fails.
+Ordinary user-log messages are collected separately.
 Both renderers use `moonutil::error_code_docs` for the same codes as `moon explain`.
 `BuildInput` keeps the Execution Plan and
 action-backend metadata together through composition. The CLI translates its

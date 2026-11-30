@@ -35,6 +35,29 @@ pub struct Diagnostic {
     pub children: Vec<Diagnostic>,
 }
 
+/// Receives a diagnostic with the exact source the manifest reader parsed.
+pub trait DiagnosticReporter: Sync {
+    fn report(&self, diagnostic: Diagnostic, source: &str) -> anyhow::Result<()>;
+}
+
+impl<F> DiagnosticReporter for F
+where
+    F: Fn(Diagnostic, &str) -> anyhow::Result<()> + Sync,
+{
+    fn report(&self, diagnostic: Diagnostic, source: &str) -> anyhow::Result<()> {
+        self(diagnostic, source)
+    }
+}
+
+/// For callers that only need the package model.
+pub struct IgnoreDiagnostics;
+
+impl DiagnosticReporter for IgnoreDiagnostics {
+    fn report(&self, _: Diagnostic, _: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Loc {
     pub start: Pos,

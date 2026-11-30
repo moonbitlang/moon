@@ -22,6 +22,7 @@ use moonbuild::prepare::ProjectPreparationConfig;
 use moonbuild_rupes_recta::{DiscoveredProject, model::TargetKind};
 use moonutil::{
     constants::MOONBITLANG_CORE,
+    diagnostic::IgnoreDiagnostics,
     project::{SourceTargetDirs, WorkspaceEnv},
     resolution::ModuleSourceKind,
     target::TargetBackend,
@@ -43,7 +44,12 @@ fn discover_core(enable_coverage: bool) -> anyhow::Result<DiscoveredProject> {
     .select(&user_log)?
     .package_dirs()?;
     let preparation = ProjectPreparationConfig::new(true, enable_coverage);
-    moonbuild::prepare::sync_and_discover_project(&preparation, &dirs, &user_log)
+    moonbuild::prepare::sync_and_discover_project(
+        &preparation,
+        &dirs,
+        &user_log,
+        &IgnoreDiagnostics,
+    )
 }
 
 fn package_source_paths(project: &DiscoveredProject, name: &str, root: &Path) -> Vec<String> {

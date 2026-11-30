@@ -42,6 +42,7 @@ use tracing::instrument;
 
 use super::{
     BuildFlags,
+    diagnostic::CommandDiagnostics,
     selection::{
         canonicalize_with_filename, ensure_package_supports_backend, filter_pkg_by_dir,
         package_supports_backend,
@@ -164,8 +165,12 @@ pub(super) fn run_prove(
         build_flags.enable_coverage,
     )
     .with_jobs(build_flags.jobs);
-    let discovered =
-        moonbuild::prepare::sync_and_discover_project(&preparation_config, &dirs, user_log)?;
+    let discovered = moonbuild::prepare::sync_and_discover_project(
+        &preparation_config,
+        &dirs,
+        user_log,
+        &CommandDiagnostics::for_build(output, build_flags.output_style()),
+    )?;
     let target_backend =
         super::selection::local_modules_preferred_target(&discovered, user_log).unwrap_or_default();
     let intent = calc_user_intent(
