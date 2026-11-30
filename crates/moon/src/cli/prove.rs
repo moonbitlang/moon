@@ -840,6 +840,66 @@ fn display_path(workspace_root: &Path, path: &Path) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn moon_prove_resolves_the_last_loadpath_in_a_response_file() {
+        if std::env::var_os("VERIFICATION_TESTS").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let whyml_path = dir.path().join("reader.mlw");
+        std::fs::write(
+            &whyml_path,
+            r#"module Reader
+  use tail_marker.Marker as Tail
+  goal reflexive: forall x: Tail.witness. x = x
+end
+"#,
+        )
+        .unwrap();
+        let config = dir.path().join("why3.conf");
+        ensure_why3_config(&config).unwrap();
+        let path = dir.path().join("reader.proof.json");
+        // These 400 directory names alone exceed the Windows command-line limit.
+        // Only the last directory supplies the type used by the proof goal.
+        let loadpaths: Vec<_> = (0..400)
+            .map(|i| dir.path().join(format!("load path {i:080}")))
+            .collect();
+        for path in &loadpaths {
+            std::fs::create_dir(path).unwrap();
+        }
+        let tail = loadpaths.last().unwrap();
+        std::fs::write(
+            tail.join("tail_marker.mlw"),
+            "module Marker\n type witness\nend\n",
+        )
+        .unwrap();
+        let mut command = Command::new(&*moonutil::toolchain::BINARIES.moonc_prove);
+        command
+            .arg("-prove-whyml")
+            .arg(&whyml_path)
+            .arg("-proof-report-output-path")
+            .arg(&path)
+            .arg("-why3-config")
+            .arg(config);
+        for loadpath in loadpaths {
+            command.arg("-why3-loadpath").arg(loadpath);
+        }
+
+        let rsp = path.with_added_extension("rsp");
+        let result = execute_proof(ProofInvocation {
+            package: "reader".into(),
+            whyml_path,
+            path,
+            command,
+        })
+        .await;
+        assert!(
+            matches!(&result.report, ProofReport::Success { summary } if summary.valid == 1),
+            "{result:?}"
+        );
+        assert!(rsp.is_file());
+    }
+
     #[cfg(unix)]
     #[test]
     fn execution_errors_count_as_failed_packages() {
