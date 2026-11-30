@@ -537,7 +537,7 @@ fn render_package_graph_json(tree: &ResolvedPackageTree) -> PackageGraphJSON {
             continue;
         }
         edge_kinds
-            .entry((from.package, to.package, edge.short_alias.to_string()))
+            .entry((from.package, to.package, edge.display_alias().to_string()))
             .or_default()
             .insert(target_kind_str(edge.kind));
     }
@@ -638,7 +638,7 @@ fn sorted_package_tree_children(
         .map(|(_, to, edge)| {
             (
                 to,
-                edge.short_alias.to_string(),
+                edge.display_alias().to_string(),
                 format_package_label(pkg_dirs, to),
             )
         })

@@ -29,14 +29,20 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct DepEdge {
-    /// The named alias for this import item. Named aliases must be unique among
-    /// imports available to the current build target.
-    pub short_alias: arcstr::Substr,
+    /// The resolved alias. An explicit `@_` side-effect import has no binding.
+    pub alias: Option<arcstr::Substr>,
     /// Whether this dependency imports all names unqualified in addition to
-    /// exposing the package through `short_alias`.
+    /// exposing the package through its alias.
     pub import_all: bool,
     /// The kind of the import, whether it's a imported for source, test, or others.
     pub kind: TargetKind,
+}
+
+impl DepEdge {
+    /// Alias spelling used when reporting the dependency in trees and metadata.
+    pub fn display_alias(&self) -> &str {
+        self.alias.as_deref().unwrap_or("_")
+    }
 }
 
 /// Represents resolved virtual package user information.

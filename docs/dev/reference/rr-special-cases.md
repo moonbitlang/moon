@@ -90,7 +90,8 @@ builtin's coverage runtime without borrowing another package's sources.
   remains supported and does not require these injected-stdlib declarations.
 - **Non-stdlib packages implicitly import `prelude` and `builtin`.** The
   solver adds both edges to every non-stdlib target unless the package already
-  imports them, in which case its alias wins. Moon never passes `-std-path`;
+  imports them with a binding, in which case its alias wins. An explicit `@_`
+  leaves the implicit binding in place. Moon never passes `-std-path`;
   direct imports reach `moonc` through `-i`, and indirect interfaces through
   `all_pkgs.json`.
   `builtin` is needed because `moonc` resolves some names re-exported by

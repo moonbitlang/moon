@@ -150,8 +150,8 @@ on the first line before front matter or a legacy import prelude. It also
 accepts a leading UTF-8 BOM and blank lines after the shebang. Without a
 shebang, front matter starts at the beginning of the file, optionally after a
 BOM and whitespace. The closing delimiter is required; its hyphen count need
-not match the opening delimiter. Imports retain versioned paths, named aliases,
-and `*` import-all syntax. Multiple import blocks are
+not match the opening delimiter. Imports support versioned paths, named aliases, and `@_` for initialization.
+The `*` import-all syntax is deprecated. Multiple import blocks are
 combined in source order. The old `import { ... }` prelude outside front matter
 remains supported, including after a permission header; these imports follow
 any front matter imports. Conditional and test-only imports remain unsupported.

@@ -202,7 +202,7 @@ fn core_packages_import_prelude_only_for_blackbox_tests() -> anyhow::Result<()> 
                     package.build_target(TargetKind::BlackboxTest),
                     prelude.build_target(TargetKind::Source),
                 )
-                .map(|edge| edge.short_alias.as_str()),
+                .and_then(|edge| edge.alias.as_deref()),
             Some("prelude"),
             "{name}"
         );

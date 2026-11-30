@@ -81,6 +81,10 @@ pub fn discover_single_file_project(
         (header, config)
     };
 
+    for import in &front_matter_config.package_imports {
+        import.warn_deprecated_import_all(user_log);
+    }
+
     let backend = header
         .as_ref()
         .and_then(|h| h.moonbit.as_ref())

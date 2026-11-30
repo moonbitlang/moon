@@ -610,7 +610,12 @@ fn test_single_file_mbtx_run_multiple_import_all_aliases() {
         .args(["run", "import_all_alias.mbtx"])
         .assert()
         .success()
-        .stdout_eq("8\nhello\n");
+        .stdout_eq("8\nhello\n")
+        .stderr_eq(snapbox::str![[r#"
+Warning: Importing all symbols from `moonbitlang/core/math` with `*` is deprecated. Use qualified names or explicit `using` declarations.
+Warning: Importing all symbols from `moonbitlang/core/encoding/utf8` with `*` is deprecated. Use qualified names or explicit `using` declarations.
+
+"#]]);
 }
 
 #[test]

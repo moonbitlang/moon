@@ -363,7 +363,7 @@ mod tests {
                     from,
                     to,
                     crate::pkg_solve::DepEdge {
-                        short_alias: arcstr::Substr::from(alias),
+                        alias: Some(arcstr::Substr::from(alias)),
                         import_all: false,
                         kind: TargetKind::Source,
                     },

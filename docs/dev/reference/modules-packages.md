@@ -165,10 +165,21 @@ kinds do not produce duplicate warnings.
 These warnings are suppressed for dependency manifests.
 
 Named import aliases must be unique within each build target's dependencies.
-The special alias `*` marks an import-all declaration rather than a package
-name, so multiple dependencies may use it, including in `.mbtx` scripts.
-Moon passes each import-all declaration to the compiler, which resolves the
-imported names.
+An explicit `@_` imports a package for its initialization. It creates a
+dependency edge without binding a package name, so multiple imports can use
+`@_`. The dependency stays in the link closure, and its `fn init` runs
+before the importing package initializes. The import adds no compiler `-i`
+argument of its own. The implicit builtin and prelude imports still supply
+the interfaces needed by the language and generated test drivers. Compilers
+that track an explicit `@_` for the implicit prelude can still issue
+`unused_package` when the source uses no prelude symbols.
+
+A trailing `*` imports all symbols unqualified, with or without a named alias.
+This form is deprecated. Moon warns for declarations in the current project
+and standalone scripts, including legacy JSON imports with `"import-all": true`
+or the alias `"*"`. During deprecation, Moon continues passing import-all
+declarations to the compiler. The compiler supports unqualified import-all
+in `.mbtx` scripts and reports `E4228` in ordinary packages.
 
 An import without an explicit alias uses the package's last path component.
 For a module's root package, a major-version suffix is omitted: `a/b/v2`

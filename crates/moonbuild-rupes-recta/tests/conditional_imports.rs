@@ -351,7 +351,7 @@ fn imports(
         .map(|(_, to, edge)| {
             (
                 resolved.pkg_dirs.fqn(to.package).package().to_string(),
-                edge.short_alias.to_string(),
+                edge.display_alias().to_string(),
             )
         })
         .collect::<Vec<_>>();
