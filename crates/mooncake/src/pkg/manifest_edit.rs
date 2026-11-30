@@ -31,7 +31,10 @@ use std::{ops::Range, path::Path};
 use anyhow::Context;
 use indexmap::IndexMap;
 
-use moonutil::{constants::MOON_MOD, moon_pkg};
+use moonutil::{
+    constants::MOON_MOD,
+    moon_pkg::{self, TokenKind},
+};
 
 #[derive(Debug)]
 pub(super) enum MoonModPatch {
@@ -57,22 +60,6 @@ struct MoonModImportBlock {
     tokens: Vec<moon_pkg::Token>,
 }
 
-fn byte_offset_for_pos(contents: &str, pos: &moon_pkg::Pos) -> usize {
-    let mut offset = 0usize;
-    for (line, segment) in (1usize..).zip(contents.split_inclusive('\n')) {
-        if line == pos.line {
-            return offset + pos.column.saturating_sub(1);
-        }
-        offset += segment.len();
-    }
-    contents.len()
-}
-
-fn token_byte_range(contents: &str, token: &moon_pkg::Token) -> Range<usize> {
-    let loc = token.range();
-    byte_offset_for_pos(contents, &loc.start)..byte_offset_for_pos(contents, &loc.end)
-}
-
 fn locate_import_block(contents: &str) -> Option<MoonModImportBlock> {
     let Ok(tokens) = moon_pkg::tokenize(contents) else {
         return None;
@@ -81,18 +68,18 @@ fn locate_import_block(contents: &str) -> Option<MoonModImportBlock> {
     let mut index = 0usize;
     while index < tokens.len() {
         let token = &tokens[index];
-        if depth == 0 && matches!(token, moon_pkg::Token::IMPORT(_)) {
+        if depth == 0 && token.kind == TokenKind::Import {
             let open_index = index.checked_add(1)?;
-            if !matches!(tokens.get(open_index), Some(moon_pkg::Token::LBRACE(_))) {
+            if tokens.get(open_index)?.kind != TokenKind::LBrace {
                 return None;
             }
 
             let mut import_depth = 0usize;
             let mut close_index = None;
             for (index, token) in tokens.iter().enumerate().skip(open_index) {
-                match token {
-                    moon_pkg::Token::LBRACE(_) => import_depth += 1,
-                    moon_pkg::Token::RBRACE(_) => {
+                match token.kind {
+                    TokenKind::LBrace => import_depth += 1,
+                    TokenKind::RBrace => {
                         import_depth = import_depth.saturating_sub(1);
                         if import_depth == 0 {
                             close_index = Some(index);
@@ -111,13 +98,11 @@ fn locate_import_block(contents: &str) -> Option<MoonModImportBlock> {
             });
         }
 
-        match token {
-            moon_pkg::Token::LBRACE(_)
-            | moon_pkg::Token::LPAREN(_)
-            | moon_pkg::Token::LBRACKET(_) => depth += 1,
-            moon_pkg::Token::RBRACE(_)
-            | moon_pkg::Token::RPAREN(_)
-            | moon_pkg::Token::RBRACKET(_) => depth = depth.saturating_sub(1),
+        match token.kind {
+            TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
+            TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
+                depth = depth.saturating_sub(1)
+            }
             _ => {}
         }
         index += 1;
@@ -127,7 +112,7 @@ fn locate_import_block(contents: &str) -> Option<MoonModImportBlock> {
 
 fn locate_import_rbrace(contents: &str) -> Option<Range<usize>> {
     let import = locate_import_block(contents)?;
-    let close = token_byte_range(contents, &import.tokens[import.close]);
+    let close = &import.tokens[import.close].bytes;
     Some(close.start..close.start)
 }
 
@@ -136,10 +121,10 @@ fn import_item_trailing_range(
     string: Range<usize>,
     next: Option<&moon_pkg::Token>,
 ) -> Range<usize> {
-    let Some(next) = next.filter(|token| matches!(token, moon_pkg::Token::COMMA(_))) else {
+    let Some(next) = next.filter(|token| token.kind == TokenKind::Comma) else {
         return string.end..string.end;
     };
-    let comma = token_byte_range(contents, next);
+    let comma = &next.bytes;
     let mut end = string.end;
     for (offset, ch) in contents[string.end..comma.start].char_indices() {
         if contents[string.end + offset..].starts_with("//") {
@@ -177,13 +162,13 @@ fn locate_import_items(contents: &str, names: Vec<String>) -> IndexMap<String, I
         .take(import.close)
         .skip(import.open + 1)
     {
-        if let moon_pkg::Token::STRING((_, spec)) = token
+        if let TokenKind::String(spec) = &token.kind
             && spec.rsplit_once('@').is_some_and(|(dep_name, version)| {
                 names.iter().any(|name| name == dep_name) && !version.is_empty()
             })
             && let Some((dep_name, _)) = spec.rsplit_once('@')
         {
-            let string = token_byte_range(contents, token);
+            let string = token.bytes.clone();
             let trailing =
                 import_item_trailing_range(contents, string.clone(), import.tokens.get(index + 1));
             items.insert(dep_name.to_string(), ImportItemRange { string, trailing });
@@ -496,6 +481,19 @@ import { "example/other@0.1.0", }
             }
         "#]]
         .assert_eq(&output);
+    }
+
+    #[test]
+    fn update_import_uses_byte_offsets_after_multibyte_text() {
+        let input = r#"description = "é😀"; import { "example/dep@1.0.0", }"#;
+        let patch = MoonModPatch::UpdateImportItems(IndexMap::from([(
+            "example/dep".to_owned(),
+            Version::new(2, 0, 0),
+        )]));
+        assert_eq!(
+            patch_module_dsl(input.to_owned(), patch),
+            r#"description = "é😀"; import { "example/dep@2.0.0", }"#,
+        );
     }
 
     #[test]

@@ -17,6 +17,11 @@ When both formats exist, the DSL file takes precedence and a single format
 warning asks the user to remove the old file. Manifest warnings are shown for
 the current project's modules, not its dependencies. `--quiet` suppresses them.
 
+Manifest DSL lexer and parser diagnostics use one-based lines and columns. Columns
+count Unicode scalar values. Tokens carry UTF-8 byte ranges into the original
+source, including the quotes and escape spelling of a string literal. Diagnostics
+convert the relevant range to line and column numbers when an error is reported.
+
 The optional module field `private = true` (or `"private": true` in JSON)
 requests private visibility for the published module: only authorized users may
 access it. This is a module visibility policy, not a registry selection or a
