@@ -617,10 +617,7 @@ pub(crate) fn collect_test_outline(
             continue;
         }
 
-        let meta_bytes = std::fs::read(path)
-            .with_context(|| format!("Failed to read test metadata at {}", path.display()))?;
-        let meta: MooncGenTestInfo = serde_json_lenient::from_slice(&meta_bytes)
-            .with_context(|| format!("Failed to parse test metadata at {}", path.display()))?;
+        let meta = MooncGenTestInfo::read(path)?;
 
         let mut file_ranges = vec![];
         apply_filter(
@@ -748,10 +745,7 @@ pub(crate) fn collect_test_invocations(
 ) -> anyhow::Result<Vec<TestInvocation>> {
     let mut invocations = Vec::new();
     for test in gather_tests(build_meta) {
-        let meta_bytes = std::fs::read(test.meta)
-            .with_context(|| format!("Failed to read test metadata at {}", test.meta.display()))?;
-        let meta: MooncGenTestInfo = serde_json_lenient::from_slice(&meta_bytes)
-            .with_context(|| format!("Failed to parse test metadata at {}", test.meta.display()))?;
+        let meta = MooncGenTestInfo::read(test.meta)?;
         trace!(path = %test.meta.display(), "loaded test metadata");
 
         let Some(args) = build_test_args_for_target(

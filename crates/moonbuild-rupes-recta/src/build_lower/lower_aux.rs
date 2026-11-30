@@ -65,34 +65,54 @@ impl<'a> super::LoweringContext<'a> {
     }
 
     #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
-    pub(super) fn lower_gen_test_driver(
-        &mut self,
+    pub(super) fn lower_gen_test_info(
+        &self,
         artifacts: &ActionArtifacts,
         target: BuildTarget,
         info: &BuildTargetInfo,
+    ) -> Result<BuildCommand, LoweringError> {
+        let output = artifacts.single_output_path();
+        // The whitebox executable also compiles ordinary sources, but their
+        // inline tests are registered by the separate internal driver.
+        let files = if target.kind == TargetKind::WhiteboxTest {
+            &info.whitebox_files
+        } else {
+            &info.regular_files
+        };
+        let cmd = compiler::MooncGenTestInfo {
+            files,
+            doctest_only_files: &info.doctest_files,
+            output: &output,
+            target_backend: self.opt.configuration().backend,
+            include_doctests: target.kind == TargetKind::BlackboxTest,
+            patch_file: info.patch_file.as_deref(),
+        };
+        let commandline =
+            super::moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &output)?;
+        let extra_inputs = files
+            .iter()
+            .chain(&info.doctest_files)
+            .chain(&info.patch_file)
+            .cloned()
+            .collect();
+        Ok(BuildCommand {
+            commandline,
+            extra_inputs,
+        })
+    }
+
+    #[instrument(level = Level::DEBUG, skip(self, artifacts))]
+    pub(super) fn lower_gen_test_driver(
+        &self,
+        artifacts: &ActionArtifacts,
+        target: BuildTarget,
     ) -> BuildCommand {
         let package = self.get_package(target);
-        let output_driver = artifacts.single_output_path_matching(|artifact| {
-            matches!(
-                artifact,
-                ArtifactKey::GeneratedTestDriver { package, target_kind }
-                    if *package == target.package && *target_kind == target.kind
-            )
-        });
-        let output_metadata = artifacts.single_output_path_matching(|artifact| {
-            matches!(
-                artifact,
-                ArtifactKey::GeneratedTestMetadata { package, target_kind }
-                    if *package == target.package && *target_kind == target.kind
-            )
+        let output = artifacts.single_output_path();
+        let metadata = artifacts.single_dependency_path_matching(|key| {
+            matches!(key, ArtifactKey::GeneratedTestMetadata { .. })
         });
         let pkg_full_name = package.fqn.to_string();
-        let files_vec = if target.kind == TargetKind::WhiteboxTest {
-            info.whitebox_files.clone()
-        } else {
-            info.files().map(|x| x.to_owned()).collect::<Vec<_>>()
-        };
-        let patch_file = info.patch_file.as_deref().map(|x| x.into());
 
         // Package resolution already applied import conditions and test-kind
         // inheritance. Use those active imports for the generated driver too.
@@ -109,16 +129,11 @@ impl<'a> super::LoweringContext<'a> {
             self.get_coverage_flags(target, package, &package.fqn, false);
 
         let cmd = compiler::MoonGenTestDriver {
-            files: &files_vec,
-            doctest_only_files: &info.doctest_files,
-            output_driver: output_driver.into(),
-            output_metadata: output_metadata.into(),
+            input_metadata: &metadata,
+            output_driver: &output,
             bench: self.opt.action() == crate::RunMode::Bench,
             enable_coverage,
-            coverage_package_override: if self_coverage { Some("@self") } else { None },
-            target_kind: target.kind,
-            target_backend: self.opt.configuration().backend,
-            patch_file,
+            coverage_package_override: self_coverage.then_some("@self"),
             pkg_name: &pkg_full_name,
             max_concurrent_tests: package.raw.max_concurrent_tests,
             async_runtime_package,
@@ -126,18 +141,9 @@ impl<'a> super::LoweringContext<'a> {
 
         let commandline = cmd.build_command(&*BINARIES.moonbuild);
 
-        // The generated driver embeds moon's private test-driver protocol, so
-        // cached driver artifacts must invalidate when the moon binary changes.
-        // Common command lowering records the executable as an input.
-        let mut extra_inputs = files_vec;
-        extra_inputs.extend_from_slice(&info.doctest_files);
-        if let Some(patch_file) = &info.patch_file {
-            extra_inputs.push(patch_file.clone());
-        }
-
         BuildCommand {
             commandline: commandline.into(),
-            extra_inputs,
+            extra_inputs: vec![],
         }
     }
 

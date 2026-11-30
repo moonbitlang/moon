@@ -18,6 +18,9 @@
 
 //! Compiler-produced test metadata shared by driver generation and test execution.
 
+use std::path::Path;
+
+use anyhow::Context;
 use indexmap::IndexMap;
 use serde::Deserialize;
 
@@ -51,6 +54,15 @@ pub(crate) struct MooncGenTestInfo {
     pub(crate) async_tests: IndexMap<FileName, Vec<MbtTestInfo>>,
     #[serde(default)]
     pub(crate) async_tests_with_args: IndexMap<FileName, Vec<MbtTestInfo>>,
+}
+
+impl MooncGenTestInfo {
+    pub(crate) fn read(path: &Path) -> anyhow::Result<Self> {
+        let bytes = std::fs::read(path)
+            .with_context(|| format!("Failed to read test metadata at {}", path.display()))?;
+        serde_json_lenient::from_slice(&bytes)
+            .with_context(|| format!("Failed to parse test metadata at {}", path.display()))
+    }
 }
 
 impl MbtTestInfo {

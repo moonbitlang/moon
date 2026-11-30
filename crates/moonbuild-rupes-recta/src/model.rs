@@ -333,8 +333,11 @@ pub enum BuildPlanNode {
     /// Generate the macOS dSYM bundle for a linked executable.
     GenerateDsym(BuildTarget),
 
-    /// Generate test driver and metadata for the given test target.
+    /// Extract test metadata from the sources of the given test target.
     GenerateTestInfo(BuildTarget),
+
+    /// Render the test entry point from the target's generated metadata.
+    GenerateTestDriver(BuildTarget),
 
     /// Generate the package boundary used to run JavaScript tests under Node.
     GenerateNodeTestPackageConfig(PackageId),
@@ -386,6 +389,7 @@ impl BuildPlanNode {
             | BuildPlanNode::CompileGeneratedC(target)
             | BuildPlanNode::GenerateDsym(target)
             | BuildPlanNode::GenerateTestInfo(target)
+            | BuildPlanNode::GenerateTestDriver(target)
             | BuildPlanNode::GenerateMbti(target) => Some(target),
             BuildPlanNode::BuildCStub(_, _)
             | BuildPlanNode::BuildRuntimeObject(_)
@@ -485,6 +489,14 @@ impl BuildPlanNode {
             BuildPlanNode::GenerateTestInfo(build_target) => {
                 let fqn = packages.fqn(build_target.package);
                 format!(
+                    "generate test metadata for {}{}",
+                    fqn,
+                    qualifier(build_target.kind)
+                )
+            }
+            BuildPlanNode::GenerateTestDriver(build_target) => {
+                let fqn = packages.fqn(build_target.package);
+                format!(
                     "generate test driver for {}{}",
                     fqn,
                     qualifier(build_target.kind)
@@ -575,6 +587,10 @@ impl BuildPlanNode {
             BuildPlanNode::GenerateDsym(t) => {
                 let fqn = packages.fqn(t.package);
                 format!("{}@{:?}@GenerateDsym", fqn, t.kind)
+            }
+            BuildPlanNode::GenerateTestDriver(t) => {
+                let fqn = packages.fqn(t.package);
+                format!("{}@{:?}@GenerateTestDriver", fqn, t.kind)
             }
             BuildPlanNode::GenerateTestInfo(t) => {
                 let fqn = packages.fqn(t.package);

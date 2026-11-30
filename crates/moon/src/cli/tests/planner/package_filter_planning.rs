@@ -51,17 +51,22 @@ fn action_producing<'a>(actions: &'a [GraphAction], output: &str) -> &'a GraphAc
 
 fn assert_test_target_chain(actions: &[GraphAction], package: &str, kind: &str) {
     let directory = format!("{TEST_ROOT}/{package}/");
+    let metadata = format!("{directory}__{kind}_test_info.json");
     let driver = format!("{directory}__generated_driver_for_{kind}_test.mbt");
     let test_core = format!("{directory}{package}.{kind}_test.core");
     let test_wasm = format!("{directory}{package}.{kind}_test.wasm");
 
-    // Each selected test kind has a generated driver, its compile action, and a linked artifact.
+    // Each driver consumes the metadata extracted for the same test target.
+    let scanner = action_producing(actions, &metadata);
+    assert!(scanner.command.starts_with("moonc gen-test-info "));
+    assert_eq!(scanner.outputs.len(), 1);
     let generator = action_producing(actions, &driver);
     assert!(generator.command.starts_with("moon generate-test-driver "));
+    assert!(generator.inputs.contains(&metadata));
     let args = shlex::split(&generator.command).unwrap();
     for (flag, value) in [
         ("--pkg-name", format!("username/hello/{package}")),
-        ("--driver-kind", kind.to_owned()),
+        ("--input-metadata", metadata),
     ] {
         assert!(
             args.windows(2)

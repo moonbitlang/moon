@@ -23,12 +23,12 @@ Feature: Applying source conditions to checks and test drivers
       | username/hello/lib_blackbox_test  |             | src/lib   | hello_test.mbt js_only_test.mbt                                                | all.mbt js_or_wasm.mbt only_debug.mbt only_js.mbt wasm_release_or_js_debug.mbt |                   |
       | username/hello/main_blackbox_test |             | src/main  |                                                                                | main.mbt                                                                       |                   |
 
-  Scenario: Test drivers and compiler commands agree on selected inputs
+  Scenario: Test metadata and test compilation agree on selected inputs
     Given a project with backend and profile conditions on library source files
     When I preview moon "test --target js"
     Then the command succeeds
     And stderr is empty
-    And the "generate-test-driver" commands use exactly these source inputs:
+    And the "gen-test-info" commands use exactly these source inputs:
       | package             | driver kind | directory | sources                                                                        | doctests                                                                       | generated drivers |
       | username/hello/lib  | internal    | src/lib   | all.mbt js_or_wasm.mbt only_debug.mbt only_js.mbt wasm_release_or_js_debug.mbt |                                                                                |                   |
       | username/hello/main | internal    | src/main  | main.mbt                                                                       |                                                                                |                   |

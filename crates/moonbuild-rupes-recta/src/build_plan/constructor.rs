@@ -349,7 +349,7 @@ impl<'a> BuildPlanConstructor<'a> {
                     .provide(node, ArtifactKey::ForeignLibrary { package });
             }
             BuildPlanNode::GenerateDsym(_) => {}
-            BuildPlanNode::GenerateTestInfo(target) => {
+            BuildPlanNode::GenerateTestDriver(target) => {
                 self.res.artifacts.provide(
                     node,
                     ArtifactKey::GeneratedTestDriver {
@@ -357,6 +357,8 @@ impl<'a> BuildPlanConstructor<'a> {
                         target_kind: target.kind,
                     },
                 );
+            }
+            BuildPlanNode::GenerateTestInfo(target) => {
                 self.res.artifacts.provide(
                     node,
                     ArtifactKey::GeneratedTestMetadata {
@@ -487,8 +489,8 @@ impl<'a> BuildPlanConstructor<'a> {
             ArtifactKey::GeneratedTestDriver {
                 package,
                 target_kind,
-            }
-            | ArtifactKey::GeneratedTestMetadata {
+            } => BuildPlanNode::GenerateTestDriver(package.build_target(*target_kind)),
+            ArtifactKey::GeneratedTestMetadata {
                 package,
                 target_kind,
             } => BuildPlanNode::GenerateTestInfo(package.build_target(*target_kind)),
@@ -612,7 +614,9 @@ impl<'a> BuildPlanConstructor<'a> {
                     node
                 );
             }
-            BuildPlanNode::GenerateNodeTestPackageConfig(_) | BuildPlanNode::GenerateMbti(_) => (),
+            BuildPlanNode::GenerateTestDriver(_)
+            | BuildPlanNode::GenerateNodeTestPackageConfig(_)
+            | BuildPlanNode::GenerateMbti(_) => (),
             BuildPlanNode::BuildRuntimeObject(index) => {
                 let info = self
                     .res
@@ -702,6 +706,17 @@ impl<'a> BuildPlanConstructor<'a> {
                 unreachable!("GenerateDsym nodes are resolved with their MakeExecutable node")
             }
             BuildPlanNode::GenerateTestInfo(target) => self.build_gen_test_info(node, target),
+            BuildPlanNode::GenerateTestDriver(target) => {
+                self.require_artifact(
+                    node,
+                    ArtifactKey::GeneratedTestMetadata {
+                        package: target.package,
+                        target_kind: target.kind,
+                    },
+                );
+                self.resolved_node(node);
+                Ok(())
+            }
             BuildPlanNode::GenerateNodeTestPackageConfig(_) => {
                 self.resolved_node(node);
                 Ok(())

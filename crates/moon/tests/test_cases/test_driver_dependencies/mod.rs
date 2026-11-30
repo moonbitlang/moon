@@ -141,19 +141,30 @@ fn try_gen_output(dir: &Path, file: &Path, bench: bool) -> (String, Value) {
     let file_meta_output = file.with_extension("json");
     let file_driver_output = file.with_extension("driver.mbt");
 
+    snapbox::cmd::Command::new(&*moonutil::toolchain::BINARIES.moonc)
+        .args([
+            "gen-test-info",
+            "-json",
+            "-target",
+            "wasm-gc",
+            "-include-doctests",
+        ])
+        .arg(file)
+        .arg("-o")
+        .arg(&file_meta_output)
+        .assert()
+        .success();
+
     get_stdout(
         &dir,
         [
             "generate-test-driver".as_ref(),
-            "--output-metadata".as_ref(),
+            "--input-metadata".as_ref(),
             file_meta_output.as_os_str(),
             "--output-driver".as_ref(),
             file_driver_output.as_os_str(),
-            "--target=wasm-gc".as_ref(),
             "--pkg-name=test".as_ref(),
             "--async-runtime-package=moonbitlang/core/async".as_ref(),
-            "--driver-kind=blackbox".as_ref(),
-            file.as_os_str(),
         ]
         .into_iter()
         .chain(if bench {

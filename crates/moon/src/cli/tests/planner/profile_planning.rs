@@ -237,15 +237,18 @@ fn assert_test_profile(graph: &str, profile: &str) {
         }
         match args[1].as_str() {
             "generate-test-driver" => {
-                let package = args
-                    .windows(2)
-                    .find(|pair| pair[0] == "--pkg-name")
-                    .unwrap();
-                let kind = args
-                    .windows(2)
-                    .find(|pair| pair[0] == "--driver-kind")
-                    .unwrap();
-                drivers.push((package[1].clone(), kind[1].clone()));
+                let [driver] = action.outputs.as_slice() else {
+                    panic!("expected one driver output: {:?}", action.outputs);
+                };
+                drivers.push(driver.strip_prefix(&root).unwrap().to_owned());
+            }
+            "gen-test-info" => {
+                assert!(
+                    action
+                        .outputs
+                        .iter()
+                        .all(|path| path.ends_with("_test_info.json"))
+                );
             }
             "build-package" | "link-core" => {
                 // Both profiles retain diagnostic information; release enables
@@ -273,13 +276,12 @@ fn assert_test_profile(graph: &str, profile: &str) {
     assert_eq!(
         drivers,
         [
-            ("username/hello/lib", "blackbox"),
-            ("username/hello/lib", "internal"),
-            ("username/hello/lib", "whitebox"),
-            ("username/hello/main", "blackbox"),
-            ("username/hello/main", "internal"),
+            "lib/__generated_driver_for_blackbox_test.mbt",
+            "lib/__generated_driver_for_internal_test.mbt",
+            "lib/__generated_driver_for_whitebox_test.mbt",
+            "main/__generated_driver_for_blackbox_test.mbt",
+            "main/__generated_driver_for_internal_test.mbt",
         ]
-        .map(|(package, kind)| (package.to_owned(), kind.to_owned()))
     );
 }
 

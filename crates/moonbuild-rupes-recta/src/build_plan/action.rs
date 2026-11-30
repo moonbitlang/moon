@@ -88,6 +88,9 @@ pub(crate) enum BuildAction<'a> {
         target: BuildTarget,
         info: &'a BuildTargetInfo,
     },
+    GenerateTestDriver {
+        target: BuildTarget,
+    },
     GenerateNodeTestPackageConfig {
         package: PackageId,
     },
@@ -240,6 +243,7 @@ impl BackendPlan {
                     .get(&target)
                     .expect("Build target info should be present for GenerateTestInfo nodes"),
             },
+            BuildPlanNode::GenerateTestDriver(target) => BuildAction::GenerateTestDriver { target },
             BuildPlanNode::GenerateNodeTestPackageConfig(package) => {
                 BuildAction::GenerateNodeTestPackageConfig { package }
             }

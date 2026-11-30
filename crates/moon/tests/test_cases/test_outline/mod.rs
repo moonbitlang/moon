@@ -70,8 +70,8 @@ options("native-stub":["broken.c"])
 
 "#]]);
 
-    // Metadata generation may also emit the driver source, but it must not
-    // compile MoonBit packages or produce native code and link artifacts.
+    // The outline consumes only the test metadata. Even the driver source
+    // belongs to the execution path and should not be generated here.
     for entry in walkdir::WalkDir::new(dir.join("_build")) {
         let entry = entry.unwrap();
         assert!(
@@ -80,9 +80,9 @@ options("native-stub":["broken.c"])
                     .path()
                     .extension()
                     .and_then(|extension| extension.to_str()),
-                Some("core" | "mi" | "c" | "o" | "obj" | "exe")
+                Some("mbt" | "core" | "mi" | "c" | "o" | "obj" | "exe")
             ),
-            "outline produced a compiled artifact: {}",
+            "outline produced an unnecessary test artifact: {}",
             entry.path().display()
         );
     }
