@@ -40,6 +40,7 @@ fn convert_test_pkg_json(
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     convert_pkg_json_to_package_with_supported_targets_decl(
         json,
+        Path::new("moon.pkg.json"),
         emit_warnings,
         &UserLog::new(log::LevelFilter::Error),
     )
@@ -58,6 +59,7 @@ fn assert_pkg_dsl_matches_json(source: &str, json: Value) {
         .unwrap();
         let (expected, expected_decl) = convert_pkg_json_to_package_with_supported_targets_decl(
             serde_json_lenient::from_value(json.clone()).unwrap(),
+            Path::new("moon.pkg"),
             emit_warnings,
             &json_log,
         )
@@ -668,8 +670,13 @@ fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
             key: ["example/lib", {"path": "example/lib", "alias": ""}, {"path": "example/lib", "alias": "other"}],
         })).unwrap();
         let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
-        let (pkg, _) =
-            convert_pkg_json_to_package_with_supported_targets_decl(json, true, &user_log).unwrap();
+        let (pkg, _) = convert_pkg_json_to_package_with_supported_targets_decl(
+            json,
+            Path::new("moon.pkg.json"),
+            true,
+            &user_log,
+        )
+        .unwrap();
         let imports = match key {
             "import" => pkg.imports,
             "test-import" => pkg.test_imports,

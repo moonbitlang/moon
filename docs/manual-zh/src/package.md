@@ -71,7 +71,11 @@ import 配置。空块和空的选项列表也算显式声明。普通、黑盒�
 已弃用的包配置也会在当前项目和 workspace 成员中产生警告，依赖中的警告默认抑制。
 请将 `is-main: true` 替换为 `pkgtype(kind: "executable")`，将库包的布尔
 `link: true` 替换为 `pkgtype(kind: "foreign_library")`。值为 false 的旧标志，
-以及可执行包的布尔 `link`，直接删除即可。结构化 `link` 仍是后端配置。
+以及可执行包的布尔 `link`，直接删除即可。设置了 `link` 却没有声明 `pkgtype`
+时，Moon 会发出警告，并沿用现有构建行为。请显式声明包类型。
+声明 `pkgtype(kind: "executable")` 后，Moon 会选择可执行产物，应用结构化
+`link` 中的后端配置，并忽略已弃用的布尔 `link`。
+如果同时写了 `link: true`，编译器报 `E4192`，请移除布尔 `link`，保留可执行包声明。
 `link.*.exports` 已弃用，请改用源码中的 `#export_name` 属性；空导出列表也会警告。
 需要产出供外部宿主使用的库文件时，请声明 `pkgtype(kind: "foreign_library")`。
 这些旧字段将在后续移除。

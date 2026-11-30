@@ -113,8 +113,10 @@ boolean `link`, and `link.{wasm,wasm-gc,js,native}.exports`, including declarati
 without `pkgtype` and empty export lists. Package-kind flags still select their
 existing kinds; use `pkgtype(kind: "executable")` or
 `pkgtype(kind: "foreign_library")` instead, and remove false flags. An executable
-already links, so its boolean `link` can be removed. Structured `link` remains
-backend configuration. Source-level `#export_name` attributes replace manifest
+declared with `pkgtype` takes precedence over either boolean `link` value and
+keeps structured `link` settings as backend configuration. A structured `link`
+without `pkgtype` warns at the declaring manifest and retains the legacy
+artifact selection. Source-level `#export_name` attributes replace manifest
 exports. These compatibility fields are scheduled for removal.
 
 Declaring a module prebuild script also warns that its legacy stdin JSON input

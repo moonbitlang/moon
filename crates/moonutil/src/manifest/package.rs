@@ -76,7 +76,7 @@ pub(super) fn read_package_from_json_with_supported_targets_decl(
         Vec::new()
     };
     let package =
-        convert_pkg_json_to_package_with_supported_targets_decl(j, emit_warnings, user_log)?;
+        convert_pkg_json_to_package_with_supported_targets_decl(j, path, emit_warnings, user_log)?;
     if emit_warnings {
         unknown.extend(package.0.unknown_fields());
         warn_unknown_fields(&unknown, path, user_log);
@@ -435,6 +435,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         pkgtype.as_ref(),
         is_main,
         link.as_ref(),
+        path,
         emit_warnings,
         user_log,
     )?;
@@ -478,6 +479,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
 
 fn convert_pkg_json_to_package_with_supported_targets_decl(
     j: MoonPkgJSON,
+    path: &Path,
     emit_warnings: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
@@ -499,6 +501,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         j.pkgtype.as_ref(),
         j.is_main,
         j.link.as_ref(),
+        path,
         emit_warnings,
         user_log,
     )?;
@@ -543,21 +546,10 @@ fn resolve_package_kind(
     pkgtype: Option<&PkgType>,
     is_main: Option<bool>,
     link: Option<&BoolOrLink>,
+    path: &Path,
     emit_warnings: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(bool, bool)> {
-    // Legacy `force_link` from the boolean `link: true` (a structured
-    // `link: { ... }` config is not a force-link signal).
-    let legacy_force_link = match link {
-        None => false,
-        Some(BoolOrLink::Bool(b)) => *b,
-        Some(BoolOrLink::Link(_)) => false,
-    };
-
-    // `pkgtype` is the source of truth when present. The legacy `is-main` /
-    // `link: true` flags are honored only as a fallback during migration; an
-    // explicitly-set legacy flag that contradicts `pkgtype` is a hard error,
-    // while a redundant-but-consistent one only warns.
     let flags = match pkgtype.map(|p| p.kind) {
         Some(kind) => {
             let (want_main, want_force_link) = match kind {
@@ -581,19 +573,19 @@ fn resolve_package_kind(
                 }
             }
             if let Some(BoolOrLink::Bool(link_flag)) = link {
-                if *link_flag != want_force_link {
+                // An explicitly declared executable links regardless of the legacy boolean.
+                if kind != PackageKind::Executable && *link_flag != want_force_link {
                     bail!(
                         "`pkgtype(kind: \"{}\")` conflicts with `link: {}` in moon.pkg.",
                         kind.as_str(),
                         link_flag
                     );
-                } else if emit_warnings {
-                    let warning = format!(
-                        "`link: {}` is redundant with `pkgtype(kind: \"{}\")` in `moon.pkg`. The boolean `link` is deprecated; please remove it.",
-                        link_flag,
+                }
+                if emit_warnings {
+                    user_log.warn(format!(
+                        "Remove the deprecated `link: {link_flag}` setting. The package kind is already declared as `{}`.",
                         kind.as_str()
-                    );
-                    user_log.warn(warning);
+                    ));
                 }
             }
             (want_main, want_force_link)
@@ -608,18 +600,26 @@ fn resolve_package_kind(
                     };
                     user_log.warn(format!("`is-main: {is_main}` is deprecated; {migration}."));
                 }
-                if let Some(BoolOrLink::Bool(link)) = link {
-                    let migration = if !link {
-                        "remove it"
-                    } else if is_main == Some(true) {
-                        "remove it from executable packages"
-                    } else {
-                        "use `pkgtype(kind: \"foreign_library\")` instead"
-                    };
-                    user_log.warn(format!("`link: {link}` is deprecated; {migration}."));
+                match link {
+                    Some(BoolOrLink::Bool(link)) => {
+                        let migration = if !link {
+                            "remove it"
+                        } else if is_main == Some(true) {
+                            "remove it from executable packages"
+                        } else {
+                            "use `pkgtype(kind: \"foreign_library\")` instead"
+                        };
+                        user_log.warn(format!("`link: {link}` is deprecated; {migration}."));
+                    }
+                    Some(BoolOrLink::Link(_)) => user_log.warn(format!(
+                        "Package manifest `{}` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.",
+                        path.display()
+                    )),
+                    None => (),
                 }
             }
-            (is_main.unwrap_or(false), legacy_force_link)
+            let force_link = matches!(link, Some(BoolOrLink::Bool(true)));
+            (is_main.unwrap_or(false), force_link)
         }
     };
     Ok(flags)

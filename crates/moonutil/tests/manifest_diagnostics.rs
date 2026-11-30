@@ -356,6 +356,7 @@ fn compiler_owned_options_are_not_unknown_keys() {
     std::fs::write(
         &path,
         r#"
+pkgtype(kind: "executable")
 regex_backend = "table"
 options(
   "alert-list": "+all",
@@ -371,6 +372,8 @@ options(
     let (package, _) =
         read_package_desc_file_from_path_with_supported_targets_decl(&path, &log, false, true)
             .unwrap();
+    assert!(package.is_main);
+    assert!(!package.force_link);
     assert_eq!(package.alert_list.as_deref(), Some("+all"));
     assert_eq!(
         package.link.unwrap().wasm_gc.unwrap().use_js_builtin_string,

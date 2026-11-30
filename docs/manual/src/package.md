@@ -85,7 +85,12 @@ Deprecated package settings also warn in the current project and workspace
 members, with dependency warnings suppressed. Replace `is-main: true` with
 `pkgtype(kind: "executable")`, and boolean `link: true` on a library with
 `pkgtype(kind: "foreign_library")`. Remove false flags and boolean `link` on
-executable packages. Structured `link` remains backend configuration.
+executable packages. When a package sets `link` without declaring `pkgtype`,
+Moon warns and preserves the existing build behavior. Declare the intended
+kind explicitly. With `pkgtype(kind: "executable")`, Moon selects an executable,
+applies structured `link` settings, and ignores a deprecated boolean `link`.
+If the compiler reports `E4192` for this declaration alongside `link: true`,
+remove the boolean and keep the executable declaration.
 `link.*.exports` is deprecated in favor of source-level `#export_name` attributes;
 empty export lists also warn. Declare `pkgtype(kind: "foreign_library")` when
 producing a library artifact for a foreign host. These legacy fields are
