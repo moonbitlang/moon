@@ -35,12 +35,17 @@ mod context;
 mod lower_aux;
 mod lower_build;
 mod moonc_command;
+mod native_response_file;
 
 pub use crate::execution_plan::{LoweredCommand, LoweredCommandExecution, LoweredResponseFile};
 pub use moonc_command::prepare_moonc_process;
 
 use command::BuildCommand;
 use context::LoweringContext;
+
+// Keep a portable margin below Windows' 32,767 UTF-16-code-unit process limit.
+// UTF-8 byte length is a conservative approximation for this purpose.
+const RESPONSE_FILE_THRESHOLD: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WarningCondition {

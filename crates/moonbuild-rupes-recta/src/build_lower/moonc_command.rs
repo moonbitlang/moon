@@ -22,11 +22,7 @@ use std::{
     process::Command,
 };
 
-use super::{LoweredCommand, LoweredResponseFile, LoweringError};
-
-// Keep a portable margin below Windows' 32,767 UTF-16-code-unit process limit.
-// UTF-8 byte length is a conservative approximation for this purpose.
-const RESPONSE_FILE_THRESHOLD: usize = 16 * 1024;
+use super::{LoweredCommand, LoweredResponseFile, LoweringError, RESPONSE_FILE_THRESHOLD};
 
 pub(super) fn lower(
     args: Vec<String>,

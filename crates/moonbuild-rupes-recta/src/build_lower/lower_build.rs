@@ -56,8 +56,8 @@ use crate::{
 };
 
 use super::compiler::native::{
-    ArchiverConfig, CCConfig, LinkerConfig, OutputType as CCOutputType, make_cc_command,
-    make_linker_command,
+    ArchiverConfig, CCConfig, LinkerConfig, OutputType as CCOutputType, lower_link_response_file,
+    make_cc_command, make_linker_command,
 };
 use super::{
     BuildCommand, LoweringError, compiler,
@@ -1048,7 +1048,7 @@ impl<'a> LoweringContext<'a> {
                 })
         });
 
-        match self.opt.backend() {
+        let mut command = match self.opt.backend() {
             BackendConfig::Wasm { .. } | BackendConfig::WasmGc { .. } | BackendConfig::Js => {
                 unreachable!("non-native plans do not contain MakeExecutable actions")
             }
@@ -1061,7 +1061,13 @@ impl<'a> LoweringContext<'a> {
                 }
             },
             BackendConfig::Llvm { .. } => self.lower_link_exe_regular(artifacts, target, info),
-        }
+        };
+        command.commandline = lower_link_response_file(
+            info.native.effective_native_toolchain.cc(),
+            command.commandline,
+            &artifacts.single_output_path(),
+        );
+        command
     }
 
     /// Compile a target's generated C into its payload object, e.g.

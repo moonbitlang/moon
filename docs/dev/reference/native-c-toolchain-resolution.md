@@ -595,6 +595,20 @@ For update-style archivers, lowering runs the resolved archiver through
 before the archiver runs. The archive is then always created from exactly the current members.
 Because Moon is that action's executable, lowering records the archiver as an explicit input.
 
+### Long archive and final link commands
+
+When the rendered command reaches 16 KiB, Moon passes native archiver or
+compiler-driver arguments in an output-specific `@file`. This also shortens
+the outer `moon tool archive` invocation. The logical command shown by
+`--dry-run` retains the original argument order and all inputs.
+
+Moon uses GNU quoting for plain `clang` even when targeting the MSVC ABI. The `cl` and
+`clang-cl` drivers use Windows quoting and a UTF-8 BOM. In their command files
+`/link` applies to the rest of its line, so Moon repeats it when it writes
+linker options on separate lines. User-supplied `@file` references stay on the
+command line to preserve their nesting level. With such arguments, Moon moves
+the largest contiguous group it can represent in a single response file.
+
 ### Generate macOS debug symbols
 
 For LLVM macOS debug builds, AArch64 Apple direct-object debug builds, and

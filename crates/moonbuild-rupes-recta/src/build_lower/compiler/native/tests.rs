@@ -103,6 +103,30 @@ fn fake_cc(kind: CCKind, target_triple: Option<&str>) -> CC {
     }
 }
 
+#[test]
+fn clang_and_clang_cl_quote_response_files_by_driver_mode_for_the_same_target() {
+    use crate::build_lower::{LoweredCommandExecution, RESPONSE_FILE_THRESHOLD};
+
+    // A backslash inside a quoted filename must be escaped for GNU parsing
+    // and stays literal with Windows parsing.
+    for (kind, expected_line) in [
+        (CCKind::Clang, r#""obj\\file name.obj""#),
+        (CCKind::ClangCl, "\u{feff}\"obj\\file name.obj\""),
+    ] {
+        let cc = fake_cc(kind, Some("x86_64-pc-windows-msvc"));
+        let args = vec![
+            cc.cc_path.clone(),
+            r"obj\file name.obj".into(),
+            "x".repeat(RESPONSE_FILE_THRESHOLD),
+        ];
+        let cmd = lower_link_response_file(&cc, args.into(), Path::new("app.exe"));
+        let LoweredCommandExecution::ResponseFile { file, .. } = cmd.execution() else {
+            panic!("oversized link command should use a response file");
+        };
+        assert_eq!(file.content.lines().next(), Some(expected_line));
+    }
+}
+
 fn foreign_triple() -> &'static str {
     if env::consts::ARCH == "x86_64" {
         "aarch64-unknown-linux-musl"
