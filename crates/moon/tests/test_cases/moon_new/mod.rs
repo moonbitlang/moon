@@ -239,7 +239,7 @@ fn test_moon_new_delegates_arguments_and_exit_status() {
 
     // A controlled runner checks the SDK artifact, both argument separators,
     // and effective -C directory. Its status and streams must pass through,
-    // and neither successful nor failed delegation may run the Rust fallback.
+    // and the generator must receive its options unchanged.
     for code in [0, 37] {
         moon_cmd(&dir)
             .env("MOON_TOOLCHAIN_ROOT", &toolchain)
@@ -250,6 +250,9 @@ fn test_moon_new_delegates_arguments_and_exit_status() {
                 "-C",
                 "working directory",
                 "new",
+                "--template",
+                "./local template",
+                "--quiet",
                 "--user",
                 "moonbitlang",
                 "--name",
