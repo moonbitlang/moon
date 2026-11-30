@@ -18,7 +18,7 @@
 
 #[cfg(test)]
 use expect_test::expect;
-use logos::Logos;
+use logos::{Lexer, Logos};
 use std::ops::Range;
 
 /// One-based position in the manifest source.
@@ -55,6 +55,8 @@ pub struct Token {
 }
 
 #[derive(Logos, Debug, PartialEq, Clone)]
+// A string callback can point to the exact escape that failed. Logos uses None for an unmatched token.
+#[logos(error = Option<Range<usize>>)]
 #[logos(skip(r"\r?\n"))]
 // A line comment consumes everything up to the first CR, LF, or EOF.
 #[logos(skip(r"//[^\n\r]*", allow_greedy = true))]
@@ -90,7 +92,7 @@ pub enum TokenKind {
     False,
     #[token("for")]
     For,
-    #[regex(r#""([^"\\]|\\.)*""#, |lex| unescape_string(&lex.slice()[1..lex.slice().len() - 1]))]
+    #[regex(r#""([^"\\]|\\.)*""#, decode_string)]
     String(String),
     #[regex(r"-?[0-9]+", |lex| lex.slice().to_owned())]
     Int(String),
@@ -108,58 +110,83 @@ pub enum TokenKind {
     Eof,
 }
 
-fn unescape_string(s: &str) -> Option<String> {
-    let mut result = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next()? {
-                'n' => result.push('\n'),
-                't' => result.push('\t'),
-                'r' => result.push('\r'),
-                'f' => result.push('\x0C'),
-                'b' => result.push('\x08'),
-                '\\' => result.push('\\'),
-                '"' => result.push('"'),
-                '/' => result.push('/'),
-                'u' => {
-                    // Parse \uXXXX unicode escape
-                    let mut hex = String::with_capacity(4);
-                    for _ in 0..4 {
-                        hex.push(chars.next()?);
-                    }
-                    let code_point = u32::from_str_radix(&hex, 16).ok()?;
-                    let ch = char::from_u32(code_point)?;
-                    result.push(ch);
-                }
-                _ => return None, // Invalid escape sequence
-            }
-        } else {
-            result.push(c);
+fn decode_string(lex: &mut Lexer<'_, TokenKind>) -> Result<String, Range<usize>> {
+    let quoted = lex.slice();
+    let inner = &quoted[1..quoted.len() - 1];
+    let content_start = lex.span().start + 1;
+    let content_end = lex.span().end - 1;
+    let mut value = String::with_capacity(inner.len());
+    let mut chars = inner.char_indices();
+    while let Some((index, ch)) = chars.next() {
+        if ch != '\\' {
+            value.push(ch);
+            continue;
         }
+        let slash = content_start + index;
+        let (_, escape) = chars.next().ok_or(slash..content_end)?;
+        value.push(match escape {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'f' => '\x0c',
+            'b' => '\x08',
+            '\\' | '"' | '/' => escape,
+            'u' => {
+                let (last, digit) = chars.nth(3).ok_or(slash..content_end)?;
+                let end = last + digit.len_utf8();
+                u32::from_str_radix(&inner[index + 2..end], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .ok_or(slash..content_start + end)?
+            }
+            _ => return Err(slash..slash + 1 + escape.len_utf8()),
+        });
     }
-
-    Some(result)
+    Ok(value)
 }
 
-pub fn tokenize(input: &str) -> anyhow::Result<Vec<Token>> {
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum LexErrorKind {
+    #[error("unrecognized token")]
+    UnrecognizedToken,
+    #[error("unterminated string literal")]
+    UnterminatedString,
+    #[error("cannot decode string escape")]
+    StringEscape,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{kind} at line {}, column {}", loc.start.line, loc.start.column)]
+pub struct LexError {
+    pub kind: LexErrorKind,
+    pub bytes: Range<usize>,
+    pub loc: Loc,
+}
+
+pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
     let mut tokens = Vec::new();
     let mut pos = Pos { line: 1, column: 1 };
     let mut offset = 0;
     // Passing EOF through the same cursor counts trailing whitespace and comments.
     let eof = (Ok(TokenKind::Eof), input.len()..input.len());
-    for (matched, bytes) in TokenKind::lexer(input).spanned().chain([eof]) {
-        let kind = matched.map_err(|()| anyhow::anyhow!("Lexing error at {bytes:?}"))?;
+    for (matched, span) in TokenKind::lexer(input).spanned().chain([eof]) {
+        let (kind, bytes) = match matched {
+            Ok(kind) => (Ok(kind), span),
+            Err(Some(escape)) => (Err(LexErrorKind::StringEscape), escape),
+            Err(None) if input[span.clone()].starts_with('"') => {
+                (Err(LexErrorKind::UnterminatedString), span.end..span.end)
+            }
+            Err(None) => (Err(LexErrorKind::UnrecognizedToken), span),
+        };
         pos.advance(&input[offset..bytes.start]);
         let start = pos;
         pos.advance(&input[bytes.clone()]);
+        let loc = start..pos;
         offset = bytes.end;
-        tokens.push(Token {
-            kind,
-            bytes,
-            loc: start..pos,
-        });
+        match kind {
+            Ok(kind) => tokens.push(Token { kind, bytes, loc }),
+            Err(kind) => return Err(LexError { kind, bytes, loc }),
+        }
     }
     Ok(tokens)
 }
@@ -319,6 +346,37 @@ fn tokenize_preserves_integer_lexemes() {
         &tokens[0].kind,
         TokenKind::Int(value) if value == "18446744073709551616"
     ));
+}
+
+#[test]
+fn lexical_errors_report_source_positions() {
+    for (source, highlighted, expected) in [
+        (
+            "// 注释\r\n  \"😀\\",
+            "",
+            "unterminated string literal at line 2, column 6",
+        ),
+        (
+            r#""é\q""#,
+            r"\q",
+            "cannot decode string escape at line 1, column 3",
+        ),
+        (
+            r#""é\u12""#,
+            r"\u12",
+            "cannot decode string escape at line 1, column 3",
+        ),
+        (
+            r#""é\u000猫""#,
+            r"\u000猫",
+            "cannot decode string escape at line 1, column 3",
+        ),
+        ("// hi\n  ?", "?", "unrecognized token at line 2, column 3"),
+    ] {
+        let error = tokenize(source).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(&source[error.bytes], highlighted);
+    }
 }
 
 #[test]
