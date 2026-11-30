@@ -2698,10 +2698,9 @@ mod tests {
 
     #[test]
     fn socket_options_reject_tcp_and_udp_mixups() {
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::init_wsa(), 0);
-
         let host = default_host();
+        #[cfg(windows)]
+        host.network().init_wsa().unwrap();
         let tcp = host.make_tcp_socket(4).unwrap();
         let udp = host.make_udp_socket(4, false).unwrap();
 
@@ -2729,9 +2728,6 @@ mod tests {
 
         host.close_fd(tcp).unwrap();
         host.close_fd(udp).unwrap();
-
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::cleanup_wsa(), 0);
     }
 
     #[cfg(unix)]
@@ -3173,10 +3169,9 @@ mod tests {
 
     #[test]
     fn getaddrinfo_publication_validates_the_job_and_outlives_it() {
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::init_wsa(), 0);
-
         let host = default_host();
+        #[cfg(windows)]
+        host.network().init_wsa().unwrap();
         let job = host
             .make_getaddrinfo_job(OsString::from("127.0.0.1"))
             .unwrap();
@@ -3195,9 +3190,6 @@ mod tests {
         assert_eq!(host.get_getaddrinfo_result(job), Err(AsyncHostError::Badf));
         host.network().free_addrinfo(head).unwrap();
         assert!(host.leak_summary().is_none());
-
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::cleanup_wsa(), 0);
     }
 
     #[test]

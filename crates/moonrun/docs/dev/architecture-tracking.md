@@ -57,8 +57,6 @@ or outside mediation. See [resource delegation](design/authority-closure.md#reso
 
 ## Embedding work
 
-- [ ] **Winsock lifetime:** pair initialization and cleanup with owned lifetimes;
-  unmatched guest calls must not release another Runtime's or the embedder's state.
 - [ ] **Unix signal dispositions:** coordinate SIGPIPE and Worker cancellation
   handlers with the embedder and other Runtimes, separately from thread masks.
 - [ ] **Windows Job ownership:** replace assigning the embedding process to a
@@ -85,8 +83,8 @@ Contract: [lookup](design/runtime-architecture.md#virtualization-and-inheritance
 
 ## Sequencing and deferred questions
 
-Start with Winsock lifetime. Diagnostics and Unix signal coordination are
-independent. Windows Job ownership, native supervision, helper cancellation,
+Diagnostics and Unix signal coordination are independent.
+Windows Job ownership, native supervision, helper cancellation,
 and their grants share a child-lifecycle design but should ship separately.
 
 Moonx executable packaging and artifact/policy handoff remain separate design

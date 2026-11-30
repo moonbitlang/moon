@@ -612,18 +612,14 @@ mod windows_tests {
     fn spawn_stdio_accepts_socket_resource() {
         use std::os::windows::io::AsRawSocket;
 
-        assert_eq!(crate::network::os::init_wsa(), 0);
-        let resource = crate::network::HostNetwork::new(None, Default::default())
-            .make_tcp_socket(4)
-            .unwrap();
+        let network = crate::network::HostNetwork::new(None, Default::default());
+        network.init_wsa().unwrap();
+        let resource = network.make_tcp_socket(4).unwrap();
         let raw_socket = resource.as_socket().unwrap().as_raw_socket();
 
         assert_eq!(
             spawn_stdio_handle(&resource).unwrap() as usize,
             raw_socket as usize
         );
-
-        drop(resource);
-        assert_eq!(crate::network::os::cleanup_wsa(), 0);
     }
 }
