@@ -61,7 +61,12 @@ fn byte_offset_for_pos(contents: &str, pos: &moon_pkg::Pos) -> usize {
     let mut offset = 0usize;
     for (line, segment) in (1usize..).zip(contents.split_inclusive('\n')) {
         if line == pos.line {
-            return offset + pos.column.saturating_sub(1);
+            // Token columns count Unicode scalars; string edits need UTF-8 byte offsets.
+            let byte_in_line = segment
+                .char_indices()
+                .nth(pos.column - 1)
+                .map_or(segment.len(), |(byte, _)| byte);
+            return offset + byte_in_line;
         }
         offset += segment.len();
     }
@@ -480,7 +485,7 @@ import {
     fn patch_module_dsl_inserts_into_single_line_import() {
         let input = r#"name = "example/mod"
 
-import { "example/other@0.1.0", }
+description = "é中😀"; import { "example/other@0.1.0", }
 "#
         .to_string();
         let patch = MoonModPatch::InsertImportItem {
@@ -492,7 +497,7 @@ import { "example/other@0.1.0", }
         expect![[r#"
             name = "example/mod"
 
-            import { "example/other@0.1.0",   "example/dep@1.2.3",
+            description = "é中😀"; import { "example/other@0.1.0",   "example/dep@1.2.3",
             }
         "#]]
         .assert_eq(&output);
@@ -502,7 +507,7 @@ import { "example/other@0.1.0", }
     fn patch_module_dsl_syncs_single_line_import_versions() {
         let input = r#"name = "example/mod"
 
-import { "example/dep@1.0.0", "example/other@0.1.0", }
+description = "é中😀"; import { "example/dep@1.0.0", "example/other@0.1.0", }
 "#
         .to_string();
         let patch = MoonModPatch::UpdateImportItems(IndexMap::from([
@@ -514,7 +519,7 @@ import { "example/dep@1.0.0", "example/other@0.1.0", }
         expect![[r#"
             name = "example/mod"
 
-            import { "example/dep@1.2.3", "example/other@0.2.0", }
+            description = "é中😀"; import { "example/dep@1.2.3", "example/other@0.2.0", }
         "#]]
         .assert_eq(&output);
     }
@@ -523,7 +528,7 @@ import { "example/dep@1.0.0", "example/other@0.1.0", }
     fn patch_module_dsl_removes_from_single_line_import() {
         let input = r#"name = "example/mod"
 
-import { "example/dep@1.0.0", "example/other@0.1.0", }
+description = "é中😀"; import { "example/dep@1.0.0", "example/other@0.1.0", }
 "#
         .to_string();
         let patch = MoonModPatch::RemoveImportItem {
@@ -534,7 +539,7 @@ import { "example/dep@1.0.0", "example/other@0.1.0", }
         expect![[r#"
             name = "example/mod"
 
-            import { "example/other@0.1.0", }
+            description = "é中😀"; import { "example/other@0.1.0", }
         "#]]
         .assert_eq(&output);
     }
