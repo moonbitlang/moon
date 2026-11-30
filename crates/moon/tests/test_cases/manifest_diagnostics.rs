@@ -40,6 +40,7 @@ fn package_kind_warning_has_the_same_source_range_in_both_json_formats() {
         serde_json::from_slice(&stream.get_output().stdout).unwrap();
     assert_eq!(diagnostic["$message_type"], "diagnostic");
     assert_eq!(diagnostic["level"], "warning");
+    assert_eq!(diagnostic["error_code"], 27);
     assert_eq!(diagnostic["loc"], "2:36-2:42");
     assert_eq!(
         Path::new(diagnostic["path"].as_str().unwrap()),
@@ -58,6 +59,29 @@ fn package_kind_warning_has_the_same_source_range_in_both_json_formats() {
     assert_eq!(report["diagnostics"], serde_json::json!([diagnostic]));
     assert_eq!(report["summary"]["diagnostic_warnings"], 1);
     assert_eq!(report["summary"]["moon_warnings"], 0);
+
+    // Declaring an executable keeps the old boolean redundant. A structured
+    // link alongside that declaration is supported and clears the diagnostic.
+    std::fs::write(dir.join("lib.mbt"), "fn main {}\n").unwrap();
+    for (link, warnings) in [("false", 1), ("{}", 0)] {
+        std::fs::write(
+            dir.join("moon.pkg"),
+            format!("pkgtype(kind: \"executable\")\noptions(link: {link})\n"),
+        )
+        .unwrap();
+        let report = moon_cmd(&dir)
+            .args(["check", "--json", "--target", "wasm-gc,js"])
+            .assert()
+            .success()
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&report.get_output().stdout).unwrap();
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), warnings);
+        assert_eq!(report["summary"]["diagnostic_warnings"], warnings);
+        if warnings == 1 {
+            assert_eq!(report["diagnostics"][0]["loc"], "2:9-2:13");
+        }
+    }
 }
 
 #[test]
@@ -95,7 +119,13 @@ Warning: Unknown configuration key `scripts.prebuild` in `[..]/moon.mod`.
 Warning: Legacy stdin JSON for prebuild script `build.js` in module `test/diagnostics` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead.
 Warning: Unknown configuration key `bin-name` in `[..]/moon.pkg`.
 Warning: `is-main: true` is deprecated; use `pkgtype(kind: "executable")` instead.
-Warning: Package manifest `[..]/moon.pkg` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.
+Warning: [0027]
+   ╭─[ [..]/moon.pkg:6:3 ]
+   │
+ 6 │   link: {
+   │   ──┬─[..]
+   │     ╰─── Package manifest `[..]/moon.pkg` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.
+───╯
 Warning: Unknown configuration key `link.native.cc_link_flags` in `[..]/moon.pkg`.
 Warning: `link.wasm-gc.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.
 Finished. moon: ran 2 tasks, now up to date

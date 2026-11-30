@@ -236,6 +236,17 @@ fn dispatch(
     output: &CommandOutput,
 ) -> anyhow::Result<ProcessAction> {
     use MoonBuildSubcommands::*;
+    let style = match &command {
+        Bench(cmd) => cmd.build_flags.output_style(),
+        Build(cmd) => cmd.build_flags.output_style(),
+        Bundle(cmd) => cmd.build_flags.output_style(),
+        Check(cmd) => cmd.build_flags.output_style(),
+        Prove(cmd) => cmd.to_build_flags().output_style(),
+        Run(cmd) => cmd.build_flags.output_style(),
+        Test(cmd) => cmd.build_flags.output_style(),
+        _ => moonutil::diagnostic::OutputStyle::Fancy,
+    };
+    let output = &output.with_diagnostic_style(style);
 
     match command {
         Add(command) => super::deps::add_cli(flags, command, output.user_log()).map(Into::into),

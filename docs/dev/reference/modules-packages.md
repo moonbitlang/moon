@@ -119,6 +119,15 @@ without `pkgtype` warns at the declaring manifest and retains the legacy
 artifact selection. Source-level `#export_name` attributes replace manifest
 exports. These compatibility fields are scheduled for removal.
 
+During package discovery, a `link` migration warning in a project-owned
+`moon.pkg` points to the key as written. The terminal shows the source line
+and underlines the key. With `--output-json`, Moon writes one compiler-format
+`diagnostic` record with the manifest path and a one-based, end-exclusive
+Unicode scalar range. `moon check --json` includes the same record in
+`diagnostics` and counts it in `summary.diagnostic_warnings`. Both JSON modes
+include it under `--quiet` and on up-to-date builds. The range is independent
+of the target backend.
+
 Declaring a module prebuild script also warns that its legacy stdin JSON input
 will be removed in favor of the `MOON_*` environment variables. This is a protocol
 migration notice, emitted when reading an input module's manifest even if the

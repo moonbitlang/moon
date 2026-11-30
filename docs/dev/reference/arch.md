@@ -790,11 +790,11 @@ location and database access, root lookup, scheduling, and progress capture.
 Its parent `execution` module owns `BuildConfig`, `BuildInput`, execution entry
 points, and action failure classification. Its private `diagnostics` module
 owns compiler diagnostic decoding, generated-driver path rewriting, filtering,
-deduplication, limits, and counts; the nested `render` module owns source lookup,
-source-map interpretation, and terminal rendering. Only `DiagnosticLevel` is
-exposed alongside the execution configuration; the compiler wire model and
-source caches remain private. Shared error-code documentation stays in
-`moonutil::error_code_docs` for both rendering and `moon explain`.
+deduplication, limits, and counts. Its nested `render` module owns compiler
+source lookup, patch and source-map interpretation, and the per-batch cache.
+`moonutil::diagnostic` owns the shared diagnostic fields, Unicode coordinates,
+and terminal frame. Manifest warnings render against the text the parser read.
+Both renderers use `moonutil::error_code_docs` for the same codes as `moon explain`.
 `BuildInput` keeps the Execution Plan and
 action-backend metadata together through composition. The CLI translates its
 flags into `BuildConfig`; execution does not depend on CLI parsing types.

@@ -375,6 +375,19 @@ fn write_check_json(
         .iter()
         .filter(|message| matches!(message.level, UserLogEntryLevel::Warning))
         .count();
+    let manifest_diagnostics = capture.take_diagnostics();
+    let diagnostic_warnings = outcome.accumulator.diagnostic_warnings + manifest_diagnostics.len();
+    let mut diagnostics = manifest_diagnostics
+        .into_iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()?;
+    diagnostics.extend(
+        outcome
+            .accumulator
+            .diagnostics
+            .into_iter()
+            .map(project_check_json_diagnostic),
+    );
     let report = CheckJsonReport {
         version: 1,
         status: if outcome.exit_code == 0 {
@@ -382,19 +395,14 @@ fn write_check_json(
         } else {
             "failure"
         },
-        diagnostics: outcome
-            .accumulator
-            .diagnostics
-            .into_iter()
-            .map(project_check_json_diagnostic)
-            .collect(),
+        diagnostics,
         messages: captured_messages,
         summary: CheckJsonSummary {
             tasks_executed: outcome.accumulator.tasks_executed,
             moon_errors,
             moon_warnings,
             diagnostic_errors: outcome.accumulator.diagnostic_errors,
-            diagnostic_warnings: outcome.accumulator.diagnostic_warnings,
+            diagnostic_warnings,
             hidden_diagnostic_errors: (outcome.accumulator.hidden_diagnostic_errors != 0)
                 .then_some(outcome.accumulator.hidden_diagnostic_errors),
             hidden_diagnostic_warnings: (outcome.accumulator.hidden_diagnostic_warnings != 0)
@@ -493,7 +501,8 @@ fn run_check_json(
     let mut json_cmd = cmd.clone();
     json_cmd.build_flags.output_json = true;
     let mut accumulator = CheckJsonAccumulator::default();
-    match run_check_impl(cli, &json_cmd, output, Some(&mut accumulator)) {
+    let output = output.with_diagnostic_style(json_cmd.build_flags.output_style());
+    match run_check_impl(cli, &json_cmd, &output, Some(&mut accumulator)) {
         Ok(exit_code) => CheckJsonOutcome {
             exit_code,
             accumulator,

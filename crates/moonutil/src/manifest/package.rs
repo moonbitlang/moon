@@ -19,7 +19,7 @@
 //! Package manifest decoding, compatibility rules, and author diagnostics.
 //! The package module owns the data; this module owns how declarations become it.
 
-use std::{collections::HashSet, fs::File, path::Path};
+use std::{collections::HashSet, path::Path};
 
 use anyhow::{Context, bail};
 use serde::Deserialize;
@@ -53,13 +53,7 @@ pub fn parse_package(
     is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<MoonPkg> {
-    Ok(convert_pkg_dsl_to_package_with_supported_targets_decl(
-        moon_pkg::parse(source)?,
-        path,
-        is_project_owned,
-        user_log,
-    )?
-    .0)
+    Ok(parse_package_with_supported_targets_decl(source, path, is_project_owned, user_log)?.0)
 }
 
 pub(super) fn read_package_from_json_with_supported_targets_decl(
@@ -94,10 +88,8 @@ pub(super) fn read_package_from_dsl_with_supported_targets_decl(
     is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let file = File::open(path)?;
-    let str = std::io::read_to_string(file)?;
-    let dsl = moon_pkg::parse(&str)?;
-    convert_pkg_dsl_to_package_with_supported_targets_decl(dsl, path, is_project_owned, user_log)
+    let source = std::fs::read_to_string(path)?;
+    parse_package_with_supported_targets_decl(&source, path, is_project_owned, user_log)
 }
 
 impl BoolOrLink {
@@ -275,7 +267,7 @@ fn warn_duplicate_imports(imports: &[Import], kind: &str, user_log: &UserLog) {
 
 /// Collect declarations and reject duplicate configuration before decoding fields.
 fn normalize_pkg_dsl(
-    dsl: moon_pkg::Dsl,
+    dsl: &moon_pkg::Dsl,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
@@ -382,13 +374,14 @@ fn normalize_pkg_dsl(
     Ok((map, imports))
 }
 
-fn convert_pkg_dsl_to_package_with_supported_targets_decl(
-    dsl: moon_pkg::Dsl,
+fn parse_package_with_supported_targets_decl(
+    source: &str,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let (map, imports) = normalize_pkg_dsl(dsl, path, is_project_owned, user_log)?;
+    let dsl = moon_pkg::parse(source)?;
+    let (map, imports) = normalize_pkg_dsl(&dsl, path, is_project_owned, user_log)?;
     let mut options = ManifestOptions {
         fields: map,
         manifest: "moon.pkg",
@@ -442,6 +435,21 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         path,
         is_project_owned,
         user_log,
+        |message| {
+            let loc = dsl
+                .option_key_range("link")
+                .context("missing source range for the `link` option")?;
+            const DEPRECATED_SYNTAX: u32 = 27;
+            user_log.warn_at(
+                crate::diagnostic::Diagnostic::warning(
+                    path,
+                    loc.clone(),
+                    DEPRECATED_SYNTAX,
+                    message,
+                ),
+                source,
+            )
+        },
     )?;
     let (supported_targets, supported_targets_decl_kind) =
         resolve_supported_targets(supported_targets.as_ref())?;
@@ -508,6 +516,10 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         path,
         is_project_owned,
         user_log,
+        |message| {
+            user_log.warn(message);
+            Ok(())
+        },
     )?;
     let (supported_backends, supported_targets_decl_kind) =
         resolve_supported_targets(j.supported_targets.as_ref())?;
@@ -553,6 +565,7 @@ fn resolve_package_kind(
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
+    warn_link: impl Fn(String) -> anyhow::Result<()>,
 ) -> anyhow::Result<(bool, bool)> {
     let flags = match pkgtype.map(|p| p.kind) {
         Some(kind) => {
@@ -586,10 +599,10 @@ fn resolve_package_kind(
                     );
                 }
                 if is_project_owned {
-                    user_log.warn(format!(
+                    warn_link(format!(
                         "Remove the deprecated `link: {link_flag}` setting. The package kind is already declared as `{}`.",
                         kind.as_str()
-                    ));
+                    ))?;
                 }
             }
             (want_main, want_force_link)
@@ -613,12 +626,12 @@ fn resolve_package_kind(
                         } else {
                             "use `pkgtype(kind: \"foreign_library\")` instead"
                         };
-                        user_log.warn(format!("`link: {link}` is deprecated; {migration}."));
+                        warn_link(format!("`link: {link}` is deprecated; {migration}."))?;
                     }
-                    Some(BoolOrLink::Link(_)) => user_log.warn(format!(
+                    Some(BoolOrLink::Link(_)) => warn_link(format!(
                         "Package manifest `{}` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.",
                         path.display()
-                    )),
+                    ))?,
                     None => (),
                 }
             }

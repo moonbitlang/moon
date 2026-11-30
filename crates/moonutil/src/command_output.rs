@@ -20,7 +20,8 @@ use std::io::Write;
 
 use log::LevelFilter;
 
-use crate::user_log::{UserLog, UserLogCapture};
+use crate::diagnostic::OutputStyle;
+use crate::user_log::{DiagnosticOutput, UserLog, UserLogCapture};
 
 /// Owns the two MoonBuild-authored communication channels for one command.
 ///
@@ -45,6 +46,21 @@ impl CommandOutput {
     pub fn captured(user_log_level: LevelFilter) -> (Self, UserLogCapture) {
         let (user_log, capture) = UserLog::captured(user_log_level);
         (Self { user_log }, capture)
+    }
+
+    pub fn with_diagnostic_style(&self, style: OutputStyle) -> Self {
+        let mut user_log = self.user_log.clone();
+        user_log.diagnostics = match style {
+            OutputStyle::Fancy => DiagnosticOutput::Rendered,
+            OutputStyle::Raw => DiagnosticOutput::Raw,
+            OutputStyle::Json => DiagnosticOutput::Json(|diagnostic| {
+                let mut stdout = anstream::stdout().lock();
+                serde_json_lenient::to_writer(&mut stdout, diagnostic)?;
+                writeln!(stdout)?;
+                Ok(())
+            }),
+        };
+        Self { user_log }
     }
 
     pub fn user_log(&self) -> &UserLog {

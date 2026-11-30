@@ -25,12 +25,12 @@ use std::{
 
 use ariadne::{Fmt, ReportKind};
 use clap::ValueEnum;
-use log::{error, warn};
+use log::error;
 use serde::Deserialize;
 
-use moonutil::error_code_docs::get_error_code_doc;
+use moonutil::diagnostic::{Diagnostic, DiagnosticSource};
 
-use super::{DiagnosticLevel, MooncDiagnostic, Position};
+use super::DiagnosticLevel;
 
 #[derive(Debug, Deserialize)]
 struct PatchJSON {
@@ -44,39 +44,6 @@ struct PatchJSON {
 struct PatchItem {
     name: String,
     content: String,
-}
-
-struct DiagnosticSource {
-    display_filename: String,
-    source: ariadne::Source,
-    line_offsets: Vec<usize>,
-}
-
-impl DiagnosticSource {
-    fn new(display_filename: String, content: String) -> Self {
-        // Compiler columns and Ariadne spans count Unicode scalar values.
-        // Only LF starts a compiler line; Ariadne also recognizes other
-        // separators, so its line table cannot replace this index.
-        let line_offsets = std::iter::once(0)
-            .chain(
-                content
-                    .chars()
-                    .enumerate()
-                    .filter_map(|(offset, ch)| (ch == '\n').then_some(offset + 1)),
-            )
-            .collect();
-        Self {
-            display_filename,
-            source: ariadne::Source::from(content),
-            line_offsets,
-        }
-    }
-
-    fn calculate_offset(&self, position: &Position) -> Option<usize> {
-        let line_offset = self.line_offsets.get(position.line.checked_sub(1)?)?;
-        let offset = line_offset.checked_add(position.col.checked_sub(1)?)?;
-        (offset <= self.source.len()).then_some(offset)
-    }
 }
 
 /// Source text and indexes shared by one batch of rendered diagnostics.
@@ -104,7 +71,7 @@ impl DiagnosticSources {
                     .ok()
                     .or_else(|| {
                         patch_file.and_then(|patch_file| {
-                            MooncDiagnostic::get_content_and_filename_from_diagnostic_patch_file(
+                            get_content_and_filename_from_diagnostic_patch_file(
                                 patch_file,
                                 path.to_str()?,
                             )
@@ -199,18 +166,17 @@ struct SourceMapping {
     length: usize,
 }
 
-impl MooncDiagnostic {
+impl DiagnosticSources {
     // TODO: Accept a writer when build commands complete the ADR 0004 output
     // migration; keep the current stderr behavior until then.
-    pub(super) fn render_diagnostics(
-        &self,
+    pub(super) fn render(
+        &mut self,
+        diagnostic: &Diagnostic,
         use_fancy: bool,
         check_patch_file: Option<&PathBuf>,
-        sources: &mut DiagnosticSources,
         explain: bool,
         render_no_loc_level: DiagnosticLevel,
     ) -> Option<ReportKind<'static>> {
-        let diagnostic = self;
         let bail_print_original = || {
             eprintln!(
                 "{}",
@@ -240,7 +206,7 @@ impl MooncDiagnostic {
             return Some(kind);
         }
 
-        let Some(source) = sources.get_file(&diagnostic.path, check_patch_file) else {
+        let Some(source) = self.get_file(&diagnostic.path, check_patch_file) else {
             eprintln!(
                 "failed to read file `{}`, [{}] {}: {}",
                 diagnostic.path,
@@ -265,7 +231,7 @@ impl MooncDiagnostic {
 
         // Remapping if there's .map.json file
         // TODO: log reasons for `.map.json` exists but not works.
-        let (source_path, start_offset, end_offset, patch_file) = sources
+        let (source_path, start_offset, end_offset, patch_file) = self
             .remap(&diagnostic.path, start_offset, end_offset)
             .map(|(path, start, end)| (path, start, end, None))
             .unwrap_or_else(|| {
@@ -276,83 +242,31 @@ impl MooncDiagnostic {
                     check_patch_file,
                 )
             });
-        let source = sources
+        let source = self
             .get_file(&source_path, patch_file)
             .expect("diagnostic source was already loaded");
-        let display_filename = &source.display_filename;
-
-        let mut report_builder =
-            ariadne::Report::build(kind, (display_filename, start_offset..end_offset)).with_label(
-                ariadne::Label::new((display_filename, start_offset..end_offset))
-                    .with_message((&diagnostic.message).fg(color))
-                    .with_color(color),
-            );
-
-        if explain {
-            let error_code_doc = get_error_code_doc(&diagnostic.formatted_error_code());
-            if let Some(doc) = error_code_doc {
-                report_builder = report_builder.with_help(doc.fg(color));
-            } else {
-                warn!(
-                    "Failed to get doc for error code: {}",
-                    diagnostic.formatted_error_code()
-                );
-            }
-        } else {
-            report_builder = report_builder
-                .with_message(format!("[{}]", diagnostic.formatted_error_code()).fg(color));
-        }
-
-        if !use_fancy {
-            report_builder =
-                report_builder.with_config(ariadne::Config::default().with_color(false));
-        }
-
-        match report_builder
-            .finish()
-            .eprint((display_filename, &source.source))
-        {
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("internal rendering error: {e:?}");
-            }
-        };
-
+        diagnostic.render_source(source, start_offset..end_offset, use_fancy, explain);
         Some(kind)
     }
+}
 
-    fn get_content_and_filename_from_diagnostic_patch_file(
-        patch_file: &Path,
-        diagnostic_location_path: &str,
-    ) -> Option<(String, String)> {
-        let patch_content = std::fs::read_to_string(patch_file).ok()?;
-        let patch_json: PatchJSON = serde_json_lenient::from_str(&patch_content).ok()?;
+fn get_content_and_filename_from_diagnostic_patch_file(
+    patch_file: &Path,
+    diagnostic_location_path: &str,
+) -> Option<(String, String)> {
+    let patch_content = std::fs::read_to_string(patch_file).ok()?;
+    let patch_json: PatchJSON = serde_json_lenient::from_str(&patch_content).ok()?;
 
-        let diagnostic_filename = PathBuf::from(diagnostic_location_path)
-            .file_name()?
-            .to_str()?
-            .to_string();
+    let diagnostic_filename = PathBuf::from(diagnostic_location_path)
+        .file_name()?
+        .to_str()?
+        .to_string();
 
-        patch_json
-            .patches
-            .iter()
-            .find(|it| it.name == diagnostic_filename)
-            .map(|it| (it.content.clone(), it.name.clone()))
-    }
-
-    fn get_level_and_color(&self) -> (ariadne::ReportKind<'static>, ariadne::Color) {
-        if self.level == "error" {
-            (ariadne::ReportKind::Error, ariadne::Color::Red)
-        } else if self.level == "warning" {
-            (ariadne::ReportKind::Warning, ariadne::Color::BrightYellow)
-        } else {
-            (ariadne::ReportKind::Advice, ariadne::Color::Blue)
-        }
-    }
-
-    fn formatted_error_code(&self) -> String {
-        format!("{:04}", self.error_code)
-    }
+    patch_json
+        .patches
+        .iter()
+        .find(|it| it.name == diagnostic_filename)
+        .map(|it| (it.content.clone(), it.name.clone()))
 }
 
 #[cfg(test)]

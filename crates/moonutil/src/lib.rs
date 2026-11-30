@@ -28,6 +28,7 @@ pub mod cond_expr;
 pub mod constants;
 pub mod demangle;
 pub mod dependency;
+pub mod diagnostic;
 mod dirs;
 pub mod error_code_docs;
 pub mod features;

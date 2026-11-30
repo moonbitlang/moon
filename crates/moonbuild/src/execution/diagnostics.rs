@@ -21,8 +21,6 @@
 //! Action output kinds select compiler parsing; other tool output stays opaque.
 //! JSON collection retains the original payload, including unknown fields.
 
-mod render;
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -33,13 +31,13 @@ use clap::ValueEnum;
 use moonbuild_rupes_recta::{
     execution_plan::ActionOutputKind, target_layout::GENERATED_TEST_DRIVER_PREFIX,
 };
+pub(super) use moonutil::diagnostic::Diagnostic as MooncDiagnostic;
+#[cfg(test)]
+use moonutil::diagnostic::{Loc, Pos};
 use moonutil::user_log::UserLog;
-use serde::{Deserialize, Serialize};
 
 use super::{BuildConfig, OutputStyle, n2};
 use crate::BuildMeta;
-use render::DiagnosticSources;
-
 #[derive(Debug, Default, ValueEnum, Clone, PartialEq, Copy, PartialOrd)]
 pub enum DiagnosticLevel {
     Info,
@@ -59,87 +57,8 @@ impl std::fmt::Display for DiagnosticLevel {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
-pub(super) struct MooncDiagnostic {
-    path: String,
-    loc: Loc,
-    pub(super) level: String,
-    message: String,
-    error_code: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    children: Vec<MooncDiagnostic>,
-}
-
-#[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
-struct Loc {
-    start: Position,
-    end: Position,
-}
-
-impl Loc {
-    fn zero() -> Self {
-        Self {
-            start: Position { line: 0, col: 0 },
-            end: Position { line: 0, col: 0 },
-        }
-    }
-
-    fn parse_span(text: &str) -> Option<Self> {
-        let (start, end) = text.split_once('-')?;
-
-        Some(Self {
-            start: Position::parse(start)?,
-            end: Position::parse(end)?,
-        })
-    }
-
-    fn as_range(&self) -> (&Position, &Position) {
-        (&self.start, &self.end)
-    }
-}
-
-impl Serialize for Loc {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&format!(
-            "{}:{}-{}:{}",
-            self.start.line, self.start.col, self.end.line, self.end.col
-        ))
-    }
-}
-
-impl<'de> Deserialize<'de> for Loc {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let text = String::deserialize(deserializer)?;
-        if text.is_empty() {
-            return Ok(Self::zero());
-        }
-        let loc = Self::parse_span(&text)
-            .ok_or_else(|| serde::de::Error::custom(format!("invalid location: {text}")))?;
-        Ok(loc)
-    }
-}
-
-#[derive(Debug, Ord, PartialOrd, Eq, PartialEq)]
-struct Position {
-    line: usize,
-    col: usize,
-}
-
-impl Position {
-    fn parse(text: &str) -> Option<Self> {
-        let (line, col) = text.split_once(':')?;
-        Some(Self {
-            line: line.parse::<usize>().ok()?,
-            col: col.parse::<usize>().ok()?,
-        })
-    }
-}
+mod render;
+use render::DiagnosticSources;
 
 #[derive(Default)]
 pub(super) struct ResultCatcher {
@@ -455,10 +374,10 @@ pub(super) fn process_captured_diagnostics(
                 None => {
                     for file_diagnostics in by_file.values() {
                         for diag in file_diagnostics {
-                            let kind = diag.render_diagnostics(
+                            let kind = sources.render(
+                                diag,
                                 n2::use_fancy(),
                                 patch_file,
-                                &mut sources,
                                 cfg.explain_errors,
                                 cfg.render_no_loc,
                             );
@@ -482,10 +401,10 @@ pub(super) fn process_captured_diagnostics(
 
                             if diagnostic_is_error(diag) {
                                 if displayed < limit {
-                                    let kind = diag.render_diagnostics(
+                                    let kind = sources.render(
+                                        diag,
                                         n2::use_fancy(),
                                         patch_file,
-                                        &mut sources,
                                         build_config.explain_errors,
                                         build_config.render_no_loc,
                                     );
@@ -508,10 +427,10 @@ pub(super) fn process_captured_diagnostics(
 
                     if displayed < limit {
                         for diag in non_errors {
-                            let kind = diag.render_diagnostics(
+                            let kind = sources.render(
+                                diag,
                                 n2::use_fancy(),
                                 patch_file,
-                                &mut sources,
                                 build_config.explain_errors,
                                 build_config.render_no_loc,
                             );

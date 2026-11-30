@@ -97,7 +97,7 @@ pub(super) struct ProveSubcommand {
 }
 
 impl ProveSubcommand {
-    fn to_build_flags(&self) -> BuildFlags {
+    pub(super) fn to_build_flags(&self) -> BuildFlags {
         BuildFlags {
             deny_warn: self.deny_warn,
             no_render: self.no_render,
