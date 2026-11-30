@@ -211,6 +211,17 @@ fn select_command(raw_args: Vec<OsString>) -> Result<SelectedInvocation, clap::E
     let parsed = match parsed {
         Ok(parsed) => parsed,
         Err(error) => {
+            // Clap renders its own help for built-in commands. Let the SDK
+            // handle `help new` through the same path as `new --help`.
+            if error.kind() == ErrorKind::DisplayHelp
+                && early_subcommand(&raw_args)
+                    .is_some_and(|command| command.name == "help" && command.args == ["new"])
+            {
+                let mut args = raw_args;
+                args.truncate(args.len() - 2);
+                args.extend(["new", "--help"].map(OsString::from));
+                return select_command(args);
+            }
             let delegated = match error.kind() {
                 ErrorKind::InvalidSubcommand => select_ide_help(&raw_args),
                 ErrorKind::UnknownArgument => external_cram,

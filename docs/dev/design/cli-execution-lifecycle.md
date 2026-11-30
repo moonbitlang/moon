@@ -98,6 +98,7 @@ parent flags and non-`test` subcommands belong to `moon-cram`.
 
 `new` passes every argument after the subcommand to the SDK's
 `bin/moon_new.wasm` through moonrun, including `--help` and literal `--`.
+`moon help new` also requests help from this generator.
 Moon options such as `-C` go before `new`. An SDK missing the generator
 produces an error asking the user to update it.
 
