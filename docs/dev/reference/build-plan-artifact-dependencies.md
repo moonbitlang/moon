@@ -125,6 +125,9 @@ interchangeable compiler inputs even though they all currently use `.mi`.
 `EmitProof` provides `ProofMi` and `ProofWhyml` through `moonc-prove -emit-only`.
 After all requested preparation succeeds, `moon prove` executes the prepared
 WhyML outside the build graph with `moonc-prove -prove-whyml`.
+When the transitive Why3 load paths make this command long, it uses the same
+response-file format and threshold as proof preparation. The file is written
+beside the package's proof report at execution time.
 Proof reports describe that invocation and are not Build Artifacts. Any
 compilation or lowering failure stops all proof execution and produces no proof
 summary. After preparation succeeds, the command removes selected reports before

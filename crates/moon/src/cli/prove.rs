@@ -20,6 +20,7 @@ use crate::cli::UniversalFlags;
 use mooncake::cli::AutoSyncFlags;
 use std::{
     collections::{BTreeSet, HashSet},
+    ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -31,7 +32,8 @@ use moonbuild::{
     execution::DiagnosticLevel,
 };
 use moonbuild_rupes_recta::{
-    RunMode, build_plan::ArtifactKey, intent::UserIntent, model::BuildTarget,
+    RunMode, build_lower::prepare_moonc_process, build_plan::ArtifactKey, intent::UserIntent,
+    model::BuildTarget,
 };
 use moonutil::{
     command_output::CommandOutput, constants::PRELUDE_PROOF_FILE, project::PackageDirs,
@@ -207,6 +209,7 @@ pub(super) fn run_prove(
         &proof_prelude,
     );
 
+    let prover = &*moonutil::toolchain::BINARIES.moonc_prove;
     if cli.dry_run {
         output.write_result(|writer| -> std::io::Result<()> {
             crate::dry_run::write_dry_run(writer, &build_graph, project_root)?;
@@ -214,7 +217,10 @@ pub(super) fn run_prove(
                 writeln!(
                     writer,
                     "{}",
-                    crate::dry_run::format_dry_run_command(&proof.command, project_root)
+                    crate::dry_run::format_dry_run_command(
+                        Command::new(prover).args(&proof.args),
+                        project_root
+                    )
                 )?;
             }
             Ok(())
@@ -246,7 +252,7 @@ pub(super) fn run_prove(
     let package_reports = crate::run::default_rt()?
         .block_on(crate::run::run_with_parallelism(
             proofs.into_iter().map(|proof| async move {
-                let report = execute_proof(proof).await;
+                let report = execute_proof(prover, proof).await;
                 Ok::<_, std::convert::Infallible>(report)
             }),
             parallelism,
@@ -596,7 +602,7 @@ struct ProofInvocation {
     package: String,
     whyml_path: PathBuf,
     path: PathBuf,
-    command: Command,
+    args: Vec<OsString>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -661,15 +667,6 @@ fn collect_proof_invocations(
             .expect("proof preparation produces one WhyML file")
             .clone();
         let path = layout.prove_report_path(packages, &target);
-        let mut command = Command::new(&*moonutil::toolchain::BINARIES.moonc_prove);
-        command
-            .arg("-prove-whyml")
-            .arg(&whyml_path)
-            .arg("-proof-report-output-path")
-            .arg(&path)
-            .arg("-why3-config")
-            .arg(why3_config);
-
         // WhyML imports can reach transitive dependencies. Stdlib interfaces
         // injected from the toolchain have no locally emitted proof modules.
         let mut visited = HashSet::<BuildTarget>::new();
@@ -690,27 +687,54 @@ fn collect_proof_invocations(
                 pending.push(dep);
             }
         }
-        for loadpath in loadpaths {
-            command.arg("-why3-loadpath").arg(loadpath);
-        }
+        let args = prove_whyml_args(&whyml_path, &path, why3_config, loadpaths);
         proofs.push(ProofInvocation {
             package: packages.get_package(*package).fqn.to_string(),
             whyml_path,
             path,
-            command,
+            args,
         });
     }
     proofs.sort_by(|a, b| a.package.cmp(&b.package));
     proofs
 }
 
-async fn execute_proof(proof: ProofInvocation) -> PackageProofSummary {
+fn prove_whyml_args(
+    whyml: &Path,
+    report: &Path,
+    why3_config: &Path,
+    loadpaths: impl IntoIterator<Item = PathBuf>,
+) -> Vec<OsString> {
+    let mut args = vec![
+        "-prove-whyml".into(),
+        whyml.into(),
+        "-proof-report-output-path".into(),
+        report.into(),
+        "-why3-config".into(),
+        why3_config.into(),
+    ];
+    for path in loadpaths {
+        args.extend(["-why3-loadpath".into(), path.into_os_string()]);
+    }
+    args
+}
+
+async fn execute_proof(prover: &Path, proof: ProofInvocation) -> PackageProofSummary {
     let result = async {
         anyhow::ensure!(
             !crate::run::shutdown_requested(),
             "proof execution interrupted"
         );
-        let status = crate::run::run(&mut [], false, proof.command).await?;
+        let (command, response_file) = prepare_moonc_process(prover, &proof.args, &proof.path)?;
+        if let Some(file) = response_file {
+            std::fs::write(&file.path, file.content).with_context(|| {
+                format!(
+                    "failed to write proof response file `{}`",
+                    file.path.display()
+                )
+            })?;
+        }
+        let status = crate::run::run(&mut [], false, command).await?;
         let content = std::fs::read_to_string(&proof.path)
             .with_context(|| format!("failed to read proof report for `{}`", proof.package))?;
         let report: ProofReport = serde_json::from_str(&content)
@@ -840,6 +864,59 @@ fn display_path(workspace_root: &Path, path: &Path) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn moon_prove_resolves_the_last_loadpath_in_a_response_file() {
+        if std::env::var_os("VERIFICATION_TESTS").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let whyml_path = dir.path().join("reader.mlw");
+        std::fs::write(
+            &whyml_path,
+            r#"module Reader
+  use tail_marker.Marker as Tail
+  goal reflexive: forall x: Tail.witness. x = x
+end
+"#,
+        )
+        .unwrap();
+        let config = dir.path().join("why3.conf");
+        ensure_why3_config(&config).unwrap();
+        let path = dir.path().join("reader.proof.json");
+        // These 400 directory names alone exceed the Windows command-line limit.
+        // Only the last directory supplies the type used by the proof goal.
+        let loadpaths: Vec<_> = (0..400)
+            .map(|i| dir.path().join(format!("load path {i:080}")))
+            .collect();
+        for path in &loadpaths {
+            std::fs::create_dir(path).unwrap();
+        }
+        let tail = loadpaths.last().unwrap();
+        std::fs::write(
+            tail.join("tail_marker.mlw"),
+            "module Marker\n type witness\nend\n",
+        )
+        .unwrap();
+        let args = prove_whyml_args(&whyml_path, &path, &config, loadpaths);
+
+        let rsp = path.with_added_extension("rsp");
+        let result = execute_proof(
+            &moonutil::toolchain::BINARIES.moonc_prove,
+            ProofInvocation {
+                package: "reader".into(),
+                whyml_path,
+                path,
+                args,
+            },
+        )
+        .await;
+        assert!(
+            matches!(&result.report, ProofReport::Success { summary } if summary.valid == 1),
+            "{result:?}"
+        );
+        assert!(rsp.is_file());
+    }
+
     #[cfg(unix)]
     #[test]
     fn execution_errors_count_as_failed_packages() {
@@ -860,14 +937,15 @@ mod tests {
             if let Some(content) = content {
                 std::fs::write(&path, content).unwrap();
             }
-            let mut command = Command::new("sh");
-            command.args(["-c", &format!("exit {exit_code}")]);
-            let failed = rt.block_on(execute_proof(ProofInvocation {
-                package: "failed".into(),
-                whyml_path: dir.path().join("failed.mlw"),
-                path,
-                command,
-            }));
+            let failed = rt.block_on(execute_proof(
+                Path::new("sh"),
+                ProofInvocation {
+                    package: "failed".into(),
+                    whyml_path: dir.path().join("failed.mlw"),
+                    path,
+                    args: vec!["-c".into(), format!("exit {exit_code}").into()],
+                },
+            ));
             let ProofReport::HarnessError { message } = &failed.report else {
                 panic!("missing failure: {failed:?}")
             };
