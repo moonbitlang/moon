@@ -112,7 +112,7 @@ fn locate_import_block(contents: &str) -> Option<MoonModImportBlock> {
 
 fn locate_import_rbrace(contents: &str) -> Option<Range<usize>> {
     let import = locate_import_block(contents)?;
-    let close = &import.tokens[import.close].bytes;
+    let close = &import.tokens[import.close].span.bytes;
     Some(close.start..close.start)
 }
 
@@ -124,7 +124,7 @@ fn import_item_trailing_range(
     let Some(next) = next.filter(|token| token.kind == TokenKind::Comma) else {
         return string.end..string.end;
     };
-    let comma = &next.bytes;
+    let comma = &next.span.bytes;
     let mut end = string.end;
     for (offset, ch) in contents[string.end..comma.start].char_indices() {
         if contents[string.end + offset..].starts_with("//") {
@@ -168,7 +168,7 @@ fn locate_import_items(contents: &str, names: Vec<String>) -> IndexMap<String, I
             })
             && let Some((dep_name, _)) = spec.rsplit_once('@')
         {
-            let string = token.bytes.clone();
+            let string = token.span.bytes.clone();
             let trailing =
                 import_item_trailing_range(contents, string.clone(), import.tokens.get(index + 1));
             items.insert(dep_name.to_string(), ImportItemRange { string, trailing });

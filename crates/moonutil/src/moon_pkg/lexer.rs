@@ -46,20 +46,17 @@ impl Pos {
 /// Half-open range in source coordinates.
 pub type Loc = Range<Pos>;
 
-/// Resolve a diagnostic's byte range against the exact source that was tokenized.
-pub(super) fn source_loc(source: &str, bytes: &Range<usize>) -> Loc {
-    let mut pos = Pos { line: 1, column: 1 };
-    pos.advance(&source[..bytes.start]);
-    let start = pos;
-    pos.advance(&source[bytes.clone()]);
-    start..pos
+/// The same half-open source range in UTF-8 bytes and in line/column coordinates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    pub bytes: Range<usize>,
+    pub loc: Loc,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     pub kind: TokenKind,
-    /// Half-open UTF-8 byte range for slicing the original input.
-    pub bytes: Range<usize>,
+    pub span: Span,
 }
 
 #[derive(Logos, Debug, PartialEq, Clone)]
@@ -173,7 +170,19 @@ pub struct LexError {
 
 pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
     let mut tokens = Vec::new();
-    for (matched, bytes) in TokenKind::lexer(input).spanned() {
+    let mut offset = 0;
+    let mut pos = Pos { line: 1, column: 1 };
+    // Logos skips trivia. Advance across the gap as well as the token so the
+    // cursor sees every newline, including those before an error or EOF.
+    let mut locate = |bytes: &Range<usize>| {
+        pos.advance(&input[offset..bytes.start]);
+        let start = pos;
+        pos.advance(&input[bytes.clone()]);
+        offset = bytes.end;
+        start..pos
+    };
+    let eof = (Ok(TokenKind::Eof), input.len()..input.len());
+    for (matched, bytes) in TokenKind::lexer(input).spanned().chain([eof]) {
         let kind = matched.map_err(|escape| {
             let (kind, bytes) = match escape {
                 Some(escape) => (LexErrorKind::StringEscape, escape),
@@ -184,16 +193,16 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
             };
             LexError {
                 kind,
-                loc: source_loc(input, &bytes),
+                loc: locate(&bytes),
                 bytes,
             }
         })?;
-        tokens.push(Token { kind, bytes });
+        let loc = locate(&bytes);
+        tokens.push(Token {
+            kind,
+            span: Span { bytes, loc },
+        });
     }
-    tokens.push(Token {
-        kind: TokenKind::Eof,
-        bytes: input.len()..input.len(),
-    });
     Ok(tokens)
 }
 
@@ -201,8 +210,8 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
 fn describe_tokens(input: &str) -> String {
     use std::fmt::Write;
     let mut text = String::new();
-    for Token { kind, bytes } in tokenize(input).unwrap() {
-        writeln!(text, "{kind:?} {bytes:?}").unwrap();
+    for Token { kind, span } in tokenize(input).unwrap() {
+        writeln!(text, "{kind:?} {:?}", span.bytes).unwrap();
     }
     text
 }
@@ -358,9 +367,9 @@ fn lexical_errors_report_source_positions() {
             "unterminated string literal at line 2, column 6",
         ),
         (
-            r#""é\q""#,
+            "true // header\r\n  \"é\\q\"",
             r"\q",
-            "cannot decode string escape at line 1, column 3",
+            "cannot decode string escape at line 2, column 5",
         ),
         (
             r#""é\u12""#,
@@ -382,12 +391,18 @@ fn lexical_errors_report_source_positions() {
 
 #[test]
 fn source_spans_cover_unicode_and_trailing_trivia() {
-    let source = "// 注\r\n\"😀\\n\"  // 末尾\r\n\t";
+    let source = "// 注\r\n\"😀\\n\né\"  // 末尾\r\n\t";
     let tokens = tokenize(source).unwrap();
     let [string, eof] = tokens.as_slice() else {
         panic!("expected a string and EOF")
     };
-    assert_eq!(&source[string.bytes.clone()], r#""😀\n""#);
-    assert_eq!(string.kind, TokenKind::String("😀\n".into()));
-    assert_eq!(eof.bytes, source.len()..source.len());
+    assert_eq!(&source[string.span.bytes.clone()], "\"😀\\n\né\"");
+    assert_eq!(string.kind, TokenKind::String("😀\n\né".into()));
+    assert_eq!(
+        string.span.loc,
+        Pos { line: 2, column: 1 }..Pos { line: 3, column: 3 }
+    );
+    let end = Pos { line: 4, column: 2 };
+    assert_eq!(eof.span.bytes, source.len()..source.len());
+    assert_eq!(eof.span.loc, end..end);
 }

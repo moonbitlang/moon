@@ -22,7 +22,7 @@ use crate::target::TargetBackend;
 use super::lexer::{Token, TokenKind};
 use anyhow::anyhow;
 use serde_json_lenient::{Map, Number, Value, json};
-use std::{cell::Cell, fmt, ops::Range};
+use std::{cell::Cell, fmt};
 
 /// Parser for MoonPkg DSL
 pub struct Parser<'src> {
@@ -81,14 +81,14 @@ impl Parser<'_> {
     fn spelling(&self, token: &Token) -> &str {
         match token.kind {
             TokenKind::Eof => "<EOF>",
-            _ => &self.source[token.bytes.clone()],
+            _ => &self.source[token.span.bytes.clone()],
         }
     }
 
     fn unexpected(&self, token: &Token) -> ParseError {
         ParseError::UnexpectedToken {
             spelling: self.spelling(token).to_owned(),
-            loc: lexer::source_loc(self.source, &token.bytes),
+            loc: token.span.loc.clone(),
         }
     }
 
@@ -207,9 +207,9 @@ impl Parser<'_> {
             TokenKind::RBrace,
             TokenKind::Comma,
             |s| {
-                let bytes = s.peek().bytes.clone();
+                let loc = s.peek().span.loc.clone();
                 let (key, value) = s.parse_map_elem()?;
-                Ok((key, value, bytes))
+                Ok((key, value, loc))
             },
         )?;
         self.unique_object(elems)
@@ -217,15 +217,12 @@ impl Parser<'_> {
 
     fn unique_object(
         &self,
-        entries: Vec<(String, Value, Range<usize>)>,
+        entries: Vec<(String, Value, lexer::Loc)>,
     ) -> Result<Value, ParseError> {
         let mut object = Map::new();
-        for (key, value, bytes) in entries {
+        for (key, value, loc) in entries {
             if object.insert(key.clone(), value).is_some() {
-                return Err(ParseError::DuplicateKey {
-                    key,
-                    loc: lexer::source_loc(self.source, &bytes),
-                });
+                return Err(ParseError::DuplicateKey { key, loc });
             }
         }
         Ok(Value::Object(object))
@@ -242,7 +239,7 @@ impl Parser<'_> {
             .or_else(|_| literal.parse::<u64>().map(Number::from))
             .map_err(|_| ParseError::IntegerOutOfRange {
                 literal: literal.clone(),
-                loc: lexer::source_loc(self.source, &self.peek().bytes),
+                loc: self.peek().span.loc.clone(),
             })?;
         self.skip();
         Ok(Value::Number(number))
@@ -278,7 +275,7 @@ impl Parser<'_> {
             |s| {
                 match (&s.peek().kind, &s.peek_nth(1).kind) {
                     (TokenKind::Ident(key) | TokenKind::String(key), TokenKind::Colon) => {
-                        let bytes = s.peek().bytes.clone();
+                        let loc = s.peek().span.loc.clone();
                         // skip label
                         s.skip();
                         let TokenKind::Colon = &s.peek().kind else {
@@ -287,7 +284,7 @@ impl Parser<'_> {
                         // skip ':'
                         s.skip();
                         let expr = s.parse_expr()?;
-                        Ok((key.clone(), expr, bytes))
+                        Ok((key.clone(), expr, loc))
                     }
                     _ => Err(s.unexpected(s.peek())),
                 }
@@ -334,7 +331,7 @@ impl Parser<'_> {
                 let target =
                     TargetBackend::str_to_backend(&name).map_err(|err| ParseError::InvalidCfg {
                         message: err.to_string(),
-                        loc: lexer::source_loc(self.source, &token.bytes),
+                        loc: token.span.loc.clone(),
                     })?;
                 // Expand native to include LLVM before evaluating boolean conditions,
                 // matching source-file selection and the compiler's #cfg semantics.
@@ -355,7 +352,7 @@ impl Parser<'_> {
                 if op == "not" && args.len() != 1 {
                     return Err(ParseError::InvalidCfg {
                         message: "`not` requires exactly one cfg expression".to_owned(),
-                        loc: lexer::source_loc(self.source, &token.bytes),
+                        loc: token.span.loc.clone(),
                     });
                 }
                 Ok(TargetBackend::all()
@@ -376,7 +373,7 @@ impl Parser<'_> {
                      `all(...)`, `any(...)`, `not(...)`, `true`, or `false`",
                     self.spelling(token)
                 ),
-                loc: lexer::source_loc(self.source, &token.bytes),
+                loc: token.span.loc.clone(),
             }),
         }
     }
@@ -396,7 +393,7 @@ impl Parser<'_> {
             let [condition] = args.as_slice() else {
                 return Err(ParseError::InvalidCfg {
                     message: "`#cfg` requires exactly one cfg expression".to_owned(),
-                    loc: lexer::source_loc(self.source, &token.bytes),
+                    loc: token.span.loc.clone(),
                 });
             };
             targets.retain(|backend| condition.contains(backend));
