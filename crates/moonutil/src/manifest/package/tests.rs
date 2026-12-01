@@ -931,17 +931,40 @@ fn convert_pkgtype_defaults_to_library_when_absent() {
 
 #[test]
 fn convert_pkgtype_conflicts_with_is_main() {
-    let json = crate::moon_pkg::parse(
-        r#"
-pkgtype(kind: "library")
-options("is-main": true)
-"#,
-    )
-    .unwrap();
-    let err = convert_test_pkg_dsl(json, false).unwrap_err();
-    assert!(
-        err.to_string().contains("conflicts with `is-main"),
-        "unexpected error: {err}"
+    for (source, locations) in [
+        (
+            "pkgtype(kind: \"library\")\r\n// \"is-main\"\r\noptions(\"猫\": {\"is-main\": false}, \"is-main\": true)",
+            "  `pkgtype` at moon.pkg:1:1\n  `is-main` at moon.pkg:3:34",
+        ),
+        (
+            "options = {\"is_main\": true}; pkgtype = {\"kind\": \"library\"}",
+            "  `is_main` at moon.pkg:1:12\n  `pkgtype` at moon.pkg:1:30",
+        ),
+        (
+            "options(pkgtype: {\"kind\": \"library\"}, is_main: true)",
+            "  `pkgtype` at moon.pkg:1:9\n  `is_main` at moon.pkg:1:39",
+        ),
+    ] {
+        let dsl = moon_pkg::parse(source).unwrap();
+        let error = convert_test_pkg_dsl(dsl, false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "[E5000] `pkgtype(kind: \"library\")` conflicts with `is-main: true` in moon.pkg.\n{locations}"
+            ),
+        );
+    }
+}
+
+#[test]
+fn json_pkgtype_conflicts_with_is_main() {
+    let manifest =
+        serde_json_lenient::from_str(r#"{"pkgtype":{"kind":"executable"},"is-main":false}"#)
+            .unwrap();
+    let error = convert_test_pkg_json(manifest, false).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "[E5000] `pkgtype(kind: \"executable\")` conflicts with `is-main: false` in moon.pkg.json."
     );
 }
 

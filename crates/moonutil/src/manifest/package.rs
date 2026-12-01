@@ -19,7 +19,12 @@
 //! Package manifest decoding, compatibility rules, and author diagnostics.
 //! The package module owns the data; this module owns how declarations become it.
 
-use std::{collections::HashSet, fs::File, path::Path};
+use std::{
+    collections::HashSet,
+    fmt,
+    fs::File,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, bail};
 use serde::Deserialize;
@@ -294,7 +299,7 @@ fn warn_about_imports(imports: &[Import], kind: &str, user_log: &UserLog) {
 
 /// Collect declarations and reject duplicate configuration before decoding fields.
 fn normalize_pkg_dsl(
-    dsl: moon_pkg::Dsl,
+    dsl: &moon_pkg::Dsl,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
@@ -407,7 +412,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let (map, imports) = normalize_pkg_dsl(dsl, path, is_project_owned, user_log)?;
+    let (map, imports) = normalize_pkg_dsl(&dsl, path, is_project_owned, user_log)?;
     let mut options = ManifestOptions {
         fields: map,
         manifest: "moon.pkg",
@@ -458,6 +463,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         pkgtype.as_ref(),
         is_main,
         link.as_ref(),
+        dsl.field_keys(),
         path,
         is_project_owned,
         user_log,
@@ -524,6 +530,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         j.pkgtype.as_ref(),
         j.is_main,
         j.link.as_ref(),
+        std::iter::empty(),
         path,
         is_project_owned,
         user_log,
@@ -563,12 +570,51 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
     Ok((result, supported_targets_decl_kind))
 }
 
+/// The legacy `is-main` flag disagrees with the declared package kind.
+#[derive(Debug, thiserror::Error)]
+pub struct IsMainConflict {
+    pub path: PathBuf,
+    /// Conflicting DSL keys and their original spans, in source order.
+    pub declarations: Vec<(String, moon_pkg::Span)>,
+    kind: PackageKind,
+    is_main: bool,
+}
+
+impl IsMainConflict {
+    pub const ERROR_CODE: u32 = 5000;
+}
+
+impl fmt::Display for IsMainConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "[E{}] `pkgtype(kind: \"{}\")` conflicts with `is-main: {}` in {}.",
+            Self::ERROR_CODE,
+            self.kind.as_str(),
+            self.is_main,
+            self.path.display(),
+        )?;
+        for (key, span) in &self.declarations {
+            let start = &span.loc.start;
+            write!(
+                f,
+                "\n  `{key}` at {}:{}:{}",
+                self.path.display(),
+                start.line,
+                start.column,
+            )?;
+        }
+        Ok(())
+    }
+}
+
 // TODO(1.0): Remove the is-main and boolean link compatibility paths after the
 // deprecation window. Keep structured link configuration and pkgtype resolution.
-fn resolve_package_kind(
+fn resolve_package_kind<'a>(
     pkgtype: Option<&PkgType>,
     is_main: Option<bool>,
     link: Option<&BoolOrLink>,
+    field_keys: impl Iterator<Item = (&'a str, &'a moon_pkg::Span)>,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
@@ -582,11 +628,16 @@ fn resolve_package_kind(
             };
             if let Some(is_main_flag) = is_main {
                 if is_main_flag != want_main {
-                    bail!(
-                        "`pkgtype(kind: \"{}\")` conflicts with `is-main: {}` in moon.pkg.",
-                        kind.as_str(),
-                        is_main_flag
-                    );
+                    return Err(IsMainConflict {
+                        path: path.to_owned(),
+                        declarations: field_keys
+                            .filter(|(key, _)| matches!(*key, "pkgtype" | "is-main" | "is_main"))
+                            .map(|(key, span)| (key.to_owned(), span.clone()))
+                            .collect(),
+                        kind,
+                        is_main: is_main_flag,
+                    }
+                    .into());
                 } else if is_project_owned {
                     let warning = format!(
                         "`is-main` is redundant with `pkgtype(kind: \"{}\")` in `moon.pkg`. `is-main` is deprecated; please remove it.",

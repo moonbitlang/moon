@@ -39,7 +39,7 @@ use crate::{
 
 mod package;
 
-pub use package::parse_package;
+pub use package::{IsMainConflict, parse_package};
 use package::{
     read_package_from_dsl_with_supported_targets_decl,
     read_package_from_json_with_supported_targets_decl,

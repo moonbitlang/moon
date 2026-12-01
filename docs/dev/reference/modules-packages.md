@@ -23,6 +23,9 @@ UTF-8 bytes and in line/column coordinates. Both ranges include the quotes and
 escape spelling of a string literal. EOF follows trailing whitespace and comments.
 The parsed manifest retains these spans for top-level declaration keys and direct
 keys inside `options`, including repeated declarations in source order.
+When `is-main` (also spelled `is_main`) disagrees with `pkgtype`, Moon reports
+`E5000`. In `moon.pkg` it points to both declaration keys. In `moon.pkg.json`
+it reports the same error code and the manifest path.
 
 The optional module field `private = true` (or `"private": true` in JSON)
 requests private visibility for the published module: only authorized users may
