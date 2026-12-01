@@ -16,12 +16,24 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-#[derive(Debug)]
+use super::lexer::Span;
+
+#[derive(Debug, Default)]
 pub struct Dsl {
     pub(super) entries: Vec<(String, serde_json_lenient::Value)>,
+    pub(super) field_keys: Vec<(String, Span)>,
 }
 
 impl Dsl {
+    /// Top-level declaration keys and direct keys inside `options`, in source
+    /// order. Repeated declarations retain separate spans. Import entries point
+    /// to the `import` keyword, including when preceded by `#cfg`.
+    pub fn field_keys(&self) -> impl Iterator<Item = (&str, &Span)> {
+        self.field_keys
+            .iter()
+            .map(|(key, span)| (key.as_str(), span))
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&str, &serde_json_lenient::Value)> {
         self.entries.iter().map(|(k, v)| (k.as_str(), v))
     }
