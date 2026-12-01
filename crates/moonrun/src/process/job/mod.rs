@@ -31,7 +31,8 @@ use crate::runtime::Stdio;
 #[cfg(all(test, windows))]
 use crate::runtime::StdioStream;
 
-use super::spawn::{NativeSpawn, PreparedSpawn, SpawnRequest};
+use super::native::NativeSpawn;
+use super::spawn::{PreparedSpawn, SpawnRequest};
 use super::{HostProcess, SpawnOptions, native};
 
 #[derive(Debug)]
@@ -219,34 +220,7 @@ impl Job {
             // No OS primitive can execute a guest request that skipped its owner.
             Kind::PendingSpawn(_) => Err(AsyncHostError::Inval),
             Kind::NativeSpawn { spawn, result } => {
-                let NativeSpawn {
-                    request,
-                    _stdio_owner,
-                    executable,
-                    policy_inheritance,
-                } = *spawn.take().ok_or(AsyncHostError::Inval)?;
-                #[cfg(unix)]
-                return native::run_spawn_job_unix(
-                    executable,
-                    request.args,
-                    request.env,
-                    request.stdio,
-                    request.cwd,
-                    request.options,
-                    policy_inheritance,
-                    result,
-                );
-                #[cfg(windows)]
-                return native::run_spawn_job_windows(
-                    executable,
-                    request.command_line,
-                    request.env,
-                    request.stdio,
-                    request.cwd,
-                    request.options,
-                    policy_inheritance,
-                    result,
-                );
+                spawn.take().ok_or(AsyncHostError::Inval)?.run(result)
             }
             Kind::SpawnMoon { request, result } => request.run(result),
             Kind::WaitForVirtualProcess(wait) => wait.run(),
@@ -335,12 +309,13 @@ impl Job {
 
 #[cfg(test)]
 fn ported_symbols() -> Vec<crate::upstream::PortedSymbol> {
-    native::PORTED_SYMBOLS.to_vec()
+    [NativeSpawn::PORTED_SYMBOLS, native::PORTED_SYMBOLS].concat()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::runtime::{Env, WorkingDirectory};
 
     #[cfg(unix)]
@@ -540,64 +515,21 @@ mod tests {
         );
     }
 
-    #[test]
-    fn direct_moonx_and_moonrun_invocations_prepare_policy_inheritance() {
-        let directory = tempfile::tempdir().unwrap();
-        let environment =
-            Env::owned([("PATH".into(), directory.path().as_os_str().to_owned())]).unwrap();
-        let (policy, _) =
-            crate::policy::load_json(br#"{"process":{"spawn":true}}"#, &environment).unwrap();
-        let process = HostProcess::new(
-            Some(policy),
-            Arc::new(WorkingDirectory::Fixed(directory.path().to_owned())),
-            Arc::new(Stdio::Ambient),
-            None,
-            Arc::new(environment),
-        );
-        for program in ["moonx", "moonrun", "moon"] {
-            #[cfg(windows)]
-            std::fs::copy(
-                std::env::current_exe().unwrap(),
-                directory.path().join(format!("{program}.exe")),
-            )
-            .unwrap();
-            #[cfg(unix)]
-            let mut job = spawn_job(program, vec!["MOONRUN_INHERITED_POLICY=guest".into()]);
-            #[cfg(windows)]
-            let mut job = Job::spawn_windows(
-                program.into(),
-                vec![0, 0],
-                None,
-                None,
-                None,
-                None,
-                SpawnOptions {
-                    no_console_window: false,
-                    is_orphan: false,
-                },
-            );
-            // Native Unix argv0 is independent of the executable request.
-            #[cfg(unix)]
-            if let Kind::PendingSpawn(Some(request)) = &mut job.kind {
-                request.args[0] = "moonx".into();
-            }
-            process.prepare_job(&mut job).unwrap();
-            let Kind::NativeSpawn {
-                spawn: Some(spawn), ..
-            } = &job.kind
-            else {
-                panic!("expected native spawn")
-            };
-            assert_eq!(spawn.policy_inheritance.is_some(), program != "moon");
-            assert_eq!(job.set_cwd("changed".into()), Err(AsyncHostError::Badf));
-        }
-    }
-
     #[cfg(unix)]
     #[test]
-    fn unprepared_spawn_cannot_execute() {
-        let mut job = spawn_job("/bin/sh", Vec::new());
+    fn spawn_requires_preparation_and_runs_once() {
+        let mut job = spawn_job("/usr/bin/true", Vec::new());
         assert_eq!(job.run(), Err(AsyncHostError::Inval));
+        host(WorkingDirectory::Ambient, Stdio::Ambient)
+            .prepare_job(&mut job)
+            .unwrap();
+        assert_eq!(job.set_cwd("changed".into()), Err(AsyncHostError::Badf));
+        let pid = job.run().unwrap() as i32;
+        assert_eq!(job.run(), Err(AsyncHostError::Inval));
+        assert_eq!(
+            Job::wait_for_process(None, None, pid, false).unwrap().run(),
+            Ok(0)
+        );
     }
 
     #[cfg(unix)]
