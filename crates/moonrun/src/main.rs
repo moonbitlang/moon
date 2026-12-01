@@ -18,16 +18,14 @@
 
 mod cli;
 
-use clap::Parser;
 use cli::{CliSession, HostSignalPolicy, ProcessSignals};
-use moonrun::cli_support::MoonrunCli;
 use moonrun::{Engine, EngineConfig, RunOptions, RunOutcome, signal_channel};
 
 fn main() -> anyhow::Result<()> {
     let inherited_policy = moonutil::policy_transport::PolicyTransfer::take_from_env()?
         .map(moonutil::policy_transport::PolicyTransfer::read)
         .transpose()?;
-    let matches = MoonrunCli::parse();
+    let matches = cli::parse()?;
     let engine_config = match matches.stack_size {
         Some(stack_size) => EngineConfig::default().with_stack_size(stack_size),
         None => EngineConfig::default(),

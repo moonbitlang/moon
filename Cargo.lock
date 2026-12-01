@@ -2348,6 +2348,7 @@ dependencies = [
  "anyhow",
  "cc",
  "clap",
+ "clap_lex",
  "ctor-lite",
  "dunce",
  "escargot",

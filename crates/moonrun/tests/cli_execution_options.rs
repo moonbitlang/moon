@@ -18,6 +18,38 @@
 
 use std::{fs, time::Duration};
 
+#[test]
+fn response_file_runs_the_last_selected_test_and_preserves_guest_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = wat::parse_str(
+        r#"(module
+            (import "wasi_snapshot_preview1" "args_sizes_get" (func $args (param i32 i32) (result i32)))
+            (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+            (memory (export "memory") 1)
+            (global $last (mut i32) (i32.const 0))
+            (func (export "moonbit_test_driver_internal_execute") (param externref i32)
+                local.get 1 global.set $last)
+            (func (export "moonbit_test_driver_finish")
+                i32.const 0 i32.const 4 call $args if unreachable end
+                i32.const 0 i32.load i32.const 3 i32.ne if unreachable end
+                global.get $last call $exit))"#,
+    )
+    .unwrap();
+    fs::write(dir.path().join("程序 file.wasm"), module).unwrap();
+    let padding = "padding.mbt:0-0/".repeat(3000);
+    fs::write(
+        dir.path().join("test args.rsp"),
+        format!("\u{feff}--test-args={padding}last.mbt:37-38 \"程序 file.wasm\" -- @guest \"\""),
+    )
+    .unwrap();
+    snapbox::cmd::Command::new(snapbox::cmd::cargo_bin!("moonrun"))
+        .current_dir(dir.path())
+        .arg("@test args.rsp")
+        .assert()
+        .code(37)
+        .stderr_eq("");
+}
+
 #[cfg(feature = "v8")]
 #[test]
 fn managed_roots_accept_wasm_contents_regardless_of_extension() {
