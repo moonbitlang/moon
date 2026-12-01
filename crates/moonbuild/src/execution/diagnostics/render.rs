@@ -20,6 +20,8 @@
 
 use std::{
     collections::HashMap,
+    io::{self, Write},
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -32,6 +34,46 @@ use moonutil::error_code_docs::get_error_code_doc;
 
 use super::{DiagnosticLevel, MooncDiagnostic, Position};
 
+/// A terminal report after its producer has resolved the source and its offsets.
+/// Compiler source maps use scalar offsets; manifest spans already contain bytes.
+struct SourceReport {
+    kind: ReportKind<'static>,
+    config: ariadne::Config,
+    color: ariadne::Color,
+    code: Option<String>,
+    message: Option<String>,
+    help: Option<String>,
+}
+
+impl SourceReport {
+    fn write(
+        self,
+        path: &str,
+        source: &ariadne::Source<impl AsRef<str>>,
+        primary: Range<usize>,
+        labels: impl IntoIterator<Item = (Range<usize>, String)>,
+        writer: impl Write,
+    ) -> io::Result<()> {
+        let mut report = ariadne::Report::build(self.kind, (path, primary))
+            .with_config(self.config)
+            .with_labels(labels.into_iter().map(|(span, message)| {
+                ariadne::Label::new((path, span))
+                    .with_message(message)
+                    .with_color(self.color)
+            }));
+        if let Some(code) = self.code {
+            report = report.with_code(code);
+        }
+        if let Some(message) = self.message {
+            report = report.with_message(message);
+        }
+        if let Some(help) = self.help {
+            report = report.with_help(help);
+        }
+        report.finish().write((path, source), writer)
+    }
+}
+
 /// Render the declaration keys against the exact manifest text that was parsed.
 pub fn render_manifest_field_error(
     error: &moonutil::manifest::ManifestFieldError,
@@ -42,21 +84,24 @@ pub fn render_manifest_field_error(
         return writeln!(writer, "{error}");
     };
     let path = error.path.to_string_lossy();
-    let config = ariadne::Config::default()
-        .with_index_type(ariadne::IndexType::Byte)
-        .with_color(color);
-    let report = ariadne::Report::build(ReportKind::Error, (path.as_ref(), primary.bytes.clone()))
-        .with_config(config)
-        .with_code(format!("E{:04}", error.error_code))
-        .with_message(&error.message)
-        .with_labels(error.declarations.iter().map(|(key, span)| {
-            ariadne::Label::new((path.as_ref(), span.bytes.clone()))
-                .with_color(ariadne::Color::Red)
-                .with_message(format!("`{key}` declared here"))
-        }))
-        .finish();
-    report.write(
-        (path.as_ref(), ariadne::Source::from(text.as_ref())),
+    SourceReport {
+        kind: ReportKind::Error,
+        config: ariadne::Config::default()
+            .with_index_type(ariadne::IndexType::Byte)
+            .with_color(color),
+        color: ariadne::Color::Red,
+        code: Some(format!("E{:04}", error.error_code)),
+        message: Some(error.message.clone()),
+        help: None,
+    }
+    .write(
+        &path,
+        &ariadne::Source::from(text.as_ref()),
+        primary.bytes.clone(),
+        error
+            .declarations
+            .iter()
+            .map(|(key, span)| (span.bytes.clone(), format!("`{key}` declared here"))),
         writer,
     )
 }
@@ -308,44 +353,34 @@ impl MooncDiagnostic {
         let source = sources
             .get_file(&source_path, patch_file)
             .expect("diagnostic source was already loaded");
-        let display_filename = &source.display_filename;
-
-        let mut report_builder =
-            ariadne::Report::build(kind, (display_filename, start_offset..end_offset)).with_label(
-                ariadne::Label::new((display_filename, start_offset..end_offset))
-                    .with_message((&diagnostic.message).fg(color))
-                    .with_color(color),
-            );
-
-        if explain {
-            let error_code_doc = get_error_code_doc(&diagnostic.formatted_error_code());
-            if let Some(doc) = error_code_doc {
-                report_builder = report_builder.with_help(doc.fg(color));
-            } else {
-                warn!(
-                    "Failed to get doc for error code: {}",
-                    diagnostic.formatted_error_code()
-                );
+        let code = diagnostic.formatted_error_code();
+        let help = if explain {
+            let doc = get_error_code_doc(&code);
+            if doc.is_none() {
+                warn!("Failed to get doc for error code: {code}");
             }
+            doc.map(|text| text.fg(color).to_string())
         } else {
-            report_builder = report_builder
-                .with_message(format!("[{}]", diagnostic.formatted_error_code()).fg(color));
-        }
-
-        if !use_fancy {
-            report_builder =
-                report_builder.with_config(ariadne::Config::default().with_color(false));
-        }
-
-        match report_builder
-            .finish()
-            .eprint((display_filename, &source.source))
-        {
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("internal rendering error: {e:?}");
-            }
+            None
         };
+        let report = SourceReport {
+            kind,
+            config: ariadne::Config::default().with_color(use_fancy),
+            color,
+            code: None,
+            message: (!explain).then(|| format!("[{code}]").fg(color).to_string()),
+            help,
+        };
+        let span = start_offset..end_offset;
+        if let Err(e) = report.write(
+            &source.display_filename,
+            &source.source,
+            span.clone(),
+            [(span, (&diagnostic.message).fg(color).to_string())],
+            io::stderr().lock(),
+        ) {
+            eprintln!("internal rendering error: {e:?}");
+        }
 
         Some(kind)
     }
