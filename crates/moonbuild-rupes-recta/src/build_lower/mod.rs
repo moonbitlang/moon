@@ -21,6 +21,7 @@
 use std::path::PathBuf;
 
 use log::{debug, info};
+use moonutil::response_file::RESPONSE_FILE_THRESHOLD;
 use tracing::instrument;
 
 use crate::{
@@ -42,10 +43,6 @@ pub use moonc_command::prepare_moonc_process;
 
 use command::BuildCommand;
 use context::LoweringContext;
-
-// Keep a portable margin below Windows' 32,767 UTF-16-code-unit process limit.
-// UTF-8 byte length is a conservative approximation for this purpose.
-const RESPONSE_FILE_THRESHOLD: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WarningCondition {

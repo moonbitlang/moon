@@ -18,14 +18,14 @@
 
 //! Handles which runtime to use to run a specific output.
 
-use std::ffi::{OsStr, OsString};
-use std::io::Write;
+use std::ffi::OsString;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
-use anyhow::Context;
 use moonutil::target::TargetBackend;
 use tempfile::TempPath;
+
+use super::section_capture::SectionCapture;
 
 #[derive(Clone, Debug)]
 pub(crate) struct TestArgs {
@@ -79,91 +79,80 @@ impl From<TargetBackend> for ExecutionMode {
 /// `backend`. The returning command is suitable for adding more commandline
 /// arguments that are directly passed to the MoonBit program being executed.
 ///
-/// If the executable is a test executable, `test` should be passed with the
-/// args that are passed to the test executable.
-///
 /// `mbt_executable` is the final MoonBit executable to run, such as a `.wasm`
 /// file in WASM or WASM-GC backends, a `.js` file in JS backend, or a native
 /// executable in Native or LLVM backends.
-pub(crate) fn command_for(
-    mode: ExecutionMode,
-    mbt_executable: &Path,
-    test: Option<&TestArgs>,
-) -> Command {
-    command_for_with_moonrun_policy_source_dir(mode, mbt_executable, test, None, None)
+pub(crate) fn command_for(mode: ExecutionMode, mbt_executable: &Path) -> Command {
+    command_for_with_moonrun_policy_source_dir(mode, mbt_executable, None, None)
 }
 
-/// The caller owns the response file until the runner exits.
-pub(super) fn test_command(
-    mode: ExecutionMode,
-    mbt_executable: &Path,
-    test: &TestArgs,
-    moonrun_policy: Option<&Path>,
-) -> anyhow::Result<(Command, Option<TempPath>)> {
-    let command = command_for_with_moonrun_policy_source_dir(
-        mode,
-        mbt_executable,
-        Some(test),
-        moonrun_policy,
-        None,
-    );
-    if !matches!(mode, ExecutionMode::MoonRun) {
-        return Ok((command, None));
+/// A prepared test invocation owns its response file throughout execution.
+pub(super) struct TestCommand {
+    command: Command,
+    _response_file: Option<TempPath>,
+}
+
+impl TestCommand {
+    pub(super) fn new(
+        mode: ExecutionMode,
+        mbt_executable: &Path,
+        test: &TestArgs,
+        moonrun_policy: Option<&Path>,
+    ) -> anyhow::Result<Self> {
+        match mode {
+            ExecutionMode::MoonRun => {
+                let program = dunce::simplified(&moonutil::toolchain::BINARIES.moonrun);
+                let mut args = moonrun_args(mbt_executable, moonrun_policy, None, false);
+                // Bind the option value so filenames starting with a dash stay literal.
+                args.insert(0, format!("--test-args={}", test.to_cli_args()).into());
+                let file = moonutil::response_file::spill(program.as_os_str(), &mut args)?;
+                let mut command = Command::new(program);
+                command.args(args);
+                Ok(Self {
+                    command,
+                    _response_file: file,
+                })
+            }
+            ExecutionMode::Node | ExecutionMode::Native => {
+                let mut command = command_for(mode, mbt_executable);
+                command.arg(test.to_cli_args());
+                Ok(Self {
+                    command,
+                    _response_file: None,
+                })
+            }
+        }
     }
-    // The generated selection is first and is always UTF-8. Keep any native
-    // path that cannot be written as text and all following arguments inline.
-    let prefix: Vec<_> = command.get_args().map_while(OsStr::to_str).collect();
-    let line = moonutil::shlex::join_native(prefix.iter().copied());
-    let tail: Vec<_> = command.get_args().skip(prefix.len()).collect();
-    let inline_len = command.get_program().len()
-        + 1
-        + line.len()
-        + tail.iter().map(|arg| 1 + arg.len()).sum::<usize>();
-    if inline_len < 16 * 1024 {
-        return Ok((command, None));
+
+    pub(super) fn command_mut(&mut self) -> &mut Command {
+        &mut self.command
     }
-    let mut file = tempfile::NamedTempFile::new().context("creating moonrun response file")?;
-    file.write_all(line.as_bytes())
-        .context("writing moonrun response file")?;
-    let path = file.into_temp_path();
-    let mut at_file = OsString::from("@");
-    at_file.push(std::path::absolute(&path)?);
-    let mut launch = Command::new(command.get_program());
-    launch.arg(at_file).args(tail);
-    Ok((launch, Some(path)))
+
+    pub(super) async fn run(
+        self,
+        captures: &mut [&mut SectionCapture<'_>],
+    ) -> anyhow::Result<ExitStatus> {
+        super::run(captures, true, self.command).await
+    }
 }
 
 pub(crate) fn command_for_with_moonrun_policy_source_dir(
     mode: ExecutionMode,
     mbt_executable: &Path,
-    test: Option<&TestArgs>,
     moonrun_policy: Option<&Path>,
     policy_source_dir: Option<&Path>,
 ) -> Command {
     match mode {
-        ExecutionMode::MoonRun => moonrun_command(
-            mbt_executable,
-            test,
-            moonrun_policy,
-            policy_source_dir,
-            false,
-        ),
+        ExecutionMode::MoonRun => {
+            moonrun_command(mbt_executable, moonrun_policy, policy_source_dir, false)
+        }
         ExecutionMode::Node => {
             let mut cmd = Command::new(moonutil::toolchain::BINARIES.node_or_default());
             cmd.arg("--enable-source-maps");
             cmd.arg(dunce::simplified(mbt_executable));
-            if let Some(t) = test {
-                cmd.arg(t.to_cli_args());
-            }
             cmd
         }
-        ExecutionMode::Native => {
-            let mut cmd = Command::new(dunce::simplified(mbt_executable));
-            if let Some(t) = test {
-                cmd.arg(t.to_cli_args());
-            }
-            cmd
-        }
+        ExecutionMode::Native => Command::new(dunce::simplified(mbt_executable)),
     }
 }
 
@@ -171,31 +160,39 @@ pub(crate) fn command_for_with_moonrun_policy_source_dir(
 /// program arguments. IPC changes execution placement, not the selected policy.
 pub(crate) fn moonrun_command(
     mbt_executable: &Path,
-    test: Option<&TestArgs>,
     moonrun_policy: Option<&Path>,
     policy_source_dir: Option<&Path>,
     ipc: bool,
 ) -> Command {
     let mut cmd = Command::new(dunce::simplified(&moonutil::toolchain::BINARIES.moonrun));
-    if let Some(t) = test {
-        // Keep filenames beginning with `-` inside the option's value.
-        cmd.arg(format!("--test-args={}", t.to_cli_args()));
-    }
+    cmd.args(moonrun_args(
+        mbt_executable,
+        moonrun_policy,
+        policy_source_dir,
+        ipc,
+    ));
+    cmd
+}
+
+fn moonrun_args(
+    mbt_executable: &Path,
+    moonrun_policy: Option<&Path>,
+    policy_source_dir: Option<&Path>,
+    ipc: bool,
+) -> Vec<OsString> {
+    let mut args = Vec::new();
     if let Some(policy) = moonrun_policy {
-        cmd.arg("--policy");
-        cmd.arg(dunce::simplified(policy));
+        args.extend(["--policy".into(), dunce::simplified(policy).into()]);
     }
     if let Some(source_dir) = policy_source_dir {
         debug_assert!(moonrun_policy.is_some());
-        cmd.arg("--policy-source-dir");
-        cmd.arg(source_dir);
+        args.extend(["--policy-source-dir".into(), source_dir.into()]);
     }
     if ipc {
-        cmd.arg("--daemon");
+        args.push("--daemon".into());
     }
-    cmd.arg(dunce::simplified(mbt_executable));
-    cmd.arg("--");
-    cmd
+    args.extend([dunce::simplified(mbt_executable).into(), "--".into()]);
+    args
 }
 
 #[cfg(test)]

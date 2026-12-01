@@ -33,7 +33,11 @@ pub(super) fn lower(
         .args()
         .split_first()
         .expect("moonc command builders always provide an executable");
-    let Some(file) = response_file(commandline.inline_command(), response_args, primary_output)?
+    let Some(file) = response_file(
+        commandline.inline_command().len(),
+        response_args,
+        primary_output,
+    )?
     else {
         return Ok(commandline);
     };
@@ -52,13 +56,8 @@ pub fn prepare_moonc_process(
     args: &[OsString],
     primary_output: &Path,
 ) -> Result<(Command, Option<LoweredResponseFile>), LoweringError> {
-    // Only sizing uses display strings. Inline execution preserves native paths.
-    let display_args: Vec<_> = std::iter::once(program.as_os_str())
-        .chain(args.iter().map(OsString::as_os_str))
-        .map(OsStr::to_string_lossy)
-        .collect();
-    let inline = moonutil::shlex::join_native(display_args.iter().map(|arg| arg.as_ref()));
-    let file = response_file(&inline, args, primary_output)?;
+    let len = moonutil::response_file::command_line_len(program.as_os_str(), args);
+    let file = response_file(len, args, primary_output)?;
     let mut command = Command::new(program);
     if let Some(file) = &file {
         command.arg("-rsp-file").arg(dunce::simplified(&file.path));
@@ -69,11 +68,11 @@ pub fn prepare_moonc_process(
 }
 
 fn response_file(
-    inline: &str,
+    inline_len: usize,
     args: &[impl AsRef<OsStr>],
     primary_output: &Path,
 ) -> Result<Option<LoweredResponseFile>, LoweringError> {
-    if inline.len() < RESPONSE_FILE_THRESHOLD {
+    if inline_len < RESPONSE_FILE_THRESHOLD {
         return Ok(None);
     }
     Ok(Some(LoweredResponseFile {

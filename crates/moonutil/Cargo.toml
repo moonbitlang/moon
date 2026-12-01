@@ -36,6 +36,7 @@ indexmap.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json_lenient.workspace = true
 clap.workspace = true
+clap_lex = "0.7.2"
 dunce.workspace = true
 semver.workspace = true
 petgraph.workspace = true
