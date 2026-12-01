@@ -94,6 +94,7 @@ mod tests {
             crate::runtime::RuntimeConfig::default(),
             Executable::unavailable(),
             crate::signal_channel().1,
+            Default::default(),
         )
         .unwrap();
 

@@ -23,9 +23,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, ensure};
 
-use crate::async_host::AsyncHostResult;
-
-use super::{config::ProcessConfig, sandbox_denied, transfer};
+use super::{Denied, config::ProcessConfig, deny, transfer};
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProcessPolicy {
@@ -58,14 +56,14 @@ impl ProcessPolicy {
     }
 
     #[cfg(unix)]
-    pub(crate) fn allows_unix(&self, program: &OsStr, argv: &[OsString]) -> AsyncHostResult<()> {
+    pub(crate) fn allows_unix(&self, program: &OsStr, argv: &[OsString]) -> Result<(), Denied> {
         self.rule_groups
             .iter()
             .try_for_each(|group| group.allows_unix(program, argv))
     }
 
     #[cfg(windows)]
-    pub(crate) fn allows_windows(&self, command_line: &OsStr) -> AsyncHostResult<()> {
+    pub(crate) fn allows_windows(&self, command_line: &OsStr) -> Result<(), Denied> {
         self.rule_groups
             .iter()
             .try_for_each(|group| group.allows_windows(command_line))
@@ -134,18 +132,18 @@ impl ProcessRules {
     }
 
     #[cfg(unix)]
-    pub(crate) fn allows_unix(&self, program: &OsStr, argv: &[OsString]) -> AsyncHostResult<()> {
+    pub(crate) fn allows_unix(&self, program: &OsStr, argv: &[OsString]) -> Result<(), Denied> {
         match self {
             Self::AllowAll => Ok(()),
             Self::Scoped(rules) if rules.iter().any(|rule| rule.matches_unix(program, argv)) => {
                 Ok(())
             }
-            Self::Scoped(_) => sandbox_denied("process spawn", None),
+            Self::Scoped(_) => deny("process spawn", None),
         }
     }
 
     #[cfg(windows)]
-    pub(crate) fn allows_windows(&self, command_line: &OsStr) -> AsyncHostResult<()> {
+    pub(crate) fn allows_windows(&self, command_line: &OsStr) -> Result<(), Denied> {
         use std::os::windows::ffi::OsStrExt;
 
         match self {
@@ -160,7 +158,7 @@ impl ProcessRules {
                 }) {
                     Ok(())
                 } else {
-                    sandbox_denied("process spawn", None)
+                    deny("process spawn", None)
                 }
             }
         }
@@ -271,8 +269,6 @@ fn matches_windows_command_line_prefix(command_line: &[u16], prefix: &[u16]) -> 
 mod tests {
     use super::super::config::ProcessRuleConfig;
     use super::*;
-    #[cfg(unix)]
-    use crate::async_host::AsyncHostError;
 
     #[cfg(unix)]
     fn scoped_rule(program: &str, args_prefix: &[&str]) -> ProcessPolicy {
@@ -323,14 +319,14 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 policy.allows_unix(OsStr::new("tool"), &["tool".into(), "build".into()]),
-                Err(crate::async_host::AsyncHostError::PermissionDenied)
+                deny("process spawn", None)
             );
             assert_eq!(
                 policy.allows_unix(
                     OsStr::new("other"),
                     &["other".into(), "build".into(), "--safe".into()]
                 ),
-                Err(crate::async_host::AsyncHostError::PermissionDenied)
+                deny("process spawn", None)
             );
         }
         #[cfg(windows)]
@@ -340,11 +336,11 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 policy.allows_windows(OsStr::new("tool.exe build")),
-                Err(crate::async_host::AsyncHostError::PermissionDenied)
+                deny("process spawn", None)
             );
             assert_eq!(
                 policy.allows_windows(OsStr::new("tool.exe build --safety")),
-                Err(crate::async_host::AsyncHostError::PermissionDenied)
+                deny("process spawn", None)
             );
         }
     }
@@ -368,7 +364,7 @@ mod tests {
                 OsStr::new("git"),
                 &["git"].into_iter().map(OsString::from).collect::<Vec<_>>(),
             ),
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
         assert_eq!(
             policy.allows_unix(
@@ -378,7 +374,7 @@ mod tests {
                     .map(OsString::from)
                     .collect::<Vec<_>>(),
             ),
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
         assert_eq!(
             policy.allows_unix(
@@ -388,7 +384,7 @@ mod tests {
                     .map(OsString::from)
                     .collect::<Vec<_>>(),
             ),
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
     }
 
@@ -405,7 +401,7 @@ mod tests {
                     .map(OsString::from)
                     .collect::<Vec<_>>(),
             ),
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
     }
 
@@ -451,7 +447,7 @@ mod tests {
                     .map(OsString::from)
                     .collect::<Vec<_>>(),
             ),
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
     }
 
@@ -474,7 +470,7 @@ mod tests {
                 OsStr::new("git"),
                 &["git"].into_iter().map(OsString::from).collect::<Vec<_>>(),
             ),
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
     }
 

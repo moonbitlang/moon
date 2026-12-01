@@ -101,7 +101,7 @@ mod tests {
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 std::thread::spawn(|| {
-                    let host = HostNetwork::new(None, Default::default());
+                    let host = HostNetwork::new(None, Default::default(), Default::default());
                     host.init_wsa().unwrap();
                     host.init_wsa().unwrap();
                 })
@@ -112,8 +112,8 @@ mod tests {
         }
         assert_eq!(unsafe { ws::WSACleanup() }, 0);
 
-        let host = HostNetwork::new(None, Default::default());
-        let other = HostNetwork::new(None, Default::default());
+        let host = HostNetwork::new(None, Default::default(), Default::default());
+        let other = HostNetwork::new(None, Default::default(), Default::default());
         assert_eq!(
             host.make_tcp_socket(4).unwrap_err(),
             AsyncHostError::Native(WSANOTINITIALISED)

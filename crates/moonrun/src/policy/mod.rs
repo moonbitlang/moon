@@ -43,7 +43,6 @@ pub(crate) use self::fs::{AccessRights, FsPolicy};
 pub(crate) use self::net::{NetOperation, NetPolicy, ResolvedConnectRule};
 pub(crate) use self::process::ProcessPolicy;
 use self::{fs::FsRules, net::NetRules, process::ProcessRules};
-use crate::async_host::{AsyncHostError, AsyncHostResult};
 #[cfg(test)]
 use crate::runtime::EnvProvisioning;
 #[cfg(test)]
@@ -85,13 +84,28 @@ struct Rules {
     process: Arc<ProcessRules>,
 }
 
-fn sandbox_denied(action: &str, target: Option<&str>) -> AsyncHostResult<()> {
-    if let Some(target) = target {
-        eprintln!("Sandbox policy blocked {action}: {target}");
-    } else {
-        eprintln!("Sandbox policy blocked {action}");
+/// A rule decision, independent of its diagnostic destination and guest ABI.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Denied {
+    action: &'static str,
+    target: Option<String>,
+}
+
+impl std::fmt::Display for Denied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Sandbox policy blocked {}", self.action)?;
+        if let Some(target) = &self.target {
+            write!(f, ": {target}")?;
+        }
+        Ok(())
     }
-    Err(AsyncHostError::PermissionDenied)
+}
+
+fn deny(action: &'static str, target: Option<&str>) -> Result<(), Denied> {
+    Err(Denied {
+        action,
+        target: target.map(str::to_owned),
+    })
 }
 
 impl Policy {
@@ -204,7 +218,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::async_host::AsyncHostError;
+    use crate::async_host::{AsyncHostError, AsyncHostResult};
 
     use crate::filesystem::{CreateMode, OpenAccess};
 
@@ -233,7 +247,7 @@ mod tests {
     fn check_network_connect(
         policy: Option<Policy>,
         addr: std::net::SocketAddr,
-    ) -> AsyncHostResult<()> {
+    ) -> Result<(), Denied> {
         policy
             .as_ref()
             .map(Policy::network)
@@ -247,7 +261,7 @@ mod tests {
         policy: Option<Policy>,
         program: &OsStr,
         argv: &[OsString],
-    ) -> AsyncHostResult<()> {
+    ) -> Result<(), Denied> {
         policy
             .as_ref()
             .map(Policy::process)
@@ -255,7 +269,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn check_process_spawn(policy: Option<Policy>, command_line: &OsStr) -> AsyncHostResult<()> {
+    fn check_process_spawn(policy: Option<Policy>, command_line: &OsStr) -> Result<(), Denied> {
         policy
             .as_ref()
             .map(Policy::process)
@@ -374,12 +388,12 @@ fn main {}
                 OsStr::new("program"),
                 &[OsString::from("program")]
             ),
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
         #[cfg(windows)]
         assert_eq!(
             check_process_spawn(Some(inherited), OsStr::new("program.exe")),
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
     }
 
@@ -476,7 +490,10 @@ fn main {}
 
         let error =
             check_network_connect(Some(policy), (Ipv4Addr::LOCALHOST, 443).into()).unwrap_err();
-        assert_eq!(error, AsyncHostError::PermissionDenied);
+        assert_eq!(
+            Err(error),
+            deny("network connect", Some("\"127.0.0.1:443\""))
+        );
     }
 
     #[test]
@@ -496,7 +513,10 @@ fn main {}
 
         let error =
             check_network_connect(Some(policy), (Ipv4Addr::LOCALHOST, 443).into()).unwrap_err();
-        assert_eq!(error, AsyncHostError::PermissionDenied);
+        assert_eq!(
+            Err(error),
+            deny("network connect", Some("\"127.0.0.1:443\""))
+        );
     }
 
     #[test]
@@ -553,7 +573,7 @@ fn main {}
                     check_process_spawn(Some(policy), OsStr::new("program.exe"))
                 }
             },
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
     }
 
@@ -605,7 +625,7 @@ fn main {}
             child
                 .filesystem()
                 .authorize(Some(&target), AccessRights::READ, "secret"),
-            Err(AsyncHostError::PermissionDenied)
+            deny("file read", Some("secret"))
         );
         std::fs::remove_file(&allowed).unwrap();
         Policy::from_transfer(&contents).unwrap();

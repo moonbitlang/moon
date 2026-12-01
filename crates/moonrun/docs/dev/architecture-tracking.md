@@ -61,8 +61,6 @@ or outside mediation. See [resource delegation](design/authority-closure.md#reso
   handlers with the embedder and other Runtimes, separately from thread masks.
 - [ ] **Windows Job ownership:** replace assigning the embedding process to a
   global Job Object with explicit child-group ownership.
-- [ ] **Diagnostics:** let the embedder select the destination instead of writing
-  directly to process stderr; preserve standalone CLI reporting.
 - [ ] **Blocking operations:** identify synchronous calls that prevent teardown
   and give each a cancellation or explicit blocking contract.
 
@@ -83,7 +81,6 @@ Contract: [lookup](design/runtime-architecture.md#virtualization-and-inheritance
 
 ## Sequencing and deferred questions
 
-Diagnostics and Unix signal coordination are independent.
 Windows Job ownership, native supervision, helper cancellation,
 and their grants share a child-lifecycle design but should ship separately.
 

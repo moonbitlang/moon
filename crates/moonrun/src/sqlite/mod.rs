@@ -136,6 +136,7 @@ pub(super) mod tests {
             crate::runtime::RuntimeConfig::default(),
             crate::runtime::Executable::unavailable(),
             crate::signal_channel().1,
+            Default::default(),
         )
         .unwrap()
     }

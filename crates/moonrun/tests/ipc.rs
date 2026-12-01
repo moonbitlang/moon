@@ -247,8 +247,9 @@ fn cancellation_and_disconnect_are_scoped_to_one_execution() {
 #[test]
 fn client_and_host_restrictions_intersect_and_bad_transfers_fail() {
     moonrun::initialize(Default::default()).unwrap();
-    let engine = Engine::default();
     let directory = tempfile::tempdir().unwrap();
+    let report_path = directory.path().join("reports.log");
+    let engine = Engine::default().with_policy_diagnostics(File::create(&report_path).unwrap());
     std::fs::write(directory.path().join("file"), b"secret").unwrap();
     let program = write_wasm(
         directory.path(),
@@ -300,6 +301,12 @@ fn client_and_host_restrictions_intersect_and_bad_transfers_fail() {
             assert_eq!(result.unwrap(), RunOutcome::Completed);
         }
     }
+    // Client restrictions are transferred, but reports use the serving Engine's
+    // destination. Invalid policy input never reaches an authorization check.
+    assert_eq!(
+        std::fs::read_to_string(report_path).unwrap(),
+        "Sandbox policy blocked file read: \"file\"\n".repeat(2),
+    );
 }
 
 #[test]

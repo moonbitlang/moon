@@ -104,6 +104,10 @@ impl HostNetwork {
         self.policy
             .as_ref()
             .map_or(Ok(()), |policy| policy.check_dns(host))
+            .map_err(|denied| {
+                self.diagnostics.report(&denied);
+                AsyncHostError::PermissionDenied
+            })
     }
 
     pub(crate) fn append_leaks(&self, leaks: &mut Vec<String>) {
@@ -125,7 +129,7 @@ mod tests {
     #[test]
     fn published_lists_outlive_the_job_and_retire_independently() {
         let keys = Rc::new(RefCell::new(HostKeys::default()));
-        let network = HostNetwork::new(None, keys.clone());
+        let network = HostNetwork::new(None, keys.clone(), Default::default());
         #[cfg(windows)]
         network.init_wsa().unwrap();
         let mut buffers = Handles::new(keys.clone(), HostResourceKind::CBuffer);
@@ -189,10 +193,10 @@ mod tests {
         let policy_file = dir.path().join("network.toml");
         std::fs::write(&policy_file, "[net]\nconnect = [\"localhost:443\"]\n").unwrap();
         let (policy, _) = crate::policy::load_file(&policy_file).unwrap();
-        let first = HostNetwork::new(Some(policy.network()), Rc::default());
+        let first = HostNetwork::new(Some(policy.network()), Rc::default(), Default::default());
         #[cfg(windows)]
         first.init_wsa().unwrap();
-        let second = HostNetwork::new(Some(policy.network()), Rc::default());
+        let second = HostNetwork::new(Some(policy.network()), Rc::default(), Default::default());
         let mut job = first
             .make_getaddrinfo_job(OsString::from("localhost"))
             .unwrap();

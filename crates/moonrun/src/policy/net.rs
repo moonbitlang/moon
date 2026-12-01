@@ -24,7 +24,7 @@ use anyhow::Context;
 
 use crate::async_host::AsyncHostResult;
 
-use super::{config::NetConfig, sandbox_denied, transfer};
+use super::{Denied, config::NetConfig, deny, transfer};
 
 #[derive(Clone, Debug)]
 pub(crate) struct NetPolicy {
@@ -62,7 +62,7 @@ impl NetPolicy {
         Ok(Self::from_rule_groups(rule_groups))
     }
 
-    pub(crate) fn check_dns(&self, host: &OsStr) -> AsyncHostResult<()> {
+    pub(crate) fn check_dns(&self, host: &OsStr) -> Result<(), Denied> {
         let target = quote_os_str(host);
         let host = normalize_dns_name(&host.to_string_lossy());
         if self.rule_groups.iter().all(|group| {
@@ -71,7 +71,7 @@ impl NetPolicy {
         }) {
             Ok(())
         } else {
-            sandbox_denied("DNS lookup", Some(&target))
+            deny("DNS lookup", Some(&target))
         }
     }
 
@@ -116,7 +116,7 @@ impl NetPolicy {
         operation: NetOperation,
         addr: SocketAddr,
         resolved_connect: &[ResolvedConnectRule],
-    ) -> AsyncHostResult<()> {
+    ) -> Result<(), Denied> {
         if self.rule_groups.iter().enumerate().all(|(index, group)| {
             let rules = match operation {
                 NetOperation::Connect => &group.connect,
@@ -130,7 +130,7 @@ impl NetPolicy {
         }) {
             Ok(())
         } else {
-            sandbox_denied(
+            deny(
                 operation.sandbox_action(),
                 Some(&quote_str(&addr.to_string())),
             )
@@ -474,7 +474,7 @@ mod tests {
             policy.check_dns(OsStr::new("api.example.com")).unwrap();
             assert_eq!(
                 policy.check_dns(OsStr::new("other.example.com")),
-                Err(AsyncHostError::PermissionDenied)
+                deny("DNS lookup", Some("\"other.example.com\""))
             );
             let grants = policy
                 .resolved_connect_rules(OsStr::new("api.example.com"), [Ok(address.ip())])
@@ -488,11 +488,11 @@ mod tests {
             let wrong_port = SocketAddr::from((Ipv4Addr::LOCALHOST, 80));
             assert_eq!(
                 policy.check_socket(NetOperation::Bind, wrong_port, &[]),
-                Err(AsyncHostError::PermissionDenied)
+                deny("network bind", Some(&quote_str(&wrong_port.to_string())))
             );
             assert_eq!(
                 policy.check_socket(NetOperation::Connect, wrong_port, &grants),
-                Err(AsyncHostError::PermissionDenied)
+                deny("network connect", Some(&quote_str(&wrong_port.to_string())))
             );
             let other_address = SocketAddr::from((Ipv4Addr::new(127, 0, 0, 2), 443));
             let grants = policy
@@ -500,7 +500,10 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 policy.check_socket(NetOperation::Connect, other_address, &grants),
-                Err(AsyncHostError::PermissionDenied)
+                deny(
+                    "network connect",
+                    Some(&quote_str(&other_address.to_string()))
+                )
             );
         }
         let policy = NetPolicy::from_configs([
@@ -521,7 +524,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             policy.check_socket(NetOperation::Connect, address, &grants),
-            Err(AsyncHostError::PermissionDenied)
+            deny("network connect", Some(&quote_str(&address.to_string())))
         );
         grants.extend(
             policy
@@ -554,7 +557,7 @@ mod tests {
                 let policy = NetPolicy::from_rule_groups([Arc::new(group)]);
                 assert_eq!(
                     policy.check_socket(NetOperation::Connect, address, &[]),
-                    Err(AsyncHostError::PermissionDenied),
+                    deny("network connect", Some(&quote_str(&address.to_string()))),
                     "{rule}"
                 );
                 let grants = policy
@@ -607,7 +610,13 @@ mod tests {
         let error = policy
             .check_socket(NetOperation::Connect, denied_addr, &resolved_connect)
             .unwrap_err();
-        assert_eq!(error, AsyncHostError::PermissionDenied);
+        assert_eq!(
+            Err(error),
+            deny(
+                "network connect",
+                Some(&quote_str(&denied_addr.to_string()))
+            )
+        );
     }
 
     #[test]
@@ -624,7 +633,10 @@ mod tests {
         let error = policy
             .check_socket(NetOperation::Connect, addr, &[])
             .unwrap_err();
-        assert_eq!(error, AsyncHostError::PermissionDenied);
+        assert_eq!(
+            Err(error),
+            deny("network connect", Some(&quote_str(&addr.to_string())))
+        );
     }
 
     #[test]
@@ -640,7 +652,7 @@ mod tests {
 
         policy.check_dns(OsStr::new("api.example.com")).unwrap();
         let error = policy.check_dns(OsStr::new("example.com")).unwrap_err();
-        assert_eq!(error, AsyncHostError::PermissionDenied);
+        assert_eq!(Err(error), deny("DNS lookup", Some("\"example.com\"")));
 
         let resolved_connect = policy
             .resolved_connect_rules(OsStr::new("api.example.com"), [Ok(resolved_addr.ip())])
@@ -680,7 +692,10 @@ mod tests {
         let error = policy
             .check_socket(NetOperation::Connect, addr, &[])
             .unwrap_err();
-        assert_eq!(error, AsyncHostError::PermissionDenied);
+        assert_eq!(
+            Err(error),
+            deny("network connect", Some(&quote_str(&addr.to_string())))
+        );
     }
 
     #[test]

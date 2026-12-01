@@ -541,7 +541,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_fstatx_reports_socket_kind_before_get_file_type_error() {
-        let network = crate::network::HostNetwork::new(None, Default::default());
+        let network =
+            crate::network::HostNetwork::new(None, Default::default(), Default::default());
         network.init_wsa().unwrap();
         let resource = std::sync::Arc::new(network.make_tcp_socket(4).unwrap());
         let request = StatRequest::new(STAT_FILE_KIND, 16).unwrap();

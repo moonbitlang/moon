@@ -1683,7 +1683,11 @@ mod tests {
             Arc::clone(&environment),
             Arc::clone(&working_directory),
         ));
-        let network = HostNetwork::new(policy.as_ref().map(Policy::network), keys.clone());
+        let network = HostNetwork::new(
+            policy.as_ref().map(Policy::network),
+            keys.clone(),
+            Default::default(),
+        );
         let stdio = Arc::new(Stdio::Ambient);
         let process = HostProcess::new(
             policy,
@@ -1691,6 +1695,7 @@ mod tests {
             Arc::clone(&stdio),
             None,
             Arc::clone(&environment),
+            Default::default(),
         );
         #[cfg(unix)]
         let child_signal_mask = {

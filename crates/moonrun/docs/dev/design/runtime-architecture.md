@@ -135,7 +135,10 @@ Guest exit and termination return an outcome after teardown. They must not call
 broker. Backend initialization that genuinely must be process-wide is allowed,
 but its lifetime and interference must be explicit. Diagnostics and Runtime
 stdio are separate concerns: embedding callers need deliberate diagnostic
-routing as well as guest stream bindings.
+routing as well as guest stream bindings. Policy rules return denial reasons;
+Host Domains report them through the Engine-selected destination, which defaults
+to host stderr, before returning the domain error. Reporting failures do not
+change authorization results.
 
 Engine owns orchestration for admitted executions. Keep one process table and
 one admission path rather than adding a forwarding orchestrator. Parentage,
@@ -177,8 +180,8 @@ limits are checked at execution/admission, not Engine construction; ordinary
 caller-thread Runs remain available on other supported backends. Unsupported
 operations must fail instead of silently weakening the contract. The CLI
 signal broker is separate, but worker interruption installs Unix
-process-wide signal behavior. Policy denials write to host stderr.
-These are embedding ownership gaps, not reasons to put CLI behavior in Engine.
+process-wide signal behavior. This remains an embedding ownership gap, not a
+reason to put CLI behavior in Engine.
 
 ## Artifact preparation and command selection
 

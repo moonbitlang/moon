@@ -242,6 +242,7 @@ fn host_authorizer_caps_the_open_grant_and_checks_extra_metadata_before_truncati
             None,
             Arc::clone(&working_directory),
             Some(Box::new(WriteOnlyOpen)),
+            Default::default(),
         ),
         Arc::new(Env::owned([]).unwrap()),
         working_directory,

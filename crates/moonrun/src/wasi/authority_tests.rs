@@ -92,6 +92,7 @@ fn context(root: &Path, policy: &str) -> WasiContext {
         },
         Executable::unavailable(),
         crate::signal_channel().1,
+        Default::default(),
     )
     .unwrap();
     WasiContext::new(
@@ -113,6 +114,7 @@ fn unavailable_preopen_fails_context_setup_with_the_native_error() {
         },
         Executable::unavailable(),
         crate::signal_channel().1,
+        Default::default(),
     )
     .unwrap();
     // Runtime has validated the configured path, but it can disappear before
@@ -417,6 +419,7 @@ fn host_authorizer_can_deny_rename_across_async_and_wasi() {
             Some(policy.filesystem()),
             Arc::clone(&working_directory),
             Some(Box::new(DenyRename(Arc::clone(&observed)))),
+            Default::default(),
         ),
         Arc::new(Env::owned([]).unwrap()),
         working_directory,

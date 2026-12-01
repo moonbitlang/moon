@@ -470,6 +470,7 @@ impl fmt::Debug for Module {
 /// cooperative delivery to one Run.
 #[derive(Clone, Debug)]
 pub struct Engine {
+    policy_diagnostics: crate::diagnostics::PolicyDiagnostics,
     backend: Arc<backend::Engine>,
     pub(crate) config: EngineConfig,
     pub(crate) processes: crate::process_tree::ProcessTable,
@@ -479,9 +480,22 @@ impl Engine {
     pub fn new(config: EngineConfig) -> Self {
         Self {
             backend: Arc::new(backend::Engine::new(config)),
+            policy_diagnostics: Default::default(),
             config,
             processes: Default::default(),
         }
+    }
+
+    /// Select the destination for sandbox policy denial reports (host stderr by default).
+    ///
+    /// Runs, subsequent Engine clones, and their in-process or IPC-admitted children
+    /// share this writer. Guest stderr remains controlled by [`RunOptions::with_stdio`].
+    /// Use [`std::io::sink`] to suppress reports. Write errors are ignored so that
+    /// reporting cannot change the guest's permission error.
+    /// Writes are synchronous and serialized across Runs sharing the destination.
+    pub fn with_policy_diagnostics(mut self, writer: impl std::io::Write + Send + 'static) -> Self {
+        self.policy_diagnostics = crate::diagnostics::PolicyDiagnostics::new(writer);
+        self
     }
 
     /// Compile Wasm bytes into a reusable immutable Module.
@@ -589,7 +603,12 @@ impl Engine {
                 crate::native_stack::checked_limit(bytes)?;
             }
             let test_args = options.parsed_test_args()?;
-            let runtime = Runtime::new(options.runtime, module.executable().clone(), signals)?;
+            let runtime = Runtime::new(
+                options.runtime,
+                module.executable().clone(),
+                signals,
+                self.policy_diagnostics.clone(),
+            )?;
             self.backend.run(
                 module.name(),
                 module.compiled(),

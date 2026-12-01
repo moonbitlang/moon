@@ -19,9 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::async_host::AsyncHostResult;
-
-use super::{sandbox_denied, transfer};
+use super::{Denied, deny, transfer};
 use anyhow::Context;
 use globset::{GlobBuilder, GlobMatcher};
 
@@ -111,7 +109,7 @@ impl FsPolicy {
         path: Option<&Path>,
         required: AccessRights,
         target: &str,
-    ) -> AsyncHostResult<()> {
+    ) -> Result<(), Denied> {
         self.rule_groups
             .iter()
             .try_for_each(|group| group.authorize(path, required, target))
@@ -199,9 +197,9 @@ impl FsRules {
         resolved_path: Option<&Path>,
         required: AccessRights,
         target: &str,
-    ) -> AsyncHostResult<()> {
+    ) -> Result<(), Denied> {
         let Some(path) = resolved_path else {
-            return sandbox_denied(
+            return deny(
                 match required {
                     AccessRights::READ => "file read",
                     AccessRights::WRITE => "file write",
@@ -211,10 +209,10 @@ impl FsRules {
             );
         };
         if required.contains(AccessRights::READ) && !Self::allows(&self.read_rules, path) {
-            return sandbox_denied("file read", Some(target));
+            return deny("file read", Some(target));
         }
         if required.contains(AccessRights::WRITE) && !Self::allows(&self.write_rules, path) {
-            return sandbox_denied("file write", Some(target));
+            return deny("file write", Some(target));
         }
         Ok(())
     }
@@ -293,7 +291,6 @@ fn validate_base(path: &Path) -> anyhow::Result<()> {
 mod tests {
     use super::super::config::{FsConfig, FsRuleConfig};
     use super::*;
-    use crate::async_host::AsyncHostError;
 
     fn policy(read: Vec<PathBuf>, write: Vec<PathBuf>, config_dir: &Path) -> FsPolicy {
         let selected = crate::policy::source::resolve(
@@ -310,7 +307,7 @@ mod tests {
         selected.policy.filesystem()
     }
 
-    fn authorize(policy: &FsPolicy, path: &Path, required: AccessRights) -> AsyncHostResult<()> {
+    fn authorize(policy: &FsPolicy, path: &Path, required: AccessRights) -> Result<(), Denied> {
         let parent = std::fs::canonicalize(path.parent().unwrap()).unwrap();
         let resolved = parent.join(path.file_name().unwrap());
         policy.authorize(
@@ -340,7 +337,13 @@ mod tests {
         let policy = policy(Vec::new(), vec![allowed], tmp.path());
 
         let error = authorize(&policy, &denied.join("new.txt"), AccessRights::WRITE).unwrap_err();
-        assert_eq!(error, AsyncHostError::PermissionDenied);
+        assert_eq!(
+            error,
+            Denied {
+                action: "file write",
+                target: Some(format!("{:?}", denied.join("new.txt")))
+            }
+        );
     }
 
     #[test]
@@ -353,7 +356,13 @@ mod tests {
 
         authorize(&policy, &path, AccessRights::READ).unwrap();
         let error = authorize(&policy, &path, AccessRights::WRITE).unwrap_err();
-        assert_eq!(error, AsyncHostError::PermissionDenied);
+        assert_eq!(
+            error,
+            Denied {
+                action: "file write",
+                target: Some(format!("{path:?}"))
+            }
+        );
     }
 
     #[test]
@@ -364,7 +373,13 @@ mod tests {
         let policy = policy(Vec::new(), vec![PathBuf::from("allowed")], tmp.path());
 
         let error = authorize(&policy, &allowed.join("new.txt"), AccessRights::READ).unwrap_err();
-        assert_eq!(error, AsyncHostError::PermissionDenied);
+        assert_eq!(
+            error,
+            Denied {
+                action: "file read",
+                target: Some(format!("{:?}", allowed.join("new.txt")))
+            }
+        );
     }
 
     #[test]
@@ -379,7 +394,13 @@ mod tests {
         let error = policy
             .authorize(None, AccessRights::READ, "\"<untracked resource>\"")
             .unwrap_err();
-        assert_eq!(error, AsyncHostError::PermissionDenied);
+        assert_eq!(
+            error,
+            Denied {
+                action: "file read",
+                target: Some("\"<untracked resource>\"".into())
+            }
+        );
     }
 
     #[test]

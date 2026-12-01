@@ -567,6 +567,7 @@ mod windows_tests {
             Arc::new(crate::runtime::Stdio::Ambient),
             None,
             Arc::new(crate::runtime::Env::ambient()),
+            Default::default(),
         );
 
         // Cover an empty inheritance list and a partial stdio set, with and
@@ -612,7 +613,8 @@ mod windows_tests {
     fn spawn_stdio_accepts_socket_resource() {
         use std::os::windows::io::AsRawSocket;
 
-        let network = crate::network::HostNetwork::new(None, Default::default());
+        let network =
+            crate::network::HostNetwork::new(None, Default::default(), Default::default());
         network.init_wsa().unwrap();
         let resource = network.make_tcp_socket(4).unwrap();
         let raw_socket = resource.as_socket().unwrap().as_raw_socket();

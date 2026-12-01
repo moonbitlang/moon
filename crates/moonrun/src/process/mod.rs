@@ -54,6 +54,7 @@ pub(crate) use prepare_artifact::{Preparation, prepare_moon};
 pub(crate) struct HostProcess {
     ipc_endpoint: Option<std::path::PathBuf>,
     policy: Option<ProcessPolicy>,
+    diagnostics: crate::diagnostics::PolicyDiagnostics,
     policy_inheritance: Option<Policy>,
     working_directory: Arc<WorkingDirectory>,
     stdio: Arc<Stdio>,
@@ -81,6 +82,7 @@ impl HostProcess {
         stdio: Arc<Stdio>,
         context: Option<crate::process_tree::ProcessContext>,
         environment: Arc<crate::runtime::Env>,
+        diagnostics: crate::diagnostics::PolicyDiagnostics,
     ) -> Self {
         // Enforced process policy needs child provenance to authorize later
         // PID and handle operations. Ambient execution preserves direct OS
@@ -90,6 +92,7 @@ impl HostProcess {
             .then(|| Arc::new(ChildAuthorityState::default()));
         Self {
             ipc_endpoint: None,
+            diagnostics,
             policy: policy.as_ref().map(Policy::process),
             policy_inheritance: policy,
             working_directory,
@@ -215,6 +218,10 @@ impl HostProcess {
         self.policy
             .as_ref()
             .map_or(Ok(()), |policy| policy.allows_unix(program, argv))
+            .map_err(|denied| {
+                self.diagnostics.report(&denied);
+                AsyncHostError::PermissionDenied
+            })
     }
 
     #[cfg(windows)]
@@ -222,6 +229,10 @@ impl HostProcess {
         self.policy
             .as_ref()
             .map_or(Ok(()), |policy| policy.allows_windows(command_line))
+            .map_err(|denied| {
+                self.diagnostics.report(&denied);
+                AsyncHostError::PermissionDenied
+            })
     }
 
     fn check_wait(

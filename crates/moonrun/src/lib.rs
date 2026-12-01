@@ -38,6 +38,7 @@ mod async_host;
 #[doc(hidden)]
 pub mod cli_support;
 mod core_api;
+mod diagnostics;
 #[cfg_attr(feature = "wee8", allow(dead_code))]
 mod engine;
 #[cfg_attr(feature = "wee8", allow(dead_code))]

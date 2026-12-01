@@ -38,7 +38,37 @@ fn host_process(cwd: WorkingDirectory, env: Env) -> HostProcess {
         Arc::new(Stdio::Ambient),
         None,
         Arc::new(env),
+        Default::default(),
     )
+}
+
+#[test]
+fn spawn_denial_reports_once_without_changing_the_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let policy_path = directory.path().join("policy.toml");
+    let report_path = directory.path().join("report.log");
+    std::fs::write(&policy_path, "").unwrap();
+    let (policy, _) = crate::policy::load_file(&policy_path).unwrap();
+    let process = HostProcess::new(
+        Some(policy),
+        Arc::new(WorkingDirectory::Ambient),
+        Arc::new(Stdio::Ambient),
+        None,
+        Arc::new(Env::owned([]).unwrap()),
+        crate::diagnostics::PolicyDiagnostics::new(std::fs::File::create(&report_path).unwrap()),
+    );
+    #[cfg(unix)]
+    let result = process.check_spawn_unix("tool".as_ref(), &["tool".into()]);
+    #[cfg(windows)]
+    let result = process.check_spawn_windows("tool.exe".as_ref());
+    assert_eq!(
+        result,
+        Err(crate::async_host::AsyncHostError::PermissionDenied)
+    );
+    assert_eq!(
+        std::fs::read_to_string(report_path).unwrap(),
+        "Sandbox policy blocked process spawn\n"
+    );
 }
 
 #[cfg(unix)]

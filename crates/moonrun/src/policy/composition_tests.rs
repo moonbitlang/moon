@@ -21,7 +21,6 @@
 use std::ffi::OsStr;
 
 use super::*;
-use crate::async_host::AsyncHostError;
 use crate::runtime::{Env, RuntimeConfig};
 
 fn resolved(document: &[u8]) -> Policy {
@@ -108,7 +107,7 @@ fn composition_survives_repeated_derivation_without_replaying_provisioning() {
         .unwrap();
         assert_eq!(
             fs.authorize(Some(&outside), AccessRights::READ, "outside"),
-            Err(AsyncHostError::PermissionDenied)
+            deny("file read", Some("outside"))
         );
         assert_eq!(
             fs.authorize(
@@ -116,7 +115,7 @@ fn composition_survives_repeated_derivation_without_replaying_provisioning() {
                 AccessRights::WRITE,
                 "child file"
             ),
-            Err(AsyncHostError::PermissionDenied)
+            deny("file write", Some("child file"))
         );
         transfer = derived.unwrap().open_transfer().unwrap().read().unwrap();
         // Ordinary inheritance adds no new restriction and preserves all rules.
@@ -155,7 +154,7 @@ fn no_child_policy_preserves_grants_but_empty_child_policy_denies_domains() {
                 AccessRights::READ,
                 "file"
             ),
-            Err(AsyncHostError::PermissionDenied)
+            deny("file read", Some("file"))
         );
         assert_eq!(
             policy
@@ -163,18 +162,18 @@ fn no_child_policy_preserves_grants_but_empty_child_policy_denies_domains() {
                 .unwrap()
                 .network()
                 .check_dns(OsStr::new("example.com")),
-            Err(AsyncHostError::PermissionDenied)
+            deny("DNS lookup", Some("\"example.com\""))
         );
         let process = policy.as_ref().unwrap().process();
         #[cfg(unix)]
         assert_eq!(
             process.allows_unix(OsStr::new("tool"), &["tool".into()]),
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
         #[cfg(windows)]
         assert_eq!(
             process.allows_windows(OsStr::new("tool.exe")),
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
     }
     let (policy, environment) = load(None, None, None, &source).unwrap();
@@ -205,7 +204,14 @@ fn a_child_policy_is_complete_with_or_without_an_inherited_policy() {
                 policy
                     .filesystem()
                     .authorize(Some(Path::new("file")), required, "file"),
-                Err(AsyncHostError::PermissionDenied)
+                deny(
+                    if required == AccessRights::READ {
+                        "file read"
+                    } else {
+                        "file write"
+                    },
+                    Some("file")
+                )
             );
         }
         #[cfg(unix)]
@@ -213,12 +219,12 @@ fn a_child_policy_is_complete_with_or_without_an_inherited_policy() {
             policy
                 .process()
                 .allows_unix("tool".as_ref(), &["tool".into()]),
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
         #[cfg(windows)]
         assert_eq!(
             policy.process().allows_windows("tool.exe".as_ref()),
-            Err(AsyncHostError::PermissionDenied)
+            deny("process spawn", None)
         );
     }
 }
@@ -289,7 +295,7 @@ fn typed_and_external_composition_have_the_same_decisions() {
             .unwrap();
         assert_eq!(
             fs.authorize(Some(Path::new("file")), AccessRights::WRITE, "file"),
-            Err(AsyncHostError::PermissionDenied)
+            deny("file write", Some("file"))
         );
     }
 }

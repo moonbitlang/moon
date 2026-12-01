@@ -54,6 +54,7 @@ pub(crate) use job::Job;
 /// its guest-memory representation.
 pub(crate) struct HostNetwork {
     policy: Option<NetPolicy>,
+    diagnostics: crate::diagnostics::PolicyDiagnostics,
     addr_infos: RefCell<Handles<dns::HostAddrInfo>>,
     // DNS results are Runtime provenance, not part of the cloneable policy.
     resolved_connect: RefCell<Vec<ResolvedConnectRule>>,
@@ -62,9 +63,14 @@ pub(crate) struct HostNetwork {
 }
 
 impl HostNetwork {
-    pub(crate) fn new(policy: Option<NetPolicy>, keys: Rc<RefCell<HostKeys>>) -> Self {
+    pub(crate) fn new(
+        policy: Option<NetPolicy>,
+        keys: Rc<RefCell<HostKeys>>,
+        diagnostics: crate::diagnostics::PolicyDiagnostics,
+    ) -> Self {
         Self {
             policy,
+            diagnostics,
             addr_infos: RefCell::new(Handles::new(keys, HostResourceKind::AddrInfo)),
             resolved_connect: RefCell::new(Vec::new()),
             #[cfg(windows)]
@@ -79,21 +85,31 @@ impl HostNetwork {
 
     fn check_bind(&self, addr: &[u8]) -> AsyncHostResult<()> {
         self.policy.as_ref().map_or(Ok(()), |policy| {
-            policy.check_socket(
-                NetOperation::Bind,
-                address::socket_addr(addr)?,
-                &self.resolved_connect.borrow(),
-            )
+            policy
+                .check_socket(
+                    NetOperation::Bind,
+                    address::socket_addr(addr)?,
+                    &self.resolved_connect.borrow(),
+                )
+                .map_err(|denied| {
+                    self.diagnostics.report(&denied);
+                    AsyncHostError::PermissionDenied
+                })
         })
     }
 
     fn check_connect(&self, addr: &[u8]) -> AsyncHostResult<()> {
         self.policy.as_ref().map_or(Ok(()), |policy| {
-            policy.check_socket(
-                NetOperation::Connect,
-                address::socket_addr(addr)?,
-                &self.resolved_connect.borrow(),
-            )
+            policy
+                .check_socket(
+                    NetOperation::Connect,
+                    address::socket_addr(addr)?,
+                    &self.resolved_connect.borrow(),
+                )
+                .map_err(|denied| {
+                    self.diagnostics.report(&denied);
+                    AsyncHostError::PermissionDenied
+                })
         })
     }
 }
@@ -142,7 +158,11 @@ mod tests {
     use crate::policy::{self, Policy};
 
     fn network(policy: Option<Policy>) -> HostNetwork {
-        let network = HostNetwork::new(policy.as_ref().map(Policy::network), Rc::default());
+        let network = HostNetwork::new(
+            policy.as_ref().map(Policy::network),
+            Rc::default(),
+            Default::default(),
+        );
         #[cfg(windows)]
         network.init_wsa().unwrap();
         network
@@ -158,7 +178,14 @@ mod tests {
         let policy_file = dir.path().join("deny-all.toml");
         std::fs::write(&policy_file, "").unwrap();
         let (policy, _) = policy::load_file(&policy_file).unwrap();
-        let restricted = network(Some(policy));
+        let report_path = dir.path().join("report.log");
+        let restricted = HostNetwork::new(
+            Some(policy.network()),
+            Rc::default(),
+            crate::diagnostics::PolicyDiagnostics::new(
+                std::fs::File::create(&report_path).unwrap(),
+            ),
+        );
         assert_eq!(
             restricted.check_bind(&[]).unwrap_err().errno(),
             AsyncHostError::Fault.errno()
@@ -175,6 +202,14 @@ mod tests {
         assert_eq!(
             restricted.bind(&Resource::invalid(), &addr),
             Err(AsyncHostError::PermissionDenied)
+        );
+        assert_eq!(
+            restricted.check_connect(&addr),
+            Err(AsyncHostError::PermissionDenied)
+        );
+        assert_eq!(
+            std::fs::read_to_string(report_path).unwrap(),
+            "Sandbox policy blocked network bind: \"[::1]:443\"\nSandbox policy blocked network connect: \"[::1]:443\"\n"
         );
     }
 

@@ -351,6 +351,7 @@ mod tests {
             Arc::new(stdio),
             None,
             Arc::new(Env::ambient()),
+            Default::default(),
         )
     }
 
@@ -528,6 +529,7 @@ mod tests {
             Arc::new(Stdio::Ambient),
             None,
             Arc::clone(&environment),
+            Default::default(),
         );
         let mut job = spawn_job("probe", Vec::new());
         process.prepare_job(&mut job).unwrap();
@@ -553,6 +555,7 @@ mod tests {
             Arc::new(Stdio::Ambient),
             None,
             Arc::new(environment),
+            Default::default(),
         );
         for program in ["moonx", "moonrun", "moon"] {
             #[cfg(windows)]

@@ -440,6 +440,7 @@ mod tests {
             RuntimeConfig::default(),
             Executable::unavailable(),
             crate::signal_channel().1,
+            Default::default(),
         )
         .unwrap();
         let termination_request = crate::run_termination::TerminationRequest::default();

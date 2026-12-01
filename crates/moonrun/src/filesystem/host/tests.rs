@@ -32,7 +32,12 @@ impl HostFs {
         working_directory: Arc<WorkingDirectory>,
     ) -> Self {
         Self::new(
-            crate::filesystem::PolicyAuthorizer::new(policy, Arc::clone(&working_directory), None),
+            crate::filesystem::PolicyAuthorizer::new(
+                policy,
+                Arc::clone(&working_directory),
+                None,
+                Default::default(),
+            ),
             environment,
             working_directory,
         )

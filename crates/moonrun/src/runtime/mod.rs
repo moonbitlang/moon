@@ -177,6 +177,7 @@ impl Runtime {
         mut config: RuntimeConfig,
         executable: Executable,
         signals: SignalReceiver,
+        diagnostics: crate::diagnostics::PolicyDiagnostics,
     ) -> anyhow::Result<Self> {
         #[cfg(unix)]
         let child_signal_mask = match config.preserved_child_signal_mask {
@@ -211,11 +212,16 @@ impl Runtime {
         let stdio = Arc::new(config.stdio);
         let keys = Rc::new(RefCell::new(HostKeys::default()));
         let filesystem = Arc::new(HostFs::new(
-            PolicyAuthorizer::new(filesystem_policy, Arc::clone(&working_directory), None),
+            PolicyAuthorizer::new(
+                filesystem_policy,
+                Arc::clone(&working_directory),
+                None,
+                diagnostics.clone(),
+            ),
             Arc::clone(&environment),
             Arc::clone(&working_directory),
         ));
-        let network = HostNetwork::new(network_policy, keys.clone());
+        let network = HostNetwork::new(network_policy, keys.clone(), diagnostics.clone());
         let ipc_server = config
             .ipc_engine
             .take()
@@ -234,6 +240,7 @@ impl Runtime {
             Arc::clone(&stdio),
             config.process_context,
             Arc::clone(&environment),
+            diagnostics,
         );
         let process =
             process.with_ipc_endpoint(ipc_server.as_ref().map(|server| server.endpoint()));
@@ -353,7 +360,13 @@ mod tests {
             .with_parent_policy(inherited)
             .runtime;
         let (_, signals) = crate::run_signal::signal_channel();
-        let runtime = Runtime::new(config, Executable::unavailable(), signals).unwrap();
+        let runtime = Runtime::new(
+            config,
+            Executable::unavailable(),
+            signals,
+            Default::default(),
+        )
+        .unwrap();
         assert_eq!(
             runtime.environment().get("VALUE".as_ref()),
             Some("child".into())
@@ -371,7 +384,13 @@ mod tests {
             )
             .runtime;
         let (_, signals) = crate::run_signal::signal_channel();
-        let runtime = Runtime::new(config, Executable::unavailable(), signals).unwrap();
+        let runtime = Runtime::new(
+            config,
+            Executable::unavailable(),
+            signals,
+            Default::default(),
+        )
+        .unwrap();
         assert!(!runtime.environment().is_ambient());
         assert_eq!(runtime.environment().get(key.as_ref()), before);
         runtime
@@ -422,6 +441,7 @@ mod tests {
             crate::runtime::RuntimeConfig::default(),
             Executable::from_file(&path),
             crate::signal_channel().1,
+            Default::default(),
         )
         .unwrap();
 

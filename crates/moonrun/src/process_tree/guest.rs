@@ -630,6 +630,7 @@ mod tests {
                 },
                 Executable::unavailable(),
                 crate::signal_channel().1,
+                Default::default(),
             )
             .unwrap();
             let host = runtime.async_host();
@@ -803,6 +804,7 @@ mod tests {
             },
             Executable::unavailable(),
             crate::signal_channel().1,
+            Default::default(),
         )
         .unwrap();
         let host = runtime.async_host();
@@ -897,6 +899,7 @@ mod tests {
                 engine: tree.clone(),
             }),
             Arc::new(crate::runtime::Env::owned([]).unwrap()),
+            Default::default(),
         );
         // Use an existing executable so malformed payloads are tested
         // independently of executable-not-found errors. Validation must fail

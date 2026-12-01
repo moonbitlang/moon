@@ -31,6 +31,7 @@ use std::sync::Arc;
 
 pub(crate) struct PolicyAuthorizer {
     policy: Option<FsPolicy>,
+    diagnostics: crate::diagnostics::PolicyDiagnostics,
     working_directory: Arc<WorkingDirectory>,
     additional: Option<Box<dyn FsAuthorizer>>,
 }
@@ -40,9 +41,11 @@ impl PolicyAuthorizer {
         policy: Option<FsPolicy>,
         working_directory: Arc<WorkingDirectory>,
         additional: Option<Box<dyn FsAuthorizer>>,
+        diagnostics: crate::diagnostics::PolicyDiagnostics,
     ) -> Self {
         Self {
             policy,
+            diagnostics,
             working_directory,
             additional,
         }
@@ -186,13 +189,19 @@ impl PolicyAuthorizer {
         }
         policy
             .authorize(resolved.as_deref(), required, &diagnostic)
-            .map_err(|_| FsError::Denied)?;
+            .map_err(|denied| {
+                self.diagnostics.report(&denied);
+                FsError::Denied
+            })?;
         if read_metadata {
             // Preserve the subsequent read check and policy-group error order,
             // using the same resolved target for admission and captured access.
             policy
                 .authorize(resolved.as_deref(), AccessRights::READ, &diagnostic)
-                .map_err(|_| FsError::Denied)?;
+                .map_err(|denied| {
+                    self.diagnostics.report(&denied);
+                    FsError::Denied
+                })?;
         }
         Ok(policy.granted_access(resolved.as_deref()))
     }
