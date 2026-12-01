@@ -134,16 +134,10 @@ fn next_windows_arg(mut args: &str) -> Option<(String, &str)> {
     let mut backslash_count = 0;
     let mut in_quotes = false;
 
-    // Work with byte indices for precise remainder slicing while peeking next char.
-    let chars: Vec<(usize, char)> = rest.char_indices().collect();
-    let mut idx = 0;
-
-    while idx < chars.len() {
-        let (byte_pos, c) = chars[idx];
-
+    let mut chars = rest.char_indices().peekable();
+    while let Some((byte_pos, c)) = chars.next() {
         if c == '\\' {
             backslash_count += 1;
-            idx += 1;
             continue;
         }
 
@@ -157,20 +151,17 @@ fn next_windows_arg(mut args: &str) -> Option<(String, &str)> {
 
                 if in_quotes {
                     // Pair of quotes inside quotes => literal quote, stay in quotes
-                    if idx + 1 < chars.len() && chars[idx + 1].1 == '"' {
+                    if chars.next_if(|&(_, c)| c == '"').is_some() {
                         acc.push('"');
-                        idx += 2;
                         continue;
                     } else {
                         // End quoted segment
                         in_quotes = false;
-                        idx += 1;
                         continue;
                     }
                 } else {
                     // Start quoted segment
                     in_quotes = true;
-                    idx += 1;
                     continue;
                 }
             } else {
@@ -180,7 +171,6 @@ fn next_windows_arg(mut args: &str) -> Option<(String, &str)> {
                 }
                 acc.push('"');
                 backslash_count = 0;
-                idx += 1;
                 continue;
             }
         }
@@ -198,7 +188,6 @@ fn next_windows_arg(mut args: &str) -> Option<(String, &str)> {
             return Some((acc, &rest[byte_pos..]));
         } else {
             acc.push(c);
-            idx += 1;
         }
     }
 
