@@ -57,6 +57,15 @@ pub struct ManifestFieldError {
     pub path: PathBuf,
     /// Keys and their spans in source order. Legacy JSON provides no key spans.
     pub declarations: Vec<(String, moon_pkg::Span)>,
+    /// The DSL text these spans refer to, retained only for a failed field check.
+    pub source_text: Option<Box<str>>,
+}
+
+impl ManifestFieldError {
+    /// Discovery and planning add context before a command receives the error.
+    pub fn in_chain(error: &anyhow::Error) -> Option<&Self> {
+        error.chain().find_map(|cause| cause.downcast_ref())
+    }
 }
 
 impl fmt::Display for ManifestFieldError {

@@ -33,12 +33,13 @@ use clap::ValueEnum;
 use moonbuild_rupes_recta::{
     execution_plan::ActionOutputKind, target_layout::GENERATED_TEST_DRIVER_PREFIX,
 };
-use moonutil::user_log::UserLog;
+use moonutil::{manifest::ManifestFieldError, user_log::UserLog};
 use serde::{Deserialize, Serialize};
 
-use super::{BuildConfig, OutputStyle, n2};
+use super::{BuildConfig, JsonBuildDiagnostic, OutputStyle, n2};
 use crate::BuildMeta;
 use render::DiagnosticSources;
+pub use render::render_manifest_field_error;
 
 #[derive(Debug, Default, ValueEnum, Clone, PartialEq, Copy, PartialOrd)]
 pub enum DiagnosticLevel {
@@ -68,6 +69,47 @@ pub(super) struct MooncDiagnostic {
     error_code: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     children: Vec<MooncDiagnostic>,
+}
+
+impl From<&ManifestFieldError> for JsonBuildDiagnostic {
+    fn from(error: &ManifestFieldError) -> Self {
+        let mut declarations = error.declarations.iter();
+        let primary = declarations.next();
+        let location = |span: &moonutil::moon_pkg::Span| Loc {
+            start: Position {
+                line: span.loc.start.line,
+                col: span.loc.start.column,
+            },
+            end: Position {
+                line: span.loc.end.line,
+                col: span.loc.end.column,
+            },
+        };
+        let path = error.path.to_string_lossy();
+        let diagnostic = MooncDiagnostic {
+            path: path.to_string(),
+            loc: primary.map_or_else(Loc::zero, |(_, span)| location(span)),
+            level: "error".into(),
+            message: error.message.clone(),
+            error_code: error.error_code,
+            children: declarations
+                .map(|(key, span)| MooncDiagnostic {
+                    path: path.to_string(),
+                    loc: location(span),
+                    level: "info".into(),
+                    message: format!("`{key}` declared here"),
+                    error_code: error.error_code,
+                    children: Vec::new(),
+                })
+                .collect(),
+        };
+        let mut value = serde_json::to_value(diagnostic).expect("diagnostic is JSON-serializable");
+        value["$message_type"] = "diagnostic".into();
+        Self {
+            value,
+            target_backend: None,
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]

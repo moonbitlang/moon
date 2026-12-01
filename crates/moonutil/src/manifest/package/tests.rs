@@ -948,12 +948,17 @@ fn convert_pkgtype_conflicts_with_is_main() {
             "  `pkgtype` at moon.pkg:1:9\n  `is_main` at moon.pkg:1:39",
         ),
     ] {
-        let dsl = moon_pkg::parse(source).unwrap();
-        let error = convert_test_pkg_dsl(dsl, false)
-            .unwrap_err()
-            .downcast::<crate::manifest::ManifestFieldError>()
-            .unwrap();
+        let error = parse_package(
+            source,
+            Path::new("moon.pkg"),
+            false,
+            &UserLog::new(log::LevelFilter::Error),
+        )
+        .unwrap_err()
+        .downcast::<crate::manifest::ManifestFieldError>()
+        .unwrap();
         assert_eq!(error.error_code, 5000);
+        assert_eq!(error.source_text.as_deref(), Some(source));
         assert_eq!(error.path, Path::new("moon.pkg"));
         assert_eq!(
             error.message,

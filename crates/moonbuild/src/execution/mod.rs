@@ -42,11 +42,11 @@ pub mod action_identity;
 mod diagnostics;
 mod n2;
 
-pub use diagnostics::DiagnosticLevel;
 use diagnostics::{
     CapturedDiagnosticSource, MooncDiagnostic, ResultCatcher, collect_json_diagnostics,
     process_captured_diagnostics,
 };
+pub use diagnostics::{DiagnosticLevel, render_manifest_field_error};
 
 /// Execution and diagnostic options. Planning inputs live in `BuildInput`.
 #[derive(Clone)]

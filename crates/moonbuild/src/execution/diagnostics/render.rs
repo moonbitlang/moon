@@ -32,6 +32,35 @@ use moonutil::error_code_docs::get_error_code_doc;
 
 use super::{DiagnosticLevel, MooncDiagnostic, Position};
 
+/// Render the declaration keys against the exact manifest text that was parsed.
+pub fn render_manifest_field_error(
+    error: &moonutil::manifest::ManifestFieldError,
+    color: bool,
+    mut writer: impl std::io::Write,
+) -> std::io::Result<()> {
+    let (Some(text), Some((_, primary))) = (&error.source_text, error.declarations.first()) else {
+        return writeln!(writer, "{error}");
+    };
+    let path = error.path.to_string_lossy();
+    let config = ariadne::Config::default()
+        .with_index_type(ariadne::IndexType::Byte)
+        .with_color(color);
+    let report = ariadne::Report::build(ReportKind::Error, (path.as_ref(), primary.bytes.clone()))
+        .with_config(config)
+        .with_code(format!("E{:04}", error.error_code))
+        .with_message(&error.message)
+        .with_labels(error.declarations.iter().map(|(key, span)| {
+            ariadne::Label::new((path.as_ref(), span.bytes.clone()))
+                .with_color(ariadne::Color::Red)
+                .with_message(format!("`{key}` declared here"))
+        }))
+        .finish();
+    report.write(
+        (path.as_ref(), ariadne::Source::from(text.as_ref())),
+        writer,
+    )
+}
+
 #[derive(Debug, Deserialize)]
 struct PatchJSON {
     // Validate the full patch envelope even though rendering only reads patches.

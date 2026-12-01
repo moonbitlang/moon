@@ -19,7 +19,7 @@
 //! Package manifest decoding, compatibility rules, and author diagnostics.
 //! The package module owns the data; this module owns how declarations become it.
 
-use std::{collections::HashSet, fs::File, path::Path};
+use std::{collections::HashSet, path::Path};
 
 use anyhow::{Context, bail};
 use serde::Deserialize;
@@ -53,13 +53,7 @@ pub fn parse_package(
     is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<MoonPkg> {
-    Ok(convert_pkg_dsl_to_package_with_supported_targets_decl(
-        moon_pkg::parse(source)?,
-        path,
-        is_project_owned,
-        user_log,
-    )?
-    .0)
+    Ok(parse_package_dsl(source, path, is_project_owned, user_log)?.0)
 }
 
 pub(super) fn read_package_from_json_with_supported_targets_decl(
@@ -94,10 +88,24 @@ pub(super) fn read_package_from_dsl_with_supported_targets_decl(
     is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let file = File::open(path)?;
-    let str = std::io::read_to_string(file)?;
-    let dsl = moon_pkg::parse(&str)?;
+    let source = std::fs::read_to_string(path)?;
+    parse_package_dsl(&source, path, is_project_owned, user_log)
+}
+
+fn parse_package_dsl(
+    source: &str,
+    path: &Path,
+    is_project_owned: bool,
+    user_log: &UserLog,
+) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
+    let dsl = moon_pkg::parse(source)?;
     convert_pkg_dsl_to_package_with_supported_targets_decl(dsl, path, is_project_owned, user_log)
+        .map_err(|mut error| {
+            if let Some(field) = error.downcast_mut::<ManifestFieldError>() {
+                field.source_text = Some(source.into());
+            }
+            error
+        })
 }
 
 impl BoolOrLink {
@@ -587,6 +595,7 @@ fn resolve_package_kind<'a>(
                 if is_main_flag != want_main {
                     return Err(ManifestFieldError {
                         error_code: 5000,
+                        source_text: None,
                         message: format!(
                             "`pkgtype(kind: \"{}\")` conflicts with `is-main: {is_main_flag}`",
                             kind.as_str(),
