@@ -125,18 +125,20 @@ impl From<&moonutil::moon_pkg::Loc> for Loc {
 
 impl JsonBuildDiagnostic {
     pub fn manifest_warning(warning: &moonutil::diagnostic::ManifestWarning, level: &str) -> Self {
+        let path = dunce::simplified(&warning.path);
         let mut value = serde_json::json!({
             "$message_type": "diagnostic", "level": level,
             "error_code": warning.code,
-            "path": warning.path, "loc": Loc::from(&warning.span.loc), "message": warning.message,
+            "path": path.to_string_lossy(), "loc": Loc::from(&warning.span.loc), "message": warning.message,
         });
-        if let Some(fix) = &warning.fix {
+        // A lossy path is useful for display, but cannot identify a file to edit.
+        if let (Some(fix), Some(path)) = (&warning.fix, path.to_str()) {
             let edits: Vec<_> = fix
                 .edits
                 .iter()
                 .map(|edit| {
                     serde_json::json!({
-                        "path": warning.path, "loc": Loc::from(&edit.loc),
+                        "path": path, "loc": Loc::from(&edit.loc),
                         "expect": edit.expect, "new_text": edit.new_text
                     })
                 })
