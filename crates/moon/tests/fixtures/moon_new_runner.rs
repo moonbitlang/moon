@@ -25,7 +25,18 @@ fn main() {
     );
     assert_eq!(
         args.collect::<Vec<_>>(),
-        ["--", "--user=moonbitlang", "--name=hello", "--", "-new project"]
+        [
+            "--",
+            "--template",
+            "./local template",
+            "--quiet",
+            "--user",
+            "moonbitlang",
+            "--name",
+            "hello",
+            "--",
+            "-new project"
+        ]
     );
     assert_eq!(
         std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap(),

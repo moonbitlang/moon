@@ -184,7 +184,7 @@ fn adjust_shell_completion_command(cmd: Command) -> Command {
     let common_args = collect_global_args(&cmd);
     let mut cmd = strip_all_globals(cmd);
     for subcmd in cmd.get_subcommands_mut() {
-        if matches!(subcmd.get_name(), "ide" | "testcli") {
+        if matches!(subcmd.get_name(), "ide" | "new" | "testcli") {
             continue;
         }
         *subcmd = add_common_args_recursive(subcmd.clone(), &common_args);

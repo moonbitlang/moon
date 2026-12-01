@@ -16,144 +16,39 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use std::{
-    fs::{self, File},
-    io::{BufReader, Write},
-    path::PathBuf,
-};
+use std::ffi::OsString;
 
 use anyhow::{Context, bail};
-use mooncake::registry::{Credentials, validate_username};
-use moonutil::{
-    MOON_HOME,
-    constants::{is_moon_mod_exist, is_moon_pkg_exist},
-    toolchain,
-    user_log::UserLog,
-};
+use moonutil::toolchain;
 
 use super::{UniversalFlags, process::ProcessAction};
 use crate::run::{ExecutionMode, command_for};
 
-/// Read the existing username from the credentials file
-fn get_existing_username(user_log: &UserLog) -> Option<String> {
-    let credentials_path = MOON_HOME.credentials_path();
-    if !credentials_path.exists() {
-        user_log.warn(
-            "Using default username. You may login with `moon login` to store your username, or provide one with `--user <username>`.",
-        );
-        return None;
-    }
-
-    // Try to read the credentials file
-    if let Ok(file) = File::open(&credentials_path) {
-        let reader = BufReader::new(file);
-        if let Ok(credentials) = serde_json_lenient::from_reader::<_, Credentials>(reader) {
-            return credentials.username;
-        } else {
-            user_log.warn(
-                "Using default username. You may relogin with `moon login` to store your username, or provide one with `--user <username>`.",
-            );
-        }
-    }
-    None
-}
-
 /// Create a new MoonBit module
+///
+/// The SDK's project generator handles all arguments after `new`.
+/// Run `moon new --help` to see the options supported by your SDK.
 #[derive(Debug, clap::Parser)]
 pub(super) struct NewSubcommand {
-    /// The path of the new project.
-    pub path: String,
-
-    /// The username of the module. Default to the logged-in username.
-    #[clap(long)]
-    pub user: Option<String>,
-
-    /// The name of the module. Default to the last part of the path.
-    #[clap(long)]
-    pub name: Option<String>,
+    /// Arguments forwarded to the project generator
+    pub args: Vec<OsString>,
 }
 
-pub(super) fn run_new(
-    cli: &UniversalFlags,
-    cmd: NewSubcommand,
-    user_log: &UserLog,
-) -> anyhow::Result<ProcessAction> {
+pub(super) fn run_new(cli: &UniversalFlags, cmd: NewSubcommand) -> anyhow::Result<ProcessAction> {
     if cli.dry_run {
         bail!("dry-run is not supported for new")
     }
-
-    let path = PathBuf::from(cmd.path);
-
-    if path.exists() && (is_moon_mod_exist(&path)) || is_moon_pkg_exist(&path) {
-        bail!("A MoonBit project already exists in `{}`.", path.display());
-    }
-
-    let username = cmd
-        .user
-        .or_else(|| get_existing_username(user_log))
-        .unwrap_or("username".to_string());
-    validate_username(&username).map_err(|e| anyhow::anyhow!(e))?;
-
-    let project_name = match cmd.name {
-        Some(name) => name,
-        None => {
-            let absolute_path = if path.is_relative() {
-                match std::env::current_dir() {
-                    Ok(current_dir) => current_dir.join(&path),
-                    Err(_) => path.clone(),
-                }
-            } else {
-                path.clone()
-            };
-            absolute_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "hello".to_string())
-        }
-    };
-    let mut name_chars = project_name.chars();
-    let has_valid_start = name_chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-    let has_valid_rest = name_chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-    if !has_valid_start || !has_valid_rest {
-        bail!(
-            "Project name {} contains invalid characters. Names must match package id syntax: start with an ASCII letter or underscore, followed by ASCII letters, digits, dashes, or underscores.",
-            project_name
-        );
-    }
-
     let generator = toolchain::bin().join("moon_new.wasm");
-    if generator
+    if !generator
         .try_exists()
         .with_context(|| format!("failed to locate {}", generator.display()))?
     {
-        let mut command = command_for(ExecutionMode::MoonRun, &generator, None);
-        command
-            .arg(format!("--user={username}"))
-            .arg(format!("--name={project_name}"))
-            .arg("--")
-            .arg(&path);
-        return Ok(ProcessAction::Delegate(command));
+        bail!(
+            "Project generator missing at {}. Update your MoonBit SDK to use `moon new`.",
+            generator.display()
+        );
     }
-
-    // FIXME: Remove this minimal fallback once all supported
-    // SDKs ship moon_new.wasm.
-    fs::create_dir_all(&path).context("failed to create target directory")?;
-    let module = format!("name = \"{username}/{project_name}\"\n");
-    // Create the entry point first so an existing main.mbt is rejected before
-    // writing manifests. Exclusive creation never overwrites existing files.
-    for (name, content) in [
-        ("main.mbt", "///|\nfn main {\n  println(\"Hello\")\n}\n"),
-        ("moon.pkg", "pkgtype(kind: \"executable\")\n"),
-        ("moon.mod", module.as_str()),
-    ] {
-        let file = path.join(name);
-        File::create_new(&file)
-            .and_then(|mut file| file.write_all(content.as_bytes()))
-            .with_context(|| format!("failed to create {}", file.display()))?;
-    }
-    println!("Created {username}/{project_name} at {}", path.display());
-    Ok(ProcessAction::Exit(0))
+    let mut command = command_for(ExecutionMode::MoonRun, &generator, None);
+    command.args(cmd.args);
+    Ok(ProcessAction::Delegate(command))
 }
