@@ -19,7 +19,7 @@
 //! Response-file syntax belongs to the tool that opens the file, including
 //! when Moon launches that tool through its archive wrapper.
 
-use std::{ops::Range, path::Path};
+use std::path::Path;
 
 use moonutil::compiler_flags::ARKind;
 use moonutil::shlex::{join_native, join_windows};
@@ -32,81 +32,48 @@ pub(super) fn lower_archive(
     output: &Path,
     kind: ARKind,
 ) -> LoweredCommand {
-    let windows = kind == ARKind::MsvcLib || (kind == ARKind::LlvmAr && cfg!(windows));
-    if windows {
-        lower(command, first_arg, output, |args| {
-            // LIB treats semicolons as comments in command files.
-            let range = response_args(args, |_, arg| arg.contains(['\r', '\n', ';']));
-            let text = windows_lines(&args[range.clone()]);
-            (range, text)
-        })
-    } else {
-        lower(command, first_arg, output, gnu_response_file)
-    }
+    let windows_quoting = kind == ARKind::MsvcLib || (kind == ARKind::LlvmAr && cfg!(windows));
+    lower(command, first_arg, output, windows_quoting)
 }
 
+/// The prefix launches the tool (possibly through an archive wrapper).
+/// Its complete argument list goes into the response file in one pass.
 pub(super) fn lower(
     command: LoweredCommand,
     first_arg: usize,
     output: &Path,
-    prepare: impl FnOnce(&[String]) -> (Range<usize>, String),
+    windows_quoting: bool,
 ) -> LoweredCommand {
     if command.inline_command().len() < RESPONSE_FILE_THRESHOLD {
         return command;
     }
 
-    let args = command.args();
-    let (range, content) = prepare(&args[first_arg..]);
-    if range.is_empty() {
-        return command;
-    }
-
+    let (prefix, args) = command.args().split_at(first_arg);
+    let content = if windows_quoting {
+        // The BOM selects UTF-8 independently of the Windows code page.
+        format!("\u{feff}{}", join_windows(args.iter().map(String::as_str)))
+    } else {
+        gnu_response_file(args)
+    };
     let path = output.with_added_extension("rsp");
     let at_file = format!("@{}", dunce::simplified(&path).display());
     let launch = join_native(
-        args[..first_arg + range.start]
+        prefix
             .iter()
             .map(String::as_str)
-            .chain(std::iter::once(at_file.as_str()))
-            .chain(args[first_arg + range.end..].iter().map(String::as_str)),
+            .chain(std::iter::once(at_file.as_str())),
     );
-    if launch.len() >= command.inline_command().len() {
-        return command;
-    }
     command.with_response_file(launch, LoweredResponseFile { path, content })
-}
-
-/// n2 writes one response file per action. Keep user @files at their original
-/// nesting level and move the largest contiguous run the tool can read.
-pub(super) fn response_args(
-    args: &[String],
-    keep_inline: impl Fn(usize, &str) -> bool,
-) -> Range<usize> {
-    let mut range = 0..0;
-    let mut start = 0;
-    let mut size = 0;
-    let mut largest = 0;
-    for (i, arg) in args.iter().enumerate() {
-        if arg.starts_with('@') || keep_inline(i, arg) {
-            start = i + 1;
-            size = 0;
-        } else {
-            size += arg.len() + 1;
-            if size > largest {
-                range = start..i + 1;
-                largest = size;
-            }
-        }
-    }
-    range
 }
 
 /// GNU tools, Apple libtool and TCC accept double-quoted arguments with
 /// backslashes and double quotes escaped.
-pub(super) fn gnu_response_file(args: &[String]) -> (Range<usize>, String) {
-    let range = response_args(args, |_, _| false);
+fn gnu_response_file(args: &[String]) -> String {
     let mut text = String::new();
-    for arg in &args[range.clone()] {
+    for arg in args {
+        if !text.is_empty() {
+            text.push(' ');
+        }
         text.push('"');
         for c in arg.chars() {
             if matches!(c, '\\' | '"') {
@@ -114,18 +81,7 @@ pub(super) fn gnu_response_file(args: &[String]) -> (Range<usize>, String) {
             }
             text.push(c);
         }
-        text.push_str("\"\n");
-    }
-    (range, text)
-}
-
-/// Ordinary Windows arguments, one per line. The BOM selects UTF-8
-/// independently of the Windows code page.
-fn windows_lines(args: &[String]) -> String {
-    let mut text = String::from("\u{feff}");
-    for arg in args {
-        text.push_str(&join_windows(std::iter::once(arg.as_str())));
-        text.push('\n');
+        text.push('"');
     }
     text
 }
@@ -136,10 +92,10 @@ mod tests {
 
     #[test]
     fn gnu_arguments_preserve_quotes_backslashes_and_empty_strings() {
-        let args = [r#"a\b "引号" 'c'"#.into(), "".into()];
+        let args = [r#"a\b "引号" 'c'"#.into(), "".into(), "@user.rsp".into()];
         assert_eq!(
             gnu_response_file(&args),
-            (0..2, "\"a\\\\b \\\"引号\\\" 'c'\"\n\"\"\n".into())
+            r#""a\\b \"引号\" 'c'" "" "@user.rsp""#
         );
     }
 }

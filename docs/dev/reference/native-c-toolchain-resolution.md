@@ -602,12 +602,12 @@ compiler-driver arguments in an output-specific `@file`. This also shortens
 the outer `moon tool archive` invocation. The logical command shown by
 `--dry-run` retains the original argument order and all inputs.
 
-Moon uses GNU quoting for plain `clang` even when targeting the MSVC ABI. The `cl` and
-`clang-cl` drivers use Windows quoting and a UTF-8 BOM. Moon writes the arguments
-in their original order on one line so `/I` can consume its directory and `/link`
-can forward the remaining arguments to the linker. User-supplied `@file` references stay on the
-command line to preserve their nesting level. With such arguments, Moon moves
-the largest contiguous group it can represent in a single response file.
+Moon writes all arguments after the archiver or compiler driver in their
+original order, separated by spaces. Plain `clang` uses GNU quoting even when
+targeting the MSVC ABI. The `cl` and `clang-cl` drivers use Windows quoting
+and a UTF-8 BOM. A user-supplied `@file` is written like any other argument.
+Once Moon switches to a response file, using that reference requires the tool
+to support nested response files.
 
 ### Generate macOS debug symbols
 

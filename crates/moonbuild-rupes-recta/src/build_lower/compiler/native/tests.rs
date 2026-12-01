@@ -110,7 +110,7 @@ fn clang_and_clang_cl_quote_response_files_by_driver_mode_for_the_same_target() 
     // A backslash inside a quoted filename must be escaped for GNU parsing
     // and stays literal with Windows parsing.
     for (kind, expected_prefix) in [
-        (CCKind::Clang, "\"obj\\\\file name.obj\"\n"),
+        (CCKind::Clang, "\"obj\\\\file name.obj\" "),
         (CCKind::ClangCl, "\u{feff}\"obj\\file name.obj\" "),
     ] {
         let cc = fake_cc(kind, Some("x86_64-pc-windows-msvc"));
