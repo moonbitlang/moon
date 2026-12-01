@@ -19,18 +19,13 @@
 //! Package manifest decoding, compatibility rules, and author diagnostics.
 //! The package module owns the data; this module owns how declarations become it.
 
-use std::{
-    collections::HashSet,
-    fmt,
-    fs::File,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, fs::File, path::Path};
 
 use anyhow::{Context, bail};
 use serde::Deserialize;
 use serde_json_lenient::{Map, Value};
 
-use super::{ManifestOptions, unknown_field_paths, warn_unknown_fields};
+use super::{ManifestFieldError, ManifestOptions, unknown_field_paths, warn_unknown_fields};
 use crate::{
     module::MoonModRule,
     moon_pkg,
@@ -570,44 +565,6 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
     Ok((result, supported_targets_decl_kind))
 }
 
-/// The legacy `is-main` flag disagrees with the declared package kind.
-#[derive(Debug, thiserror::Error)]
-pub struct IsMainConflict {
-    pub path: PathBuf,
-    /// Conflicting DSL keys and their original spans, in source order.
-    pub declarations: Vec<(String, moon_pkg::Span)>,
-    kind: PackageKind,
-    is_main: bool,
-}
-
-impl IsMainConflict {
-    pub const ERROR_CODE: u32 = 5000;
-}
-
-impl fmt::Display for IsMainConflict {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "[E{}] `pkgtype(kind: \"{}\")` conflicts with `is-main: {}` in {}.",
-            Self::ERROR_CODE,
-            self.kind.as_str(),
-            self.is_main,
-            self.path.display(),
-        )?;
-        for (key, span) in &self.declarations {
-            let start = &span.loc.start;
-            write!(
-                f,
-                "\n  `{key}` at {}:{}:{}",
-                self.path.display(),
-                start.line,
-                start.column,
-            )?;
-        }
-        Ok(())
-    }
-}
-
 // TODO(1.0): Remove the is-main and boolean link compatibility paths after the
 // deprecation window. Keep structured link configuration and pkgtype resolution.
 fn resolve_package_kind<'a>(
@@ -628,14 +585,17 @@ fn resolve_package_kind<'a>(
             };
             if let Some(is_main_flag) = is_main {
                 if is_main_flag != want_main {
-                    return Err(IsMainConflict {
+                    return Err(ManifestFieldError {
+                        error_code: 5000,
+                        message: format!(
+                            "`pkgtype(kind: \"{}\")` conflicts with `is-main: {is_main_flag}`",
+                            kind.as_str(),
+                        ),
                         path: path.to_owned(),
                         declarations: field_keys
                             .filter(|(key, _)| matches!(*key, "pkgtype" | "is-main" | "is_main"))
                             .map(|(key, span)| (key.to_owned(), span.clone()))
                             .collect(),
-                        kind,
-                        is_main: is_main_flag,
                     }
                     .into());
                 } else if is_project_owned {

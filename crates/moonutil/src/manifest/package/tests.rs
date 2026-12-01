@@ -931,22 +931,42 @@ fn convert_pkgtype_defaults_to_library_when_absent() {
 
 #[test]
 fn convert_pkgtype_conflicts_with_is_main() {
-    for (source, locations) in [
+    for (source, spellings, locations) in [
         (
             "pkgtype(kind: \"library\")\r\n// \"is-main\"\r\noptions(\"猫\": {\"is-main\": false}, \"is-main\": true)",
+            ["pkgtype", r#""is-main""#],
             "  `pkgtype` at moon.pkg:1:1\n  `is-main` at moon.pkg:3:34",
         ),
         (
             "options = {\"is_main\": true}; pkgtype = {\"kind\": \"library\"}",
+            [r#""is_main""#, "pkgtype"],
             "  `is_main` at moon.pkg:1:12\n  `pkgtype` at moon.pkg:1:30",
         ),
         (
             "options(pkgtype: {\"kind\": \"library\"}, is_main: true)",
+            ["pkgtype", "is_main"],
             "  `pkgtype` at moon.pkg:1:9\n  `is_main` at moon.pkg:1:39",
         ),
     ] {
         let dsl = moon_pkg::parse(source).unwrap();
-        let error = convert_test_pkg_dsl(dsl, false).unwrap_err();
+        let error = convert_test_pkg_dsl(dsl, false)
+            .unwrap_err()
+            .downcast::<crate::manifest::ManifestFieldError>()
+            .unwrap();
+        assert_eq!(error.error_code, 5000);
+        assert_eq!(error.path, Path::new("moon.pkg"));
+        assert_eq!(
+            error.message,
+            "`pkgtype(kind: \"library\")` conflicts with `is-main: true`"
+        );
+        assert_eq!(
+            error
+                .declarations
+                .iter()
+                .map(|(_, span)| &source[span.bytes.clone()])
+                .collect::<Vec<_>>(),
+            spellings,
+        );
         assert_eq!(
             error.to_string(),
             format!(
@@ -961,7 +981,13 @@ fn json_pkgtype_conflicts_with_is_main() {
     let manifest =
         serde_json_lenient::from_str(r#"{"pkgtype":{"kind":"executable"},"is-main":false}"#)
             .unwrap();
-    let error = convert_test_pkg_json(manifest, false).unwrap_err();
+    let error = convert_test_pkg_json(manifest, false)
+        .unwrap_err()
+        .downcast::<crate::manifest::ManifestFieldError>()
+        .unwrap();
+    assert_eq!(error.error_code, 5000);
+    assert_eq!(error.path, Path::new("moon.pkg.json"));
+    assert!(error.declarations.is_empty());
     assert_eq!(
         error.to_string(),
         "[E5000] `pkgtype(kind: \"executable\")` conflicts with `is-main: false` in moon.pkg.json."
