@@ -253,8 +253,7 @@ quotes, backslashes, whitespace, Unicode spelling and case are preserved exactly
 Backslashes are literal characters on Unix, not escape or path separators.
 Moon passes the selection as one process argument, without shell interpolation.
 Generated MoonBit string literals escape these names separately from the wire format.
-This is an internal protocol
-between Moon and its test runtimes, with no filesystem lookup or name normalization.
+The test runtimes match these basenames directly against the test metadata.
 Encoding and range parsing are linear in the payload size. JavaScript and native
 drivers additionally expand ranges into individual test entries, as before.
 The existing execution interfaces and generated test maps remain unchanged.
@@ -263,6 +262,9 @@ The existing execution interfaces and generated test maps remain unchanged.
 
 - Runner: `moonrun` binary from the active toolchain.
 - Invocation: `moonrun --test-args=<selection> [--policy <path>] <artifact>.wasm --`.
+- At 16 KiB Moon passes these arguments in a temporary UTF-8 response file
+  using host command-line quoting. The file belongs to one invocation and is
+  removed when it finishes. A non-UTF-8 path and any arguments after it stay inline.
 - Moonrun decodes the selection into filenames and index ranges before invoking
   the existing test-driver exports.
   Everything after `--` is forwarded to the MoonBit program.

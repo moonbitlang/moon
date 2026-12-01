@@ -18,10 +18,14 @@
 
 //! Handles which runtime to use to run a specific output.
 
+use std::ffi::{OsStr, OsString};
+use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
+use anyhow::Context;
 use moonutil::target::TargetBackend;
+use tempfile::TempPath;
 
 #[derive(Clone, Debug)]
 pub(crate) struct TestArgs {
@@ -86,16 +90,47 @@ pub(crate) fn command_for(
     mbt_executable: &Path,
     test: Option<&TestArgs>,
 ) -> Command {
-    command_for_with_moonrun_policy(mode, mbt_executable, test, None)
+    command_for_with_moonrun_policy_source_dir(mode, mbt_executable, test, None, None)
 }
 
-pub(crate) fn command_for_with_moonrun_policy(
+/// The caller owns the response file until the runner exits.
+pub(super) fn test_command(
     mode: ExecutionMode,
     mbt_executable: &Path,
-    test: Option<&TestArgs>,
+    test: &TestArgs,
     moonrun_policy: Option<&Path>,
-) -> Command {
-    command_for_with_moonrun_policy_source_dir(mode, mbt_executable, test, moonrun_policy, None)
+) -> anyhow::Result<(Command, Option<TempPath>)> {
+    let command = command_for_with_moonrun_policy_source_dir(
+        mode,
+        mbt_executable,
+        Some(test),
+        moonrun_policy,
+        None,
+    );
+    if !matches!(mode, ExecutionMode::MoonRun) {
+        return Ok((command, None));
+    }
+    // The generated selection is first and is always UTF-8. Keep any native
+    // path that cannot be written as text and all following arguments inline.
+    let prefix: Vec<_> = command.get_args().map_while(OsStr::to_str).collect();
+    let line = moonutil::shlex::join_native(prefix.iter().copied());
+    let tail: Vec<_> = command.get_args().skip(prefix.len()).collect();
+    let inline_len = command.get_program().len()
+        + 1
+        + line.len()
+        + tail.iter().map(|arg| 1 + arg.len()).sum::<usize>();
+    if inline_len < 16 * 1024 {
+        return Ok((command, None));
+    }
+    let mut file = tempfile::NamedTempFile::new().context("creating moonrun response file")?;
+    file.write_all(line.as_bytes())
+        .context("writing moonrun response file")?;
+    let path = file.into_temp_path();
+    let mut at_file = OsString::from("@");
+    at_file.push(std::path::absolute(&path)?);
+    let mut launch = Command::new(command.get_program());
+    launch.arg(at_file).args(tail);
+    Ok((launch, Some(path)))
 }
 
 pub(crate) fn command_for_with_moonrun_policy_source_dir(

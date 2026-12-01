@@ -842,12 +842,12 @@ async fn run_one_test_executable(
         ctx.source_dir.join(&test.executable)
     };
 
-    let mut cmd = crate::run::command_for_with_moonrun_policy(
+    let (mut cmd, _response_file) = super::runtime::test_command(
         crate::run::ExecutionMode::from(ctx.build_meta.target_backend()),
         &executable,
-        Some(&test.args),
+        &test.args,
         ctx.moonrun_policy.as_deref(),
-    );
+    )?;
     cmd.current_dir(module_root);
     let mut cov_cap = mk_coverage_capture();
     let mut test_cap = make_test_capture();

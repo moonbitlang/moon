@@ -680,8 +680,26 @@ mod test {
             crate::run::ExecutionMode::Node,
             crate::run::ExecutionMode::Native,
         ] {
-            let command =
-                crate::run::command_for(mode, std::path::Path::new("manyfiles.test"), Some(&args));
+            let artifact = std::path::Path::new("manyfiles.test");
+            let (command, response_file) =
+                crate::run::runtime::test_command(mode, artifact, &args, None).unwrap();
+            if matches!(mode, crate::run::ExecutionMode::MoonRun) {
+                let path = response_file.as_ref().unwrap();
+                let mut at_file = std::ffi::OsString::from("@");
+                at_file.push(path);
+                assert_eq!(command.get_args().collect::<Vec<_>>(), [at_file]);
+                let content = std::fs::read_to_string(path).unwrap();
+                assert_eq!(
+                    moonutil::shlex::split_native_args(&content).unwrap(),
+                    [
+                        format!("--test-args={}", args.to_cli_args()),
+                        "manyfiles.test".into(),
+                        "--".into()
+                    ]
+                );
+            } else {
+                assert!(response_file.is_none());
+            }
             let argv: Vec<_> = std::iter::once(command.get_program())
                 .chain(command.get_args())
                 .map(|arg| arg.to_string_lossy())
