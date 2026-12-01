@@ -39,6 +39,7 @@ fn conflicting_package_fields_reach_terminal_and_json() {
     assert_eq!(diagnostics.len(), 1);
     let diagnostic = &diagnostics[0];
     assert_eq!(diagnostic["error_code"], 5000);
+    assert!(diagnostic.get("fixes").is_none());
     assert_eq!(diagnostic["level"], "error");
     assert_eq!(diagnostic["loc"], "1:1-1:8");
     assert_eq!(diagnostic["children"][0]["loc"], "2:21-2:28");
@@ -135,6 +136,70 @@ fn package_kind_warning_has_the_same_source_range_in_both_json_formats() {
             assert_eq!(report["diagnostics"][0]["loc"], "2:9-2:13");
         }
     }
+}
+
+#[test]
+fn is_main_warns_at_its_key_and_fix_preserves_the_package_kind() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/mainflag\"\n").unwrap();
+    std::fs::write(dir.join("main.mbt"), "fn main {}\n").unwrap();
+    let path = dir.join("moon.pkg");
+    let before = "// 猫\r\noptions(\"is-main\": true); // keep\r\n";
+    let after = "// 猫\r\npkgtype(kind: \"executable\"); // keep\r\n";
+    std::fs::write(&path, before).unwrap();
+    let stream = moon_cmd(&dir)
+        .args(["check", "--output-json", "--quiet"])
+        .assert()
+        .success()
+        .stderr_eq("");
+    let warning: serde_json::Value = serde_json::from_slice(&stream.get_output().stdout).unwrap();
+    assert_eq!(warning["error_code"], 27);
+    assert_eq!(warning["level"], "warning");
+    assert_eq!(warning["loc"], "2:9-2:18");
+    assert_eq!(
+        warning["fixes"][0]["edits"][0]["expect"],
+        "options(\"is-main\": true);"
+    );
+
+    let report = moon_cmd(&dir)
+        .args(["check", "--json", "--quiet", "--deny-warn"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    assert_eq!(report["diagnostics"][0]["level"], "error");
+    assert_eq!(report["diagnostics"][0]["loc"], warning["loc"]);
+    assert_eq!(report["summary"]["diagnostic_errors"], 1);
+    assert_eq!(report["messages"], serde_json::json!([]));
+
+    moon_cmd(&dir)
+        .args(["fix", "--diff", "--warn-list=-27"])
+        .assert()
+        .success()
+        .stdout_eq("");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    moon_cmd(&dir).args(["fix", "."]).assert().success();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+    moon_cmd(&dir)
+        .args(["check", "--output-json", "--quiet"])
+        .assert()
+        .success()
+        .stdout_eq("");
+
+    // These two declarations may both propose edits in one round.
+    std::fs::write(&path, "options(is_main: true, link: true)\n").unwrap();
+    moon_cmd(&dir).args(["fix", "."]).assert().success();
+    let fixed = std::fs::read_to_string(&path).unwrap();
+    assert!(fixed.contains("pkgtype(kind: \"executable\")"), "{fixed}");
+    assert!(
+        !fixed.contains("is_main") && !fixed.contains("link"),
+        "{fixed}"
+    );
+    moon_cmd(&dir)
+        .args(["check", "--quiet", "--output-json"])
+        .assert()
+        .success()
+        .stdout_eq("");
 }
 
 #[test]
@@ -308,6 +373,15 @@ fn fix_preserves_package_kind_and_surrounding_manifest_text() {
             "// 猫\r\noptions(\"é\": true, link: true, \"末\": true)\r\n",
             "pkgtype(kind: \"foreign_library\")\r\n// 猫\r\noptions(\"é\": true, \"末\": true)\r\n",
         ),
+        ("options(is_main: false); // keep\r\n", " // keep\r\n"),
+        (
+            "pkgtype(kind: \"library\")\noptions(\"is-main\": false, \"future\": true)\n",
+            "pkgtype(kind: \"library\")\noptions(\"future\": true)\n",
+        ),
+        (
+            "options(is_main: // keep\n false)\n",
+            "options(is_main: // keep\n false)\n",
+        ),
         // A structured link requires choosing a kind. Even a boolean migration
         // must preserve a comment between the key and its value.
         ("options(link: {})\n", "options(link: {})\n"),
@@ -361,7 +435,13 @@ Warning: Unknown configuration key `checksum` in `[..]/moon.mod`.
 Warning: Unknown configuration key `scripts.prebuild` in `[..]/moon.mod`.
 Warning: Legacy stdin JSON for prebuild script `build.js` in module `test/diagnostics` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead.
 Warning: Unknown configuration key `bin-name` in `[..]/moon.pkg`.
-Warning: `is-main: true` is deprecated; use `pkgtype(kind: "executable")` instead.
+Warning: [0027]
+   ╭─[ [..]/moon.pkg:3:3 ]
+   │
+ 3 │   "is-main": true,
+   │   ────┬────[..]
+   │       ╰────── `is-main: true` is deprecated; use `pkgtype(kind: "executable")` instead.
+───╯
 Warning: [0027]
    ╭─[ [..]/moon.pkg:6:3 ]
    │

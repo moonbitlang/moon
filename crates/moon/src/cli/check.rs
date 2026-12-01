@@ -636,7 +636,9 @@ fn run_check_impl(
         let mut cli_for_fmt = cli.clone();
         cli_for_fmt.quiet = true;
         let fmt_output = CommandOutput::new(LevelFilter::Error);
-        let fmt_exit_code = crate::cli::fmt::run_fmt(
+        // Check diagnoses the manifests during its own discovery with the requested
+        // warning policy and output mode. Formatting reads them only to plan its work.
+        let fmt_exit_code = crate::cli::fmt::run_fmt_with_reporter(
             &cli_for_fmt,
             crate::cli::FmtSubcommand {
                 check: false,
@@ -646,6 +648,7 @@ fn run_check_impl(
                 args: vec![],
             },
             &fmt_output,
+            &moonutil::diagnostic::IgnoreDiagnostics,
         )?;
         if fmt_exit_code != 0 {
             user_log.warn("formatting code failed");

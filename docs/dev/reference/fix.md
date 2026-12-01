@@ -38,9 +38,11 @@ The fix driver checks which proposals it can apply safely.
    A selected local package directory also permits Moon to propose edits to its
    `moon.pkg`. Manifest edits have their own origin. The driver compares the
    complete manifest with the text read during discovery because a declaration
-   outside the edit can determine whether removing `link` preserves behavior.
+   outside the edit can determine the package kind.
 3. Take the first fix of each diagnostic as its origin's proposal. Deprecated
-   boolean `link` can be removed or migrated to an explicit foreign library.
+   `is-main: true` migrates to an explicit executable and `link: true` on a
+   library migrates to an explicit foreign library. False or redundant flags
+   can be removed. A conflict between `is-main` and `pkgtype` requires a choice.
    A structured `link` that requires choosing a package kind has no automatic fix.
 4. Select fixes with the driver checks in
    [`cli/fix/driver.rs`](../../../crates/moon/src/cli/fix/driver.rs): a fix is

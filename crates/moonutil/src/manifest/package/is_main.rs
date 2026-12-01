@@ -20,33 +20,24 @@
 
 use std::path::Path;
 
-use crate::{
-    manifest::ManifestFieldError, moon_pkg::Span, package::PackageKind, user_log::UserLog,
-};
+use super::migration::{Fix, Migration};
+use crate::{manifest::ManifestFieldError, moon_pkg::Span, package::PackageKind};
 
 pub(super) fn resolve<'a>(
     kind: Option<PackageKind>,
     is_main: Option<bool>,
     field_keys: impl Iterator<Item = (&'a str, &'a Span)>,
     path: &Path,
-    is_project_owned: bool,
-    user_log: &UserLog,
-) -> anyhow::Result<bool> {
-    let Some(kind) = kind else {
-        if is_project_owned && let Some(flag) = is_main {
-            let migration = if flag {
-                "use `pkgtype(kind: \"executable\")` instead"
-            } else {
-                "remove it"
-            };
-            user_log.warn(format!("`is-main: {flag}` is deprecated; {migration}."));
-        }
-        return Ok(is_main.unwrap_or(false));
+) -> anyhow::Result<(bool, Option<Migration>)> {
+    let executable = kind.map_or(is_main.unwrap_or(false), |kind| {
+        kind == PackageKind::Executable
+    });
+    let Some(flag) = is_main else {
+        return Ok((executable, None));
     };
-
-    let executable = kind == PackageKind::Executable;
-    if let Some(flag) = is_main {
-        if flag != executable {
+    let remove = Fix::Remove("Remove redundant `is-main`");
+    let (message, fix) = match kind {
+        Some(kind) if flag != executable => {
             return Err(ManifestFieldError {
                 error_code: 5000,
                 source_text: None,
@@ -62,12 +53,28 @@ pub(super) fn resolve<'a>(
             }
             .into());
         }
-        if is_project_owned {
-            user_log.warn(format!(
+        Some(kind) => (
+            format!(
                 "`is-main` is redundant with `pkgtype(kind: \"{}\")` in `moon.pkg`. `is-main` is deprecated; please remove it.",
                 kind.as_str()
-            ));
-        }
-    }
-    Ok(executable)
+            ),
+            remove,
+        ),
+        None if flag => (
+            "`is-main: true` is deprecated; use `pkgtype(kind: \"executable\")` instead.".into(),
+            Fix::DeclareKind {
+                kind: PackageKind::Executable,
+                title: "Declare an executable and remove `is-main`",
+            },
+        ),
+        None => ("`is-main: false` is deprecated; remove it.".into(), remove),
+    };
+    Ok((
+        executable,
+        Some(Migration {
+            keys: &["is-main", "is_main"],
+            message,
+            fix: Some(fix),
+        }),
+    ))
 }

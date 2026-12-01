@@ -60,7 +60,7 @@ const MAX_ROUNDS: usize = 4;
 /// target backend that compiles its file proposes it. Pass `--verbose` to see
 /// why a fix was skipped.
 ///
-/// Selecting a package also allows fixes for deprecated boolean `link` in its
+/// Selecting a package also allows fixes for deprecated `is-main` and boolean `link` in its
 /// `moon.pkg`. Use `--warn-list=-27` to suppress deprecated syntax fixes.
 ///
 /// Files select only themselves; directories select their package. Declared

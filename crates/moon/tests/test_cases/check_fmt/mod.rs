@@ -36,3 +36,35 @@ fn test_check_fmt_skips_filtered_paths() {
     let stderr = get_stderr(&dir, ["check", "cmd/main", "notes", "--fmt", "--verbose"]);
     assert!(stderr.contains("skipping path `notes`"), "stderr: {stderr}");
 }
+
+#[test]
+fn check_reports_manifest_warnings_after_formatting() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/fmt\"\n").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        "warnings = \"@27\"\n\noptions(\n  link: false,\n)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lib.mbt"),
+        "///|\npub fn f() -> Bool {\n  true\n}\n",
+    )
+    .unwrap();
+    moon_cmd(&dir)
+        .args(["check", "--fmt", "--warn-list=-27", "--quiet"])
+        .assert()
+        .success()
+        .stderr_eq("");
+    let result = moon_cmd(&dir)
+        .args(["check", "--fmt", "--output-json", "--quiet"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    // The single diagnostic is rendered by check using its output mode.
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(diagnostic["error_code"], 27);
+    assert_eq!(diagnostic["level"], "error");
+    assert_eq!(diagnostic["loc"], "4:3-4:7");
+}

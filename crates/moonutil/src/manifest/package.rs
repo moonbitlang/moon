@@ -42,6 +42,7 @@ use crate::{
 
 mod deprecated_link;
 mod is_main;
+mod migration;
 #[cfg(test)]
 mod tests;
 
@@ -477,21 +478,20 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         }
         imports.warn(user_log);
     }
-    let (is_main, force_link, migration) = resolve_package_kind(
+    let (is_main, force_link) = resolve_package_kind(
         pkgtype.as_ref(),
         is_main,
         link.as_ref(),
         dsl.field_keys(),
         path,
         is_project_owned,
-        user_log,
+        |migration| {
+            reporter.report(
+                migration.diagnostic(&dsl, source, path, warn_list.as_deref())?,
+                source,
+            )
+        },
     )?;
-    if let Some(migration) = migration {
-        reporter.report(
-            migration.diagnostic(&dsl, source, path, warn_list.as_deref())?,
-            source,
-        )?;
-    }
     let (supported_targets, supported_targets_decl_kind) =
         resolve_supported_targets(supported_targets.as_ref())?;
     validate_local_rules(local_rules.as_deref().unwrap_or_default())?;
@@ -550,18 +550,18 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         imports.warn(user_log);
     }
 
-    let (is_main, force_link, migration) = resolve_package_kind(
+    let (is_main, force_link) = resolve_package_kind(
         j.pkgtype.as_ref(),
         j.is_main,
         j.link.as_ref(),
         std::iter::empty(),
         path,
         is_project_owned,
-        user_log,
+        |migration| {
+            user_log.warn(migration.message);
+            Ok(())
+        },
     )?;
-    if let Some(migration) = migration {
-        user_log.warn(migration.message(path));
-    }
     let (supported_backends, supported_targets_decl_kind) =
         resolve_supported_targets(j.supported_targets.as_ref())?;
     validate_local_rules(j.rule.as_deref().unwrap_or_default())?;
@@ -606,12 +606,17 @@ fn resolve_package_kind<'a>(
     field_keys: impl Iterator<Item = (&'a str, &'a moon_pkg::Span)>,
     path: &Path,
     is_project_owned: bool,
-    user_log: &UserLog,
-) -> anyhow::Result<(bool, bool, Option<deprecated_link::Migration>)> {
+    report: impl Fn(migration::Migration) -> anyhow::Result<()>,
+) -> anyhow::Result<(bool, bool)> {
     let kind = pkgtype.map(|pkgtype| pkgtype.kind);
-    let is_main = is_main::resolve(kind, is_main, field_keys, path, is_project_owned, user_log)?;
-    let (force_link, migration) = deprecated_link::resolve(kind, is_main, link)?;
-    Ok((is_main, force_link, migration.filter(|_| is_project_owned)))
+    let (is_main, main_migration) = is_main::resolve(kind, is_main, field_keys, path)?;
+    let (force_link, link_migration) = deprecated_link::resolve(kind, is_main, link, path)?;
+    if is_project_owned {
+        for migration in [main_migration, link_migration].into_iter().flatten() {
+            report(migration)?;
+        }
+    }
+    Ok((is_main, force_link))
 }
 
 fn validate_local_rules(rules: &[MoonModRule]) -> anyhow::Result<()> {

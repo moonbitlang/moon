@@ -30,10 +30,10 @@ location and a child pointing to the second. `moon check --json` includes the
 same diagnostic and counts it once. Legacy `moon.pkg.json` field checks retain
 the error code and manifest path.
 
-When a project's `moon.pkg` uses a deprecated boolean `link`, or uses structured
-`link` without declaring a package kind, Moon reports warning 27
-(`deprecated_syntax`) at the `link` key. Package discovery emits this warning
-once across target backends. Both check JSON formats carry it even with
+Each deprecated `is-main` or boolean `link` in a project's `moon.pkg` gets
+warning 27 (`deprecated_syntax`) at its key. A structured `link` without a
+declared package kind also gets this warning. Package discovery reports each
+field once across target backends. Both check JSON formats carry it even with
 `--quiet`. The module, package, and command-line warning lists apply in that
 order. For example, `--warn-list=-27` suppresses the warning and its fix.
 A structured `link` with no explicit package kind requires the author to
