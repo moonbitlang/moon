@@ -18,7 +18,7 @@
 
 //! MSVC command construction for generated C and direct native payloads.
 
-use std::path::Path;
+use std::{ops::Range, path::Path};
 
 use super::{CCConfig, LinkerConfig, OutputType, render_link_arg};
 
@@ -26,8 +26,9 @@ use moonutil::compiler_flags::{
     CC, CCKind, MsvcCrtPolicy, NativeAllocator, Toolchain, WINDOWS_MSVC_C_STANDARD_FLAG,
     WINDOWS_MSVC_DEFAULT_LIBS, WINDOWS_MSVC_STATIC_RUNTIME_FLAG,
 };
+use moonutil::shlex::join_windows;
 
-use crate::model::NativeLinkArg;
+use crate::{build_lower::native_response_file::response_args, model::NativeLinkArg};
 
 const CLANG_MSVC_STATIC_RUNTIME_FLAG: &str = "-fms-runtime-lib=static";
 
@@ -135,6 +136,21 @@ pub(in crate::build_lower) fn link_executable_command(
     command
 }
 
+/// CL forwards only the remainder of the current command-file line after
+/// `/link`. Preserve that boundary when part of the invocation stays inline.
+pub(in crate::build_lower) fn link_response_file(args: &[String]) -> (Range<usize>, String) {
+    let last_inline = args
+        .iter()
+        .rposition(|arg| arg.starts_with('@') || arg.contains(['\r', '\n']));
+    // Keep /link on the command line if later arguments must stay there too.
+    let range = response_args(args, |i, arg| {
+        arg.contains(['\r', '\n'])
+            || (last_inline.is_some_and(|last| i < last) && matches!(arg, "/link" | "-link"))
+    });
+    let line = join_windows(args[range.clone()].iter().map(String::as_str));
+    (range, format!("\u{feff}{line}"))
+}
+
 pub(super) fn add_linker_specific_flags(cc: &CC, buf: &mut Vec<String>) {
     if cc.uses_msvc_cli() {
         buf.push("/nologo".to_string());
@@ -212,6 +228,47 @@ mod tests {
                 ("LIB".to_string(), "crt/lib;sdk/lib".to_string()),
             ],
         })
+    }
+
+    #[test]
+    fn cl_keeps_driver_operands_together_and_forwards_linker_arguments() {
+        let args = [
+            "a b.obj",
+            "/I",
+            "include dir",
+            "/link",
+            "/LIBPATH:库 with spaces",
+            "foo.lib",
+        ]
+        .map(String::from);
+        let (range, text) = link_response_file(&args);
+        assert_eq!(range, 0..args.len());
+        assert_eq!(
+            text,
+            "\u{feff}\"a b.obj\" /I \"include dir\" /link \"/LIBPATH:库 with spaces\" foo.lib"
+        );
+    }
+
+    #[test]
+    fn user_response_files_remain_at_their_original_level() {
+        use crate::build_lower::{LoweredCommandExecution, RESPONSE_FILE_THRESHOLD};
+
+        let long = "x".repeat(RESPONSE_FILE_THRESHOLD);
+        let args = ["cl", "@compile.rsp", "/link", &long, "a b.lib", "@more.rsp"].map(String::from);
+        let cmd = super::super::lower_link_response_file(
+            fake_msvc_toolchain().cc(),
+            args.to_vec().into(),
+            Path::new("out.exe"),
+        );
+        let LoweredCommandExecution::ResponseFile { command, file } = cmd.execution() else {
+            panic!("expected the long linker arguments to move to the response file")
+        };
+        assert_eq!(cmd.args(), args);
+        assert_eq!(
+            moonutil::shlex::split_native(command),
+            ["cl", "@compile.rsp", "/link", "@out.exe.rsp", "@more.rsp"]
+        );
+        assert_eq!(file.content, format!("\u{feff}{long} \"a b.lib\""));
     }
 
     #[test]

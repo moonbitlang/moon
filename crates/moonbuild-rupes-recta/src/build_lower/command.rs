@@ -27,6 +27,7 @@ use super::compiler::{
     CmdlineAbstraction, MoonArchive,
     native::{ArchiverConfig, make_archiver_command},
 };
+use super::native_response_file;
 use crate::execution_plan::LoweredCommand;
 
 /// Command data produced by action-specific lowering before common execution
@@ -84,6 +85,7 @@ impl BuildCommand {
             &archive_arg,
             compiler_paths,
         );
+        let archiver_arg_count = command.commandline.args().len() - 1;
         if cc.archiver_updates_existing_archive() {
             let wrapped = MoonArchive {
                 output: archive.into(),
@@ -94,6 +96,13 @@ impl BuildCommand {
             command.extra_inputs.push(PathBuf::from(&cc.ar_path));
             command.commandline = wrapped.into();
         }
+        let first_arg = command.commandline.args().len() - archiver_arg_count;
+        command.commandline = native_response_file::lower_archive(
+            command.commandline,
+            first_arg,
+            archive,
+            cc.ar_kind,
+        );
         command.with_msvc_env(toolchain)
     }
 
@@ -186,7 +195,7 @@ mod tests {
         );
     }
 
-    fn archive_with(ar_kind: ARKind, ar_path: &str) -> BuildCommand {
+    fn archive_with(ar_kind: ARKind, ar_path: &str, members: &[PathBuf]) -> BuildCommand {
         let toolchain = Toolchain::from_path_probe(CC {
             cc_kind: CCKind::Gcc,
             cc_path: "/toolchain/bin/cc".to_string(),
@@ -198,7 +207,7 @@ mod tests {
         BuildCommand::archive(
             &toolchain,
             ArchiverConfig::default(),
-            &[PathBuf::from("a.o"), PathBuf::from("b.o")],
+            members,
             Path::new("lib.a"),
             &CompilerPaths {
                 include_path: "/toolchain/include".to_string(),
@@ -209,7 +218,11 @@ mod tests {
 
     #[test]
     fn update_style_archivers_replace_the_archive() {
-        let command = archive_with(ARKind::GnuAr, "/toolchain/bin/ar");
+        let command = archive_with(
+            ARKind::GnuAr,
+            "/toolchain/bin/ar",
+            &["a.o".into(), "b.o".into()],
+        );
         // Command construction drops the Windows `\\?\` prefix from tool paths.
         let moon = dunce::simplified(&BINARIES.moonbuild).display().to_string();
         assert_eq!(
@@ -234,8 +247,44 @@ mod tests {
     }
 
     #[test]
+    fn oversized_archive_shortens_the_outer_process_and_preserves_all_members() {
+        let members: Vec<_> = (0..1000)
+            .map(|i| PathBuf::from(format!("object directory/档案 member {i:04}.o")))
+            .collect();
+        for (kind, tool) in [(ARKind::GnuAr, "ar"), (ARKind::MsvcLib, "lib.exe")] {
+            let action = archive_with(kind, tool, &members);
+            let command = action.commandline;
+            let LoweredCommandExecution::ResponseFile {
+                command: launch,
+                file,
+            } = command.execution()
+            else {
+                panic!("{tool} should use a response file")
+            };
+            let args = command.args();
+            let tool_index = args
+                .iter()
+                .position(|arg| arg == tool)
+                .expect("the logical command contains the real archiver");
+            let mut expected = args[..=tool_index].to_vec();
+            expected.push("@lib.a.rsp".into());
+            assert_eq!(moonutil::shlex::split_native(launch), expected);
+            assert_eq!(file.path, Path::new("lib.a.rsp"));
+            assert_eq!(
+                args.last().expect("archive member"),
+                "object directory/档案 member 0999.o"
+            );
+            assert!(file.content.contains("档案 member 0999.o"));
+        }
+    }
+
+    #[test]
     fn recreating_archivers_run_directly() {
-        let command = archive_with(ARKind::AppleLibtool, "/toolchain/bin/libtool");
+        let command = archive_with(
+            ARKind::AppleLibtool,
+            "/toolchain/bin/libtool",
+            &["a.o".into(), "b.o".into()],
+        );
         assert_eq!(
             command.commandline.args(),
             [
