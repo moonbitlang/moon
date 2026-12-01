@@ -18,8 +18,10 @@
 
 use super::MoonBuildCli;
 use crate::cli::UniversalFlags;
-use clap::{Arg, Command, CommandFactory};
+use crate::run::{ExecutionMode, command_for};
+use clap::{Arg, ArgAction, Command, CommandFactory, ValueHint};
 use clap_complete::{Shell, generate};
+use serde::Deserialize;
 use std::io::{self, Write};
 
 /// Generate shell completion for bash/elvish/fish/pwsh/zsh to stdout
@@ -166,13 +168,84 @@ pub(super) fn gen_shellcomp(cli: &UniversalFlags, cmd: ShellCompSubCommand) -> a
     if cli.dry_run {
         anyhow::bail!("this command has no side effects, dry run is not needed.")
     }
-    generate_shell_completion(cmd.shell, io::stdout());
+    generate_shell_completion(cmd.shell, io::stdout(), read_new_completion());
     Ok(0)
 }
 
-fn generate_shell_completion(shell: Shell, mut writer: impl Write) {
+fn generate_shell_completion(shell: Shell, mut writer: impl Write, new: Option<NewCompletionSpec>) {
     let mut moon = adjust_shell_completion_command(MoonBuildCli::command());
+    if let Some(spec) = new {
+        moon = moon.mut_subcommand("new", |cmd| spec.into_command(cmd));
+    }
     generate(shell, &mut moon, "moon", &mut writer);
+}
+
+#[derive(Deserialize)]
+struct NewCompletionSpec {
+    version: String,
+    destination: String,
+    options: Vec<NewCompletionOption>,
+}
+
+#[derive(Deserialize)]
+struct NewCompletionOption {
+    long: String,
+    short: Option<char>,
+    about: String,
+    value: CompletionValue,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CompletionValue {
+    Flag,
+    Text,
+    Directory,
+}
+
+impl NewCompletionSpec {
+    fn into_command(self, original: Command) -> Command {
+        let mut cmd = Command::new(original.get_name().to_owned())
+            .about(original.get_about().cloned().unwrap_or_default())
+            .version(self.version)
+            .arg(
+                Arg::new(self.destination)
+                    .required(true)
+                    .value_hint(ValueHint::DirPath),
+            );
+        for option in self.options {
+            let arg = Arg::new(option.long.clone())
+                .long(option.long)
+                .help(option.about);
+            let mut arg = match option.value {
+                CompletionValue::Flag => arg.action(ArgAction::SetTrue),
+                CompletionValue::Text => arg.value_hint(ValueHint::Other),
+                CompletionValue::Directory => arg.value_hint(ValueHint::DirPath),
+            };
+            if let Some(short) = option.short {
+                arg = arg.short(short);
+            }
+            cmd = cmd.arg(arg);
+        }
+        cmd
+    }
+}
+
+// Completion metadata is optional. Older SDKs may lack the generator or reject
+// the query; the rest of Moon's completion script is still useful in that case.
+fn read_new_completion() -> Option<NewCompletionSpec> {
+    let generator = super::new::generator_path();
+    if !generator.is_file() {
+        return None;
+    }
+    let output = command_for(ExecutionMode::MoonRun, &generator, None)
+        .arg("--completion-spec")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
 }
 
 fn adjust_shell_completion_command(cmd: Command) -> Command {
@@ -279,7 +352,7 @@ mod tests {
 
     fn render_shell_completion(shell: Shell) -> String {
         let mut output = Vec::new();
-        generate_shell_completion(shell, &mut output);
+        generate_shell_completion(shell, &mut output, None);
         String::from_utf8(output).expect("shell completion should be valid UTF-8")
     }
 
