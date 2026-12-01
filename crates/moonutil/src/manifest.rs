@@ -18,6 +18,7 @@
 
 use std::{
     ffi::OsStr,
+    fmt,
     fs::File,
     io::BufWriter,
     path::{Path, PathBuf},
@@ -47,6 +48,48 @@ use package::{
 
 pub use crate::module::{MoonMod, MoonModJSON, MoonModRule, convert_module_to_mod_json};
 pub use crate::package::{MoonPkg, MoonPkgJSON, SupportedTargetsDeclKind};
+
+/// A manifest field validation error with the declarations involved in the check.
+#[derive(Debug, thiserror::Error)]
+pub struct ManifestFieldError {
+    pub error_code: u32,
+    pub message: String,
+    pub path: PathBuf,
+    /// Keys and their spans in source order. Legacy JSON provides no key spans.
+    pub declarations: Vec<(String, moon_pkg::Span)>,
+    /// The DSL text these spans refer to, retained only for a failed field check.
+    pub source_text: Option<Box<str>>,
+}
+
+impl ManifestFieldError {
+    /// Discovery and planning add context before a command receives the error.
+    pub fn in_chain(error: &anyhow::Error) -> Option<&Self> {
+        error.chain().find_map(|cause| cause.downcast_ref())
+    }
+}
+
+impl fmt::Display for ManifestFieldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "[E{:04}] {} in {}.",
+            self.error_code,
+            self.message,
+            self.path.display(),
+        )?;
+        for (key, span) in &self.declarations {
+            let start = span.loc.start;
+            write!(
+                f,
+                "\n  `{key}` at {}:{}:{}",
+                self.path.display(),
+                start.line,
+                start.column,
+            )?;
+        }
+        Ok(())
+    }
+}
 
 /// Unknown fields are captured by Serde's `flatten` on each configuration object.
 /// Format only their keys: the value of an unknown option is opaque to Moon.

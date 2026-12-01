@@ -499,9 +499,17 @@ fn run_check_json(
             accumulator,
         },
         Err(error) => {
-            accumulator.error(format!("{error:#}"));
+            let exit_code =
+                if let Some(field) = moonutil::manifest::ManifestFieldError::in_chain(&error) {
+                    accumulator.diagnostics.push(field.into());
+                    accumulator.diagnostic_errors += 1;
+                    1
+                } else {
+                    accumulator.error(format!("{error:#}"));
+                    CHECK_JSON_ERROR_EXIT_CODE
+                };
             CheckJsonOutcome {
-                exit_code: CHECK_JSON_ERROR_EXIT_CODE,
+                exit_code,
                 accumulator,
             }
         }
@@ -795,7 +803,18 @@ fn run_check_normal_internal(
         )
     };
     if cmd.watch {
-        watching(run_once, &dirs.source_dir, watch_ignored_subtree)
+        watching(
+            || {
+                super::runtime::report_manifest_failure(
+                    run_once(),
+                    cmd.build_flags.output_style(),
+                    output,
+                    WatchOutput::default(),
+                )
+            },
+            &dirs.source_dir,
+            watch_ignored_subtree,
+        )
     } else {
         run_once().map(|output| if output.ok { 0 } else { 1 })
     }

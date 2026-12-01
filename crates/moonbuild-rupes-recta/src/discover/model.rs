@@ -430,12 +430,13 @@ pub enum DiscoverError {
 
     #[error(
         "Unable to read `moon.pkg` for module '{module}' package '{package}' \
-        at path '{path}', error: {inner}"
+        at path '{path}'"
     )]
     CantReadPackageFile {
         module: ModuleSource,
         package: PackagePath,
         path: PathBuf,
+        #[source]
         inner: anyhow::Error,
     },
 

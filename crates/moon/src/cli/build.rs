@@ -211,7 +211,18 @@ fn run_build_internal(
     let f = |watch: bool| run_build_rr(cli, cmd, dirs, watch, selected_target_backend, output);
 
     if cmd.watch {
-        watching(|| f(true), &dirs.source_dir, &dirs.target_dir)
+        watching(
+            || {
+                super::runtime::report_manifest_failure(
+                    f(true),
+                    cmd.build_flags.output_style(),
+                    output,
+                    WatchOutput::default(),
+                )
+            },
+            &dirs.source_dir,
+            &dirs.target_dir,
+        )
     } else {
         f(false).map(|output| if output.ok { 0 } else { 1 })
     }

@@ -19,6 +19,59 @@
 use super::*;
 
 #[test]
+fn conflicting_package_fields_reach_terminal_and_json() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/conflict\"\n").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        "pkgtype(kind: \"library\")\r\noptions(\"猫\": false, is_main: true)\r\n",
+    )
+    .unwrap();
+    let report = moon_cmd(&dir)
+        .args(["check", "--json", "--quiet"])
+        .assert()
+        .failure()
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    assert_eq!(report["summary"]["diagnostic_errors"], 1);
+    assert_eq!(report["messages"], serde_json::json!([]));
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic["error_code"], 5000);
+    assert_eq!(diagnostic["level"], "error");
+    assert_eq!(diagnostic["loc"], "1:1-1:8");
+    assert_eq!(diagnostic["children"][0]["loc"], "2:21-2:28");
+    let stream = moon_cmd(&dir)
+        .args(["check", "--output-json", "--quiet"])
+        .assert()
+        .failure()
+        .stderr_eq("");
+    assert_eq!(
+        &serde_json::from_slice::<serde_json::Value>(&stream.get_output().stdout).unwrap(),
+        diagnostic
+    );
+    moon_cmd(&dir)
+        .args(["check", "--quiet"])
+        .assert()
+        .code(1)
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+[E5000] Error: `pkgtype(kind: "library")` conflicts with `is-main: true`
+   ╭─[ [..]moon.pkg:1:1 ]
+   │
+ 1 │ pkgtype(kind: "library")
+   │ ───┬───[..]
+   │    ╰───── `pkgtype` declared here
+ 2 │ options("猫": false, is_main: true)
+   │                      ───┬───[..]
+   │                         ╰───── `is_main` declared here
+───╯
+
+"#]]);
+}
+
+#[test]
 fn manifest_diagnostics_reach_build_commands() {
     let dir = TestDir::new_empty();
     std::fs::write(
@@ -75,7 +128,9 @@ Error: Failed to calculate build plan
 
 Caused by:
     0: Failed when discovering packages
-    1: Unable to read `moon.pkg` for module 'test/diagnostics@0.0.0 (local [..])' package '' at path '[..]', error: `warnings` in moon.pkg must be a string
+    1: Unable to read `moon.pkg` for module 'test/diagnostics@0.0.0 (local [..])' package '' at path '[..]'
+    2: `warnings` in moon.pkg must be a string
+    3: invalid type: integer `123`, expected a string
 
 "#]]);
 }

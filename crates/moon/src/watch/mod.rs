@@ -31,6 +31,7 @@ use std::time::Duration;
 use tracing::{debug, error, info, trace, warn};
 
 /// The output of a watch run
+#[derive(Default)]
 pub(crate) struct WatchOutput {
     /// Whether the run was successful
     pub ok: bool,

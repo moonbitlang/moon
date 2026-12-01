@@ -24,9 +24,11 @@ use std::{
 
 use anyhow::Context;
 use clap::CommandFactory;
+use moonbuild::execution::{JsonBuildDiagnostic, OutputStyle, render_manifest_field_error};
 use moonutil::{
     command_output::CommandOutput,
-    user_log::{UserLog, UserLogCapture, user_log_level},
+    manifest::ManifestFieldError,
+    user_log::{UserLogCapture, user_log_level},
 };
 use tracing_subscriber::{Layer, layer::SubscriberExt};
 
@@ -127,12 +129,12 @@ fn run_moonx(invocation: super::moonx::MoonxInvocation) -> i32 {
     // standalone or registry preparation, then returns the final program as a
     // process action.
     let verbose = invocation.verbose;
-    let user_log = UserLog::new(user_log_level(verbose, !verbose));
-    let result = super::moonx::prepare(invocation, &user_log).and_then(process::execute);
-    match result {
+    let output = CommandOutput::new(user_log_level(verbose, !verbose));
+    let result = super::moonx::prepare(invocation, output.user_log()).and_then(process::execute);
+    match report_manifest_failure(result, OutputStyle::Fancy, &output, 1) {
         Ok(code) => code,
         Err(error) => {
-            user_log.error(format!("{error:?}"));
+            output.user_log().error(format!("{error:?}"));
             INTERNAL_ERROR_EXIT_CODE
         }
     }
@@ -186,19 +188,53 @@ fn run_moon(mut invocation: MoonInvocation) -> i32 {
         return finish_json(&output, capture, outcome);
     }
 
-    let result = dispatch(
-        invocation.flags,
-        *command.expect("human output should retain its parsed command"),
-        &output,
-    );
+    let command = *command.expect("human output should retain its parsed command");
+    let style = match &command {
+        MoonBuildSubcommands::Build(cmd) => cmd.build_flags.output_style(),
+        MoonBuildSubcommands::Check(cmd) => cmd.build_flags.output_style(),
+        MoonBuildSubcommands::Test(cmd) => cmd.build_flags.output_style(),
+        MoonBuildSubcommands::Bench(cmd) => cmd.build_flags.output_style(),
+        MoonBuildSubcommands::Run(cmd) => cmd.build_flags.output_style(),
+        MoonBuildSubcommands::Bundle(cmd) => cmd.build_flags.output_style(),
+        MoonBuildSubcommands::Prove(cmd) => cmd.to_build_flags().output_style(),
+        _ => OutputStyle::Fancy,
+    };
+    let result = dispatch(invocation.flags, command, &output);
     drop(trace_guard);
-    match result.and_then(process::execute) {
+    match report_manifest_failure(result.and_then(process::execute), style, &output, 1) {
         Ok(code) => code,
         Err(error) => {
             output.user_log().error(format!("{error:?}"));
             INTERNAL_ERROR_EXIT_CODE
         }
     }
+}
+
+/// A manifest field error already explains why this command (or watch iteration) failed.
+pub(super) fn report_manifest_failure<T>(
+    result: anyhow::Result<T>,
+    style: OutputStyle,
+    output: &CommandOutput,
+    failure: T,
+) -> anyhow::Result<T> {
+    result.or_else(|error| {
+        let Some(field) = ManifestFieldError::in_chain(&error) else {
+            return Err(error);
+        };
+        match style {
+            OutputStyle::Fancy => {
+                let stderr = std::io::stderr().lock();
+                render_manifest_field_error(field, stderr.is_terminal(), stderr)?;
+            }
+            OutputStyle::Raw => output.user_log().error(field.to_string()),
+            OutputStyle::Json => output.write_result(|writer| -> anyhow::Result<()> {
+                serde_json::to_writer(&mut *writer, &JsonBuildDiagnostic::from(field).value)?;
+                writeln!(writer)?;
+                Ok(())
+            })?,
+        }
+        Ok(failure)
+    })
 }
 
 fn finish_bootstrap_error(
