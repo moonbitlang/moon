@@ -26,6 +26,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::sync::Arc;
 
+use super::native::NativeSpawn;
 #[cfg(windows)]
 use super::os;
 use super::os::Executable;
@@ -51,18 +52,6 @@ pub(super) struct SpawnRequest {
     pub(super) options: SpawnOptions,
     pub(super) stdio: [Option<ResourceRef>; 3],
     pub(super) cwd: Option<OsString>,
-}
-
-#[derive(Debug)]
-pub(super) struct NativeSpawn {
-    // Keep the original argv/command line: lookup must not rewrite guest argv0
-    // or change the lexical request that the process policy authorized.
-    pub(super) request: SpawnRequest,
-    // Runtime stdio Resources borrow descriptors. Pin their owner even if
-    // HostProcess is released between preparation and native execution.
-    pub(super) _stdio_owner: Arc<Stdio>,
-    pub(super) executable: Executable,
-    pub(super) policy_inheritance: Option<crate::policy::Policy>,
 }
 
 pub(super) enum PreparedSpawn {
@@ -162,16 +151,16 @@ impl HostProcess {
                 },
             );
             request.configure_stdio(&self.stdio)?;
-            return Ok(PreparedSpawn::Native(Box::new(NativeSpawn {
+            return Ok(PreparedSpawn::Native(Box::new(NativeSpawn::new(
                 request,
-                _stdio_owner: Arc::clone(&self.stdio),
+                Arc::clone(&self.stdio),
                 executable,
-                policy_inheritance: if inherits_policy {
+                if inherits_policy {
                     self.policy_inheritance.clone()
                 } else {
                     None
                 },
-            })));
+            ))));
         }
 
         #[cfg(unix)]
@@ -258,27 +247,12 @@ impl HostProcess {
         };
         request.configure_stdio(&self.stdio)?;
         if let Some(context) = &self.context {
-            #[cfg(unix)]
-            let spawn = super::moon::Spawn::unix(
+            let spawn = super::moon::Spawn::prepare(
                 context.clone(),
-                request.path,
+                request,
                 plan,
-                request.args,
-                request.env,
-                request.stdio,
-                request.cwd,
-                request.options,
-                self.policy_inheritance.clone(),
-            )?;
-            #[cfg(windows)]
-            let spawn = super::moon::Spawn::windows(
-                context.clone(),
-                plan,
+                #[cfg(windows)]
                 arguments,
-                request.env,
-                request.stdio,
-                request.cwd,
-                request.options,
                 self.policy_inheritance.clone(),
             )?;
             return Ok(PreparedSpawn::Moon(Box::new(spawn)));
@@ -293,16 +267,16 @@ impl HostProcess {
             Executable::Prepared(os::lookup::select_image(&plan).map_err(io_error)?),
             is_policy_recipient(&arguments[0]),
         );
-        Ok(PreparedSpawn::Native(Box::new(NativeSpawn {
+        Ok(PreparedSpawn::Native(Box::new(NativeSpawn::new(
             request,
-            _stdio_owner: Arc::clone(&self.stdio),
+            Arc::clone(&self.stdio),
             executable,
-            policy_inheritance: if inherits_policy {
+            if inherits_policy {
                 self.policy_inheritance.clone()
             } else {
                 None
             },
-        })))
+        ))))
     }
 }
 

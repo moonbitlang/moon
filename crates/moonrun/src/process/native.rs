@@ -19,131 +19,177 @@
 //! Native process workers: materialize authority transfer, retain Resource
 //! owners, bracket cancellation, and publish results through the async contract.
 
+#[cfg(test)]
+use super::SpawnOptions;
+use super::os;
 use super::os::Executable;
-use super::{SpawnOptions, os};
+use super::spawn::SpawnRequest;
 use crate::async_host::{AsyncHostError, AsyncHostResult};
 use crate::policy::Policy;
 #[cfg(any(windows, target_os = "linux"))]
 use crate::resource::Resource;
 use crate::resource::{ResourcePublication, ResourceRef};
+use crate::runtime::Stdio;
 #[cfg(unix)]
 use crate::thread_pool::with_cancellable_region;
 use crate::upstream::ported_fns;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
+#[cfg(test)]
+use std::ffi::OsString;
 #[cfg(target_os = "linux")]
 use std::os::fd::IntoRawFd;
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, AsRawSocket, IntoRawHandle};
+use std::sync::Arc;
+
+#[derive(Debug)]
+pub(super) struct NativeSpawn {
+    // Keep the original argv/command line: lookup must not rewrite guest argv0
+    // or change the lexical request that the process policy authorized.
+    request: SpawnRequest,
+    // Runtime stdio Resources borrow descriptors. Pin their owner even if
+    // HostProcess is released between preparation and native execution.
+    stdio_owner: Arc<Stdio>,
+    executable: Executable,
+    policy_inheritance: Option<Policy>,
+}
+
+impl NativeSpawn {
+    pub(super) fn new(
+        request: SpawnRequest,
+        stdio_owner: Arc<Stdio>,
+        executable: Executable,
+        policy_inheritance: Option<Policy>,
+    ) -> Self {
+        Self {
+            request,
+            stdio_owner,
+            executable,
+            policy_inheritance,
+        }
+    }
+}
 
 ported_fns! {
-    #[ported(runtime = "thread_pool.c", original = "spawn_job_worker")]
-    #[allow(clippy::too_many_arguments)]
-    #[cfg(unix)]
-    pub(super) fn run_spawn_job_unix(
-        executable: Executable,
-        args: Vec<OsString>,
-        mut env: Vec<OsString>,
-        stdio: [Option<ResourceRef>; 3],
-        cwd: Option<OsString>,
-        options: SpawnOptions,
-        policy_inheritance: Option<Policy>,
-        result: &mut Option<ResourcePublication>,
-    ) -> AsyncHostResult<i64> {
-        // Transfer creation belongs to worker execution: its temporary-storage
-        // errors must be reported before creating an OS child.
-        let transfer = policy_inheritance
-            .map(|policy| policy.open_transfer())
-            .transpose()
-            .map_err(policy_transfer_error)?;
-        let transfer_fd = transfer.as_ref().map(|file| {
-            // SAFETY: PolicyTransfer owns this open fd and stays alive
-            // through spawn. Its public interface exposes only AsRawFd.
-            unsafe { BorrowedFd::borrow_raw(file.as_raw_fd()) }
-        });
-        let inherited = transfer_fd.map(os::duplicate_inherited_file).transpose()?;
-        if let Some(file) = &inherited {
-            super::environment::overwrite(
-                &mut env,
-                OsStr::new(moonutil::constants::MOONRUN_INHERITED_POLICY),
-                OsStr::new(&file.as_raw_fd().to_string()),
-            );
+    impl NativeSpawn {
+        #[ported(runtime = "thread_pool.c", original = "spawn_job_worker")]
+        #[cfg(unix)]
+        pub(super) fn run(self, result: &mut Option<ResourcePublication>) -> AsyncHostResult<i64> {
+            let Self {
+                request,
+                stdio_owner: _stdio_owner,
+                executable,
+                policy_inheritance,
+            } = self;
+            let SpawnRequest {
+                args,
+                mut env,
+                stdio,
+                cwd,
+                options,
+                ..
+            } = request;
+            // Transfer creation belongs to worker execution: its temporary-storage
+            // errors must be reported before creating an OS child.
+            let transfer = policy_inheritance
+                .map(|policy| policy.open_transfer())
+                .transpose()
+                .map_err(policy_transfer_error)?;
+            let transfer_fd = transfer.as_ref().map(|file| {
+                // SAFETY: PolicyTransfer owns this open fd and stays alive
+                // through spawn. Its public interface exposes only AsRawFd.
+                unsafe { BorrowedFd::borrow_raw(file.as_raw_fd()) }
+            });
+            let inherited = transfer_fd.map(os::duplicate_inherited_file).transpose()?;
+            if let Some(file) = &inherited {
+                super::environment::overwrite(
+                    &mut env,
+                    OsStr::new(moonutil::constants::MOONRUN_INHERITED_POLICY),
+                    OsStr::new(&file.as_raw_fd().to_string()),
+                );
+            }
+            let mut files = [None; 3];
+            for (slot, resource) in files.iter_mut().zip(&stdio) {
+                *slot = resource
+                    .as_ref()
+                    .map(|resource| resource.as_file().map(|file| file.as_raw_fd()))
+                    .transpose()?;
+            }
+            let child = os::spawn(os::Spawn {
+                executable,
+                args,
+                env,
+                stdio: files,
+                cwd,
+                child_signal_mask: options.child_signal_mask,
+                inherited: transfer_fd.zip(inherited.as_ref().map(AsFd::as_fd)),
+            })?;
+            #[cfg(target_os = "linux")]
+            if let Some(handle) = child.handle {
+                *result = Some(ResourcePublication::Unpublished(Resource::new(
+                    handle.into_raw_fd(),
+                )));
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = result;
+            Ok(i64::from(child.pid))
         }
-        let mut files = [None; 3];
-        for (slot, resource) in files.iter_mut().zip(&stdio) {
-            *slot = resource
+
+        #[ported(runtime = "thread_pool.c", original = "spawn_job_worker")]
+        #[cfg(windows)]
+        pub(super) fn run(self, result: &mut Option<ResourcePublication>) -> AsyncHostResult<i64> {
+            let Self {
+                request,
+                stdio_owner: _stdio_owner,
+                executable,
+                policy_inheritance,
+            } = self;
+            let SpawnRequest {
+                command_line,
+                mut env,
+                stdio,
+                cwd,
+                options,
+            } = request;
+            let transfer = policy_inheritance
+                .map(|policy| policy.open_transfer())
+                .transpose()
+                .map_err(policy_transfer_error)?;
+            let inherited = transfer
                 .as_ref()
-                .map(|resource| resource.as_file().map(|file| file.as_raw_fd()))
+                .map(|file| os::duplicate_inheritable_handle(file.as_raw_handle()))
                 .transpose()?;
-        }
-        let child = os::spawn(os::Spawn {
-            executable,
-            args,
-            env,
-            stdio: files,
-            cwd,
-            child_signal_mask: options.child_signal_mask,
-            inherited: transfer_fd.zip(inherited.as_ref().map(AsFd::as_fd)),
-        })?;
-        #[cfg(target_os = "linux")]
-        if let Some(handle) = child.handle {
+            if let Some(handle) = &inherited {
+                super::environment::overwrite(
+                    &mut env,
+                    OsStr::new(moonutil::constants::MOONRUN_INHERITED_POLICY),
+                    OsStr::new(&(handle.as_raw_handle() as usize).to_string()),
+                );
+            }
+            let mut handles = [None; 3];
+            for (slot, resource) in handles.iter_mut().zip(&stdio) {
+                *slot = resource.as_deref().map(spawn_stdio_handle).transpose()?;
+            }
+            let child = os::spawn(
+                executable,
+                command_line,
+                env,
+                handles,
+                cwd,
+                options,
+                inherited.as_ref().map(AsRawHandle::as_raw_handle),
+            )?;
             *result = Some(ResourcePublication::Unpublished(Resource::new(
-                handle.into_raw_fd(),
+                child.handle.into_raw_handle(),
             )));
+            Ok(i64::from(child.pid))
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = result;
-        Ok(i64::from(child.pid))
     }
+}
 
-    #[ported(runtime = "thread_pool.c", original = "spawn_job_worker")]
-    #[allow(clippy::too_many_arguments)]
-    #[cfg(windows)]
-    pub(super) fn run_spawn_job_windows(
-        executable: Executable,
-        command_line: OsString,
-        mut env: Vec<u16>,
-        stdio: [Option<ResourceRef>; 3],
-        cwd: Option<OsString>,
-        options: SpawnOptions,
-        policy_inheritance: Option<Policy>,
-        result: &mut Option<ResourcePublication>,
-    ) -> AsyncHostResult<i64> {
-        let transfer = policy_inheritance
-            .map(|policy| policy.open_transfer())
-            .transpose()
-            .map_err(policy_transfer_error)?;
-        let inherited = transfer
-            .as_ref()
-            .map(|file| os::duplicate_inheritable_handle(file.as_raw_handle()))
-            .transpose()?;
-        if let Some(handle) = &inherited {
-            super::environment::overwrite(
-                &mut env,
-                OsStr::new(moonutil::constants::MOONRUN_INHERITED_POLICY),
-                OsStr::new(&(handle.as_raw_handle() as usize).to_string()),
-            );
-        }
-        let mut handles = [None; 3];
-        for (slot, resource) in handles.iter_mut().zip(&stdio) {
-            *slot = resource.as_deref().map(spawn_stdio_handle).transpose()?;
-        }
-        let child = os::spawn(
-            executable,
-            command_line,
-            env,
-            handles,
-            cwd,
-            options,
-            inherited.as_ref().map(AsRawHandle::as_raw_handle),
-        )?;
-        *result = Some(ResourcePublication::Unpublished(Resource::new(
-            child.handle.into_raw_handle(),
-        )));
-        Ok(i64::from(child.pid))
-    }
-
+ported_fns! {
     #[ported(runtime = "thread_pool.c", original = "wait_for_process_job_worker")]
     pub(super) fn run_wait_for_process_job(
         handle: Option<ResourceRef>,
@@ -235,8 +281,63 @@ fn last_native_errno() -> i32 {
 }
 
 #[cfg(test)]
-mod policy_transfer_error_tests {
+mod policy_tests {
     use super::*;
+
+    #[test]
+    fn direct_moonx_and_moonrun_invocations_prepare_policy_inheritance() {
+        use crate::process::HostProcess;
+        use crate::process::spawn::PreparedSpawn;
+        use crate::runtime::{Env, WorkingDirectory};
+
+        let directory = tempfile::tempdir().unwrap();
+        let environment =
+            Env::owned([("PATH".into(), directory.path().as_os_str().to_owned())]).unwrap();
+        let (policy, _) =
+            crate::policy::load_json(br#"{"process":{"spawn":true}}"#, &environment).unwrap();
+        let process = HostProcess::new(
+            Some(policy),
+            Arc::new(WorkingDirectory::Fixed(directory.path().to_owned())),
+            Arc::new(Stdio::Ambient),
+            None,
+            Arc::new(environment),
+        );
+        for program in ["moonx", "moonrun", "moon"] {
+            #[cfg(windows)]
+            std::fs::copy(
+                std::env::current_exe().unwrap(),
+                directory.path().join(format!("{program}.exe")),
+            )
+            .unwrap();
+            let request = SpawnRequest {
+                #[cfg(unix)]
+                path: program.into(),
+                // Native Unix argv0 is independent of the executable request.
+                #[cfg(unix)]
+                args: vec!["moonx".into()],
+                #[cfg(unix)]
+                env: vec!["MOONRUN_INHERITED_POLICY=guest".into()],
+                #[cfg(windows)]
+                command_line: program.into(),
+                #[cfg(windows)]
+                env: vec![0, 0],
+                stdio: [None, None, None],
+                cwd: None,
+                options: SpawnOptions {
+                    #[cfg(unix)]
+                    child_signal_mask: unsafe { std::mem::zeroed() },
+                    #[cfg(windows)]
+                    no_console_window: false,
+                    #[cfg(windows)]
+                    is_orphan: false,
+                },
+            };
+            let PreparedSpawn::Native(spawn) = process.prepare_spawn(request).unwrap() else {
+                panic!("expected native spawn")
+            };
+            assert_eq!(spawn.policy_inheritance.is_some(), program != "moon");
+        }
+    }
 
     #[test]
     fn preserves_native_errors_for_the_spawn_job() {
@@ -284,16 +385,20 @@ mod tests {
     ) -> AsyncHostResult<i64> {
         let mut child_signal_mask = unsafe { std::mem::zeroed() };
         assert_eq!(unsafe { libc::sigemptyset(&mut child_signal_mask) }, 0);
-        run_spawn_job_unix(
+        NativeSpawn::new(
+            SpawnRequest {
+                path: args[0].clone(),
+                args,
+                env: vec!["PATH=/not-the-frozen-search-path".into()],
+                stdio: [None, None, None],
+                cwd: Some(cwd.as_os_str().to_owned()),
+                options: SpawnOptions { child_signal_mask },
+            },
+            Arc::new(Stdio::Ambient),
             executable,
-            args,
-            vec!["PATH=/not-the-frozen-search-path".into()],
-            [None, None, None],
-            Some(cwd.as_os_str().to_owned()),
-            SpawnOptions { child_signal_mask },
             None,
-            &mut None,
         )
+        .run(&mut None)
     }
 
     #[test]
@@ -494,19 +599,22 @@ mod windows_tests {
                 Ok(exit)
             };
             let mut result = None;
-            let actual = run_spawn_job_windows(
-                Executable::Ambient,
-                command_line,
-                vec![0, 0],
-                [None, None, None],
-                cwd,
-                SpawnOptions {
-                    no_console_window: true,
-                    is_orphan: true,
+            let actual = NativeSpawn::new(
+                SpawnRequest {
+                    command_line,
+                    env: vec![0, 0],
+                    stdio: [None, None, None],
+                    cwd,
+                    options: SpawnOptions {
+                        no_console_window: true,
+                        is_orphan: true,
+                    },
                 },
+                Arc::new(Stdio::Ambient),
+                Executable::Ambient,
                 None,
-                &mut result,
             )
+            .run(&mut result)
             .map(|_| {
                 let Some(ResourcePublication::Unpublished(process)) = result else {
                     panic!("successful spawn publishes a process handle");

@@ -26,8 +26,8 @@ use std::fs::File;
 use std::path::Path;
 use std::path::PathBuf;
 
-use super::SpawnOptions;
 use super::lookup::LookupPlan;
+use super::spawn::SpawnRequest;
 use crate::async_host::{AsyncHostError, AsyncHostResult};
 use crate::policy::Policy;
 use crate::process_tree::ProcessContext;
@@ -48,107 +48,71 @@ pub(super) struct Spawn {
 }
 
 impl Spawn {
-    #[cfg(unix)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn unix(
+    pub(super) fn prepare(
         context: ProcessContext,
-        program: OsString,
+        request: SpawnRequest,
         plan: LookupPlan,
-        args: Vec<OsString>,
-        env: Vec<OsString>,
-        stdio: [Option<ResourceRef>; 3],
-        cwd: Option<OsString>,
-        options: SpawnOptions,
+        #[cfg(windows)] mut args: Vec<OsString>,
         policy: Option<Policy>,
     ) -> AsyncHostResult<Self> {
-        use std::os::unix::ffi::{OsStrExt, OsStringExt};
-        let env = env
-            .into_iter()
-            .map(|entry| {
-                let bytes = entry.into_vec();
-                let split = bytes
-                    .iter()
-                    .position(|byte| *byte == b'=')
-                    .ok_or(AsyncHostError::Inval)?;
-                Ok((
-                    OsStr::from_bytes(&bytes[..split]).to_owned(),
-                    OsStr::from_bytes(&bytes[split + 1..]).to_owned(),
-                ))
-            })
-            .collect::<AsyncHostResult<Vec<_>>>()?;
-        // Moon selects moonx by argv[0]. Do not silently change a forged argv[0].
-        if args.first().and_then(|arg| Path::new(arg).file_name())
-            != Path::new(&program).file_name()
-        {
-            return Err(AsyncHostError::Inval);
-        }
-        let mut spawn = Self::prepare(
-            context,
-            program,
-            plan,
-            args.into_iter().skip(1).collect(),
-            env,
-            stdio,
-            cwd,
-            policy,
-        )?;
-        spawn
-            .options
-            .as_mut()
-            .unwrap()
-            .runtime
-            .preserved_child_signal_mask = Some(options.child_signal_mask);
-        Ok(spawn)
-    }
-
-    #[cfg(windows)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn windows(
-        context: ProcessContext,
-        plan: LookupPlan,
-        mut args: Vec<OsString>,
-        env: Vec<u16>,
-        stdio: [Option<ResourceRef>; 3],
-        cwd: Option<OsString>,
-        options: SpawnOptions,
-        policy: Option<Policy>,
-    ) -> AsyncHostResult<Self> {
-        use std::os::windows::ffi::OsStringExt;
-        let program = args.remove(0);
-        let env = env
-            .split(|unit| *unit == 0)
-            .take_while(|entry| !entry.is_empty())
-            .map(|entry| {
-                // Windows also carries hidden drive-directory entries (=C:=...).
-                let split = entry
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .find(|(_, unit)| **unit == b'=' as u16)
-                    .map(|(index, _)| index)
-                    .ok_or(AsyncHostError::Inval)?;
-                Ok((
-                    OsString::from_wide(&entry[..split]),
-                    OsString::from_wide(&entry[split + 1..]),
-                ))
-            })
-            .collect::<AsyncHostResult<Vec<_>>>()?;
-        let mut spawn = Self::prepare(context, program, plan, args, env, stdio, cwd, policy)?;
-        spawn.no_console_window = options.no_console_window;
-        Ok(spawn)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn prepare(
-        context: ProcessContext,
-        program: OsString,
-        plan: LookupPlan,
-        args: Vec<OsString>,
-        env: Vec<(OsString, OsString)>,
-        stdio: [Option<ResourceRef>; 3],
-        cwd: Option<OsString>,
-        policy: Option<Policy>,
-    ) -> AsyncHostResult<Self> {
+        #[cfg(unix)]
+        let (program, args, env) = {
+            use std::os::unix::ffi::{OsStrExt, OsStringExt};
+            let env = request
+                .env
+                .into_iter()
+                .map(|entry| {
+                    let bytes = entry.into_vec();
+                    let split = bytes
+                        .iter()
+                        .position(|byte| *byte == b'=')
+                        .ok_or(AsyncHostError::Inval)?;
+                    Ok((
+                        OsStr::from_bytes(&bytes[..split]).to_owned(),
+                        OsStr::from_bytes(&bytes[split + 1..]).to_owned(),
+                    ))
+                })
+                .collect::<AsyncHostResult<Vec<_>>>()?;
+            // Moon selects moonx by argv[0]. Do not silently change a forged argv[0].
+            if request
+                .args
+                .first()
+                .and_then(|arg| Path::new(arg).file_name())
+                != Path::new(&request.path).file_name()
+            {
+                return Err(AsyncHostError::Inval);
+            }
+            (
+                request.path,
+                request.args.into_iter().skip(1).collect::<Vec<_>>(),
+                env,
+            )
+        };
+        #[cfg(windows)]
+        let (program, args, env) = {
+            use std::os::windows::ffi::OsStringExt;
+            let program = args.remove(0);
+            let env = request
+                .env
+                .split(|unit| *unit == 0)
+                .take_while(|entry| !entry.is_empty())
+                .map(|entry| {
+                    // Windows also carries hidden drive-directory entries (=C:=...).
+                    let split = entry
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .find(|(_, unit)| **unit == b'=' as u16)
+                        .map(|(index, _)| index)
+                        .ok_or(AsyncHostError::Inval)?;
+                    Ok((
+                        OsString::from_wide(&entry[..split]),
+                        OsString::from_wide(&entry[split + 1..]),
+                    ))
+                })
+                .collect::<AsyncHostResult<Vec<_>>>()?;
+            (program, args, env)
+        };
         if program.as_encoded_bytes().contains(&0)
             || args.iter().any(|arg| arg.as_encoded_bytes().contains(&0))
         {
@@ -171,7 +135,7 @@ impl Spawn {
                 windows_sys::Win32::Foundation::ERROR_NOT_SUPPORTED as i32,
             ));
         }
-        let cwd = PathBuf::from(cwd.ok_or(AsyncHostError::Inval)?);
+        let cwd = PathBuf::from(request.cwd.ok_or(AsyncHostError::Inval)?);
         if cwd.as_os_str().is_empty() {
             return Err(AsyncHostError::Inval);
         }
@@ -216,7 +180,7 @@ impl Spawn {
                     ))
                 }
             };
-        let [stdin, stdout, stderr] = stdio;
+        let [stdin, stdout, stderr] = request.stdio;
         let mut run = RunOptions::default()
             .with_virtualize(true)
             .with_environment(env)
@@ -229,13 +193,17 @@ impl Spawn {
         if let Some(policy) = policy {
             run = run.with_parent_policy(policy);
         }
+        #[cfg(unix)]
+        {
+            run.runtime.preserved_child_signal_mask = Some(request.options.child_signal_mask);
+        }
         Ok(Self {
             context,
             executable,
             args,
             options: Some(run),
             #[cfg(windows)]
-            no_console_window: false,
+            no_console_window: request.options.no_console_window,
         })
     }
 
