@@ -21,6 +21,8 @@ Manifest DSL lexer and parser diagnostics use one-based lines and columns. Colum
 count Unicode scalar values. The lexer records both endpoints of each token in
 UTF-8 bytes and in line/column coordinates. Both ranges include the quotes and
 escape spelling of a string literal. EOF follows trailing whitespace and comments.
+The parsed manifest retains these spans for top-level declaration keys and direct
+keys inside `options`, including repeated declarations in source order.
 
 The optional module field `private = true` (or `"private": true` in JSON)
 requests private visibility for the published module: only authorized users may
