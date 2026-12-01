@@ -603,11 +603,9 @@ the outer `moon tool archive` invocation. The logical command shown by
 `--dry-run` retains the original argument order and all inputs.
 
 Moon uses GNU quoting for plain `clang` even when targeting the MSVC ABI. The `cl` and
-`clang-cl` drivers use Windows quoting and a UTF-8 BOM. Moon keeps driver options and
-their operands on one line so that, for example, `/I` consumes the following
-include directory. In their command files
-`/link` applies to the rest of its line, so Moon repeats it when it writes
-linker options on separate lines. User-supplied `@file` references stay on the
+`clang-cl` drivers use Windows quoting and a UTF-8 BOM. Moon writes the arguments
+in their original order on one line so `/I` can consume its directory and `/link`
+can forward the remaining arguments to the linker. User-supplied `@file` references stay on the
 command line to preserve their nesting level. With such arguments, Moon moves
 the largest contiguous group it can represent in a single response file.
 

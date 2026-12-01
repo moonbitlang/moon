@@ -139,34 +139,16 @@ pub(in crate::build_lower) fn link_executable_command(
 /// CL forwards only the remainder of the current command-file line after
 /// `/link`. Preserve that boundary when part of the invocation stays inline.
 pub(in crate::build_lower) fn link_response_file(args: &[String]) -> (Range<usize>, String) {
-    let is_link = |arg: &str| matches!(arg, "/link" | "-link");
     let last_inline = args
         .iter()
         .rposition(|arg| arg.starts_with('@') || arg.contains(['\r', '\n']));
     // Keep /link on the command line if later arguments must stay there too.
     let range = response_args(args, |i, arg| {
-        arg.contains(['\r', '\n']) || (last_inline.is_some_and(|last| i < last) && is_link(arg))
+        arg.contains(['\r', '\n'])
+            || (last_inline.is_some_and(|last| i < last) && matches!(arg, "/link" | "-link"))
     });
-    // clang-cl treats a response-file newline as an option boundary. Keep
-    // driver options with their operands, including options supplied by users.
-    let line =
-        |args: &[String]| format!("\u{feff}{}", join_windows(args.iter().map(String::as_str)));
-    let text = match args.iter().position(|arg| is_link(arg)) {
-        Some(link) if range.contains(&link) && link + 1 < range.end => {
-            let mut text = line(&args[range.start..link]);
-            if link > range.start {
-                text.push('\n');
-            }
-            for arg in &args[link + 1..range.end] {
-                text.push_str("/link ");
-                text.push_str(&join_windows(std::iter::once(arg.as_str())));
-                text.push('\n');
-            }
-            text
-        }
-        _ => line(&args[range.clone()]),
-    };
-    (range, text)
+    let line = join_windows(args[range.clone()].iter().map(String::as_str));
+    (range, format!("\u{feff}{line}"))
 }
 
 pub(super) fn add_linker_specific_flags(cc: &CC, buf: &mut Vec<String>) {
@@ -259,18 +241,12 @@ mod tests {
             "foo.lib",
         ]
         .map(String::from);
-        let driver_line = "\u{feff}\"a b.obj\" /I \"include dir\"";
-        for (args, expected) in [
-            (&args[..3], driver_line.to_owned()),
-            (
-                &args[..],
-                format!("{driver_line}\n/link \"/LIBPATH:库 with spaces\"\n/link foo.lib\n"),
-            ),
-        ] {
-            let (range, text) = link_response_file(args);
-            assert_eq!(range, 0..args.len());
-            assert_eq!(text, expected);
-        }
+        let (range, text) = link_response_file(&args);
+        assert_eq!(range, 0..args.len());
+        assert_eq!(
+            text,
+            "\u{feff}\"a b.obj\" /I \"include dir\" /link \"/LIBPATH:库 with spaces\" foo.lib"
+        );
     }
 
     #[test]
