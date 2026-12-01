@@ -344,7 +344,6 @@ fn build_wasm_file_executable_from_arg(
         let mut run_cmd = crate::run::command_for_with_moonrun_policy_source_dir(
             crate::run::ExecutionMode::MoonRun,
             &wasm_path,
-            None,
             cmd.moonrun_policy.as_deref(),
             None,
         );
@@ -581,7 +580,6 @@ fn get_run_cmd(
     let mut cmd = crate::run::command_for_with_moonrun_policy_source_dir(
         crate::run::ExecutionMode::from(build_meta.target_backend()),
         executable,
-        None,
         moonrun_policy,
         policy_source_dir,
     );
@@ -865,7 +863,6 @@ fn run_executable(
     let mut run_cmd = crate::run::command_for_with_moonrun_policy_source_dir(
         mode,
         executable.executable.as_path(),
-        None,
         moonrun_policy,
         policy_source_dir,
     );

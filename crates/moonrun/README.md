@@ -38,6 +38,20 @@ shared WASIp1 host operations.
 On Unix, guests can read the installed timezone data under a restricted policy.
 See [built-in system access](docs/dev/system-access.md) for the allowed files and operations.
 
+## Response files
+
+`moonrun @args.rsp` reads arguments from a UTF-8 text file. Write the arguments
+as on the host command line, omitting the executable name. For example:
+
+```text
+--test-args=main_test.mbt:0-2 "test program.wasm" -- "@guest argument"
+```
+
+Only the first command-line argument can expand a file. Additional command-line
+arguments follow the file's contents. A program argument such as `@guest` stays
+literal. To run a module whose filename starts with `@`, use a path such as
+`./@program.wasm`.
+
 ## Experimental IPC sessions
 
 `moonrun --daemon program.wasm` or `moonx --daemon script.mbtx` (or a registry package) shares one execution host

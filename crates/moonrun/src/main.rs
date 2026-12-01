@@ -27,7 +27,9 @@ fn main() -> anyhow::Result<()> {
     let inherited_policy = moonutil::policy_transport::PolicyTransfer::take_from_env()?
         .map(moonutil::policy_transport::PolicyTransfer::read)
         .transpose()?;
-    let matches = MoonrunCli::parse();
+    let mut argv: Vec<_> = std::env::args_os().collect();
+    moonutil::response_file::expand(&mut argv)?;
+    let matches = MoonrunCli::parse_from(argv);
     let engine_config = match matches.stack_size {
         Some(stack_size) => EngineConfig::default().with_stack_size(stack_size),
         None => EngineConfig::default(),

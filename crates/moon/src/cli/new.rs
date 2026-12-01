@@ -48,7 +48,7 @@ pub(super) fn run_new(cli: &UniversalFlags, cmd: NewSubcommand) -> anyhow::Resul
             generator.display()
         );
     }
-    let mut command = command_for(ExecutionMode::MoonRun, &generator, None);
+    let mut command = command_for(ExecutionMode::MoonRun, &generator);
     command.args(cmd.args);
     Ok(ProcessAction::Delegate(command))
 }

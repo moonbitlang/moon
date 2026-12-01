@@ -842,24 +842,23 @@ async fn run_one_test_executable(
         ctx.source_dir.join(&test.executable)
     };
 
-    let mut cmd = crate::run::command_for_with_moonrun_policy(
+    let mut prepared = super::runtime::TestCommand::new(
         crate::run::ExecutionMode::from(ctx.build_meta.target_backend()),
         &executable,
-        Some(&test.args),
+        &test.args,
         ctx.moonrun_policy.as_deref(),
-    );
-    cmd.current_dir(module_root);
+    )?;
+    let cmd = prepared.command_mut().current_dir(module_root);
     let mut cov_cap = mk_coverage_capture();
     let mut test_cap = make_test_capture();
     if ctx.user_log.is_enabled(log::Level::Info) {
-        ctx.user_log.info(crate::dry_run::format_dry_run_command(
-            &cmd,
-            &ctx.source_dir,
-        ));
+        ctx.user_log
+            .info(crate::dry_run::format_dry_run_command(cmd, &ctx.source_dir));
     }
     info!(package = %test.args.package, executable = %test.executable.display(), "launching test executable");
 
-    let exit_status = crate::run::run(&mut [&mut cov_cap, &mut test_cap], true, cmd)
+    let exit_status = prepared
+        .run(&mut [&mut cov_cap, &mut test_cap])
         .await
         .with_context(|| format!("Failed to run test for {fqn} {:?}", test.target.kind))?;
     debug!(?exit_status, "test process finished");

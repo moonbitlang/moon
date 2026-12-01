@@ -30,7 +30,7 @@ pub(super) fn prepare_artifact(
     user_log: &UserLog,
 ) -> anyhow::Result<super::process::ProcessAction> {
     let mut run_cmd =
-        crate::run::moonrun_command(artifact, None, experimental_policy, policy_source_dir, ipc);
+        crate::run::moonrun_command(artifact, experimental_policy, policy_source_dir, ipc);
     run_cmd.args(args);
 
     if user_log.is_enabled(log::Level::Info) {

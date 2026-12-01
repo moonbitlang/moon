@@ -183,7 +183,6 @@ fn run_coverage_reporter(
     let mut command = crate::run::command_for(
         crate::run::ExecutionMode::MoonRun,
         &moonutil::toolchain::bin().join("moon_cove.wasm"),
-        None,
     );
     command.current_dir(cwd).args(args);
     if dry_run {

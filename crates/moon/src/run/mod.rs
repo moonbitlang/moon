@@ -31,8 +31,7 @@ pub(crate) use runtest::{
     collect_test_invocations, collect_test_outline, perform_promotion, run_tests,
 };
 pub(crate) use runtime::{
-    ExecutionMode, command_for, command_for_with_moonrun_policy,
-    command_for_with_moonrun_policy_source_dir, moonrun_command,
+    ExecutionMode, command_for, command_for_with_moonrun_policy_source_dir, moonrun_command,
 };
 
 use std::sync::{Arc, OnceLock};

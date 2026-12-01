@@ -680,8 +680,13 @@ mod test {
             crate::run::ExecutionMode::Node,
             crate::run::ExecutionMode::Native,
         ] {
-            let command =
-                crate::run::command_for(mode, std::path::Path::new("manyfiles.test"), Some(&args));
+            let artifact = std::path::Path::new("manyfiles.test");
+            let mut prepared =
+                crate::run::runtime::TestCommand::new(mode, artifact, &args, None).unwrap();
+            let command = prepared.command_mut();
+            if matches!(mode, crate::run::ExecutionMode::MoonRun) {
+                assert_eq!(command.get_args().len(), 1, "expected a single @file");
+            }
             let argv: Vec<_> = std::iter::once(command.get_program())
                 .chain(command.get_args())
                 .map(|arg| arg.to_string_lossy())

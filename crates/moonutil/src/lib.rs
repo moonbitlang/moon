@@ -44,6 +44,7 @@ pub mod path_normalizer;
 pub mod policy_transport;
 pub mod project;
 pub mod resolution;
+pub mod response_file;
 pub mod run_handoff;
 pub mod scripts;
 pub mod shlex;

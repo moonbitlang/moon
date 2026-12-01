@@ -2390,6 +2390,7 @@ dependencies = [
  "anyhow",
  "arcstr",
  "clap",
+ "clap_lex",
  "colored",
  "dunce",
  "expect-test",

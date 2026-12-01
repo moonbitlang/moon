@@ -20,8 +20,8 @@
 //!
 //! Parsing only interprets arguments; it does not load policies or Wasm, observe
 //! inherited discovery, initialize an Engine, or install process signal handlers.
-//! The executable uses `Parser::parse`; embedding frontends can use
-//! `Parser::try_parse_from` and handle help/errors without exiting the host.
+//! The executable expands a leading response file before parsing. Embedding
+//! frontends can pass argument tokens directly to `Parser::try_parse_from`.
 
 use std::path::PathBuf;
 
