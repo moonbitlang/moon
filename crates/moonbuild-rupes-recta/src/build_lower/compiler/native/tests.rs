@@ -109,9 +109,9 @@ fn clang_and_clang_cl_quote_response_files_by_driver_mode_for_the_same_target() 
 
     // A backslash inside a quoted filename must be escaped for GNU parsing
     // and stays literal with Windows parsing.
-    for (kind, expected_line) in [
-        (CCKind::Clang, r#""obj\\file name.obj""#),
-        (CCKind::ClangCl, "\u{feff}\"obj\\file name.obj\""),
+    for (kind, expected_prefix) in [
+        (CCKind::Clang, "\"obj\\\\file name.obj\"\n"),
+        (CCKind::ClangCl, "\u{feff}\"obj\\file name.obj\" "),
     ] {
         let cc = fake_cc(kind, Some("x86_64-pc-windows-msvc"));
         let args = vec![
@@ -123,7 +123,7 @@ fn clang_and_clang_cl_quote_response_files_by_driver_mode_for_the_same_target() 
         let LoweredCommandExecution::ResponseFile { file, .. } = cmd.execution() else {
             panic!("oversized link command should use a response file");
         };
-        assert_eq!(file.content.lines().next(), Some(expected_line));
+        assert!(file.content.starts_with(expected_prefix));
     }
 }
 

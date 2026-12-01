@@ -121,7 +121,7 @@ pub(super) fn gnu_response_file(args: &[String]) -> (Range<usize>, String) {
 
 /// Ordinary Windows arguments, one per line. The BOM selects UTF-8
 /// independently of the Windows code page.
-pub(super) fn windows_lines(args: &[String]) -> String {
+fn windows_lines(args: &[String]) -> String {
     let mut text = String::from("\u{feff}");
     for arg in args {
         text.push_str(&join_windows(std::iter::once(arg.as_str())));
