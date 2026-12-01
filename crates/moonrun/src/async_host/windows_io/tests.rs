@@ -23,8 +23,8 @@ use crate::async_host::tests::{default_host, default_host_with_keys};
 fn connect_on_an_already_bound_socket_returns_an_error_without_pending_io() {
     use crate::network::os::address;
 
-    assert_eq!(crate::network::os::init_wsa(), 0);
     let host = default_host();
+    host.network().init_wsa().unwrap();
     let socket = host.make_tcp_socket(4).unwrap();
     let mut addr = vec![0; address::ipv4_addr_size()];
     address::init_ip_addr(&mut addr, 0x7f000001, 0).unwrap();
@@ -53,11 +53,11 @@ fn denied_network_submission_does_not_bind_or_retain_the_socket() {
     use crate::async_host::tests::host_with_policy;
     use crate::network::os::address;
 
-    assert_eq!(crate::network::os::init_wsa(), 0);
     let dir = tempfile::tempdir().unwrap();
     let policy = dir.path().join("deny-all.toml");
     std::fs::write(&policy, "").unwrap();
     let host = host_with_policy(&policy);
+    host.network().init_wsa().unwrap();
     let mut addr = vec![0; address::ipv4_addr_size()];
     address::init_ip_addr(&mut addr, 0x7f000001, 80).unwrap();
     let len = addr.len() as u32;
@@ -115,8 +115,8 @@ fn pending_udp_receive_keeps_address_outputs_until_completion() {
             .assert().success();
         return;
     }
-    assert_eq!(crate::network::os::init_wsa(), 0);
     let host = default_host();
+    host.network().init_wsa().unwrap();
     let socket = host.make_udp_socket(4, false).unwrap();
     let mut addr = vec![0; address::ipv4_addr_size()];
     address::init_ip_addr(&mut addr, 0x7f000001, 0).unwrap();
@@ -145,6 +145,16 @@ fn pending_udp_receive_keeps_address_outputs_until_completion() {
     );
     assert_eq!(host.free_io_result(result), Err(AsyncHostError::Inval));
     assert_eq!(host.close_fd(socket), Err(AsyncHostError::Inval));
+
+    // Guest cleanup while the read is pending must not cancel native I/O or
+    // consume another Runtime's registration. Completion still belongs here.
+    host.network().cleanup_wsa().unwrap();
+    assert_eq!(
+        host.network().cleanup_wsa(),
+        Err(AsyncHostError::Native(
+            windows_sys::Win32::Networking::WinSock::WSANOTINITIALISED
+        ))
+    );
 
     let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     sender.send_to(b"udp", endpoint).unwrap();
@@ -195,11 +205,11 @@ fn accept_completion_publishes_peer_address() {
             .success();
         return;
     }
-    assert_eq!(crate::network::os::init_wsa(), 0);
     // Exercise every way a successful accept becomes visible: IOCP, explicit
     // status, cancellation losing to completion, and an already queued client.
     for completion in ["iocp", "status", "cancel", "queued"] {
         let host = default_host();
+        host.network().init_wsa().unwrap();
         let server = host.make_tcp_socket(4).unwrap();
         let connection = host.make_tcp_socket(4).unwrap();
         let mut addr = vec![0; address::ipv4_addr_size()];

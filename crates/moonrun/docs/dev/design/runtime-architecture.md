@@ -520,10 +520,15 @@ stdio, and inherited policy explicitly. Admission rejects an incomplete Virtual
 configuration rather than falling back to host state. Parent links do not
 participate in deriving configuration or policy.
 
+Winsock is initialized once and retained until process exit. Each Host Network
+tracks whether guest initialization has enabled new sockets and DNS Jobs;
+guest cleanup disables new work until reinitialization, without invalidating
+existing operations or another Runtime's networking.
+
 Embedding limits: Ambient Runs can mutate the host environment.
-Library-global state, including Winsock startup/cleanup and Unix signal handlers,
-requires coordinated ownership across Runtimes and the embedder. The ambient
-Windows spawn path assigns the embedding process to a global Job Object; this
+Process-global Unix signal handlers require coordinated ownership across
+Runtimes and the embedder. The ambient Windows spawn path assigns the embedding
+process to a global Job Object; this
 is not a child-owned cancellation scope. Such facilities need an explicit host
 coordination contract and controlled Runtime use. Runtime-local objects do not
 isolate them.

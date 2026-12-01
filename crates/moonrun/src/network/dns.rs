@@ -35,6 +35,8 @@ pub(super) struct HostAddrInfo {
 impl HostNetwork {
     pub(crate) fn make_getaddrinfo_job(&self, host: OsString) -> AsyncHostResult<Job> {
         self.check_dns(&host)?;
+        #[cfg(windows)]
+        self.check_winsock_initialized()?;
         Ok(Job::getaddrinfo(host))
     }
 
@@ -122,11 +124,10 @@ mod tests {
 
     #[test]
     fn published_lists_outlive_the_job_and_retire_independently() {
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::init_wsa(), 0);
-
         let keys = Rc::new(RefCell::new(HostKeys::default()));
         let network = HostNetwork::new(None, keys.clone());
+        #[cfg(windows)]
+        network.init_wsa().unwrap();
         let mut buffers = Handles::new(keys.clone(), HostResourceKind::CBuffer);
         let buffer = buffers.insert(());
         let mut job = network
@@ -180,21 +181,17 @@ mod tests {
         }
         assert_eq!(buffers.get(buffer), Some(&()));
         assert_eq!(buffers.get(replacement), Some(&()));
-
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::cleanup_wsa(), 0);
     }
 
     #[test]
     fn publication_records_authority_that_survives_list_free() {
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::init_wsa(), 0);
-
         let dir = tempfile::tempdir().unwrap();
         let policy_file = dir.path().join("network.toml");
         std::fs::write(&policy_file, "[net]\nconnect = [\"localhost:443\"]\n").unwrap();
         let (policy, _) = crate::policy::load_file(&policy_file).unwrap();
         let first = HostNetwork::new(Some(policy.network()), Rc::default());
+        #[cfg(windows)]
+        first.init_wsa().unwrap();
         let second = HostNetwork::new(Some(policy.network()), Rc::default());
         let mut job = first
             .make_getaddrinfo_job(OsString::from("localhost"))
@@ -216,8 +213,5 @@ mod tests {
             second.check_connect(&connect_addr),
             Err(AsyncHostError::PermissionDenied)
         );
-
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::cleanup_wsa(), 0);
     }
 }

@@ -541,12 +541,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_fstatx_reports_socket_kind_before_get_file_type_error() {
-        assert_eq!(crate::network::os::init_wsa(), 0);
-        let resource = std::sync::Arc::new(
-            crate::network::HostNetwork::new(None, Default::default())
-                .make_tcp_socket(4)
-                .unwrap(),
-        );
+        let network = crate::network::HostNetwork::new(None, Default::default());
+        network.init_wsa().unwrap();
+        let resource = std::sync::Arc::new(network.make_tcp_socket(4).unwrap());
         let request = StatRequest::new(STAT_FILE_KIND, 16).unwrap();
         let mut result = None;
 
@@ -570,8 +567,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(&result.unwrap().as_bytes()[4..8], &0_u32.to_le_bytes());
-
-        drop(resource);
-        assert_eq!(crate::network::os::cleanup_wsa(), 0);
     }
 }

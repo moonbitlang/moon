@@ -42,8 +42,12 @@ ported_imports! {
     original = "moonbitlang_async_init_WSA"
 )]
 #[cfg(windows)]
-pub(super) fn init_wsa(_context: &mut ImportContext<'_>) -> i32 {
-    crate::network::os::init_wsa()
+pub(super) fn init_wsa(context: &mut ImportContext<'_>) -> i32 {
+    // WSAStartup returns its error directly, unlike ordinary socket calls.
+    match context.host.network().init_wsa() {
+        Ok(()) => 0,
+        Err(error) => context.host.record_error(error),
+    }
 }
 
 #[ported(
@@ -51,8 +55,8 @@ pub(super) fn init_wsa(_context: &mut ImportContext<'_>) -> i32 {
     original = "moonbitlang_async_cleanup_WSA"
 )]
 #[cfg(windows)]
-pub(super) fn cleanup_wsa(_context: &mut ImportContext<'_>) -> i32 {
-    crate::network::os::cleanup_wsa()
+pub(super) fn cleanup_wsa(context: &mut ImportContext<'_>) -> i32 {
+    zero_or_minus_one(context, context.host.network().cleanup_wsa())
 }
 
 #[ported(source = "src/socket/socket.c")]

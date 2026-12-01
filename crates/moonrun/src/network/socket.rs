@@ -25,7 +25,10 @@ use crate::resource::{Resource, ResourceClass};
 
 impl HostNetwork {
     pub(crate) fn make_tcp_socket(&self, family: i32) -> AsyncHostResult<Resource> {
-        let socket = sys::make_tcp_socket(decode_ip_family(family)?)?;
+        let ip_family = decode_ip_family(family)?;
+        #[cfg(windows)]
+        self.check_winsock_initialized()?;
+        let socket = sys::make_tcp_socket(ip_family)?;
         Ok(Resource::tcp_socket(socket, family))
     }
 
@@ -34,7 +37,10 @@ impl HostNetwork {
         family: i32,
         multicast: bool,
     ) -> AsyncHostResult<Resource> {
-        let socket = sys::make_udp_socket(decode_ip_family(family)?, multicast)?;
+        let ip_family = decode_ip_family(family)?;
+        #[cfg(windows)]
+        self.check_winsock_initialized()?;
+        let socket = sys::make_udp_socket(ip_family, multicast)?;
         Ok(Resource::udp_socket(socket, family))
     }
 

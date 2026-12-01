@@ -23,6 +23,8 @@ mod job;
 #[cfg(windows)]
 mod overlapped;
 mod socket;
+#[cfg(windows)]
+mod winsock;
 
 #[cfg(windows)]
 pub(crate) use os::overlapped::AcceptBuffer;
@@ -55,6 +57,8 @@ pub(crate) struct HostNetwork {
     addr_infos: RefCell<Handles<dns::HostAddrInfo>>,
     // DNS results are Runtime provenance, not part of the cloneable policy.
     resolved_connect: RefCell<Vec<ResolvedConnectRule>>,
+    #[cfg(windows)]
+    winsock_initialized: std::cell::Cell<bool>,
 }
 
 impl HostNetwork {
@@ -63,6 +67,8 @@ impl HostNetwork {
             policy,
             addr_infos: RefCell::new(Handles::new(keys, HostResourceKind::AddrInfo)),
             resolved_connect: RefCell::new(Vec::new()),
+            #[cfg(windows)]
+            winsock_initialized: std::cell::Cell::new(false),
         }
     }
 
@@ -136,7 +142,10 @@ mod tests {
     use crate::policy::{self, Policy};
 
     fn network(policy: Option<Policy>) -> HostNetwork {
-        HostNetwork::new(policy.as_ref().map(Policy::network), Rc::default())
+        let network = HostNetwork::new(policy.as_ref().map(Policy::network), Rc::default());
+        #[cfg(windows)]
+        network.init_wsa().unwrap();
+        network
     }
 
     #[test]
@@ -171,9 +180,6 @@ mod tests {
 
     #[test]
     fn tcp_and_udp_operations_reject_the_other_resource_class() {
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::init_wsa(), 0);
-
         let network = network(None);
         let tcp = network.make_tcp_socket(4).unwrap();
         let udp = network.make_udp_socket(4, false).unwrap();
@@ -182,17 +188,10 @@ mod tests {
 
         assert_eq!(network.listen(&udp), Err(AsyncHostError::Inval));
         assert_eq!(network.connect_udp(&tcp, &addr), Err(AsyncHostError::Inval));
-
-        drop((tcp, udp));
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::cleanup_wsa(), 0);
     }
 
     #[test]
     fn bind_propagates_socket_errors() {
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::init_wsa(), 0);
-
         let network = network(None);
         let first = network.make_tcp_socket(4).unwrap();
         let second = network.make_tcp_socket(4).unwrap();
@@ -202,17 +201,10 @@ mod tests {
         network.getsockname(&first, &mut addr).unwrap();
 
         assert!(network.bind(&second, &addr).is_err());
-
-        drop((first, second));
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::cleanup_wsa(), 0);
     }
 
     #[test]
     fn listen_checks_bind_policy_for_unbound_socket() {
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::init_wsa(), 0);
-
         let dir = tempfile::tempdir().unwrap();
         let policy_file = dir.path().join("deny-all.toml");
         std::fs::write(&policy_file, "").unwrap();
@@ -224,10 +216,6 @@ mod tests {
             network.listen(&socket),
             Err(AsyncHostError::PermissionDenied)
         );
-
-        drop(socket);
-        #[cfg(windows)]
-        assert_eq!(crate::network::os::cleanup_wsa(), 0);
     }
 
     #[test]
