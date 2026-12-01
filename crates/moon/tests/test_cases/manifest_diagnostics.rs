@@ -72,6 +72,152 @@ fn conflicting_package_fields_reach_terminal_and_json() {
 }
 
 #[test]
+fn package_kind_warning_has_the_same_source_range_in_both_json_formats() {
+    let dir = TestDir::new_empty();
+    let manifest = dir.join("moon.pkg");
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    std::fs::write(dir.join("lib.mbt"), "pub fn answer() -> Int { 42 }\n").unwrap();
+    // The quoted key starts at column 36 in Unicode scalars, after both a CJK
+    // character and a surrogate pair in UTF-16. A comment mentions it first.
+    std::fs::write(
+        &manifest,
+        "// link\r\nformatter(ignore: [\"日😀\"]); options(\"link\": {})\r\n",
+    )
+    .unwrap();
+
+    let stream = moon_cmd(&dir)
+        .args(["check", "--output-json", "--quiet"])
+        .assert()
+        .success();
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&stream.get_output().stdout).unwrap();
+    assert_eq!(diagnostic["$message_type"], "diagnostic");
+    assert_eq!(diagnostic["level"], "warning");
+    assert_eq!(diagnostic["error_code"], 27);
+    assert_eq!(diagnostic["loc"], "2:36-2:42");
+    assert_eq!(
+        Path::new(diagnostic["path"].as_str().unwrap()),
+        dunce::canonicalize(manifest).unwrap()
+    );
+    assert!(diagnostic["message"].as_str().unwrap().contains("pkgtype"));
+
+    // An up-to-date check still diagnoses its manifest once, independently of
+    // compiler actions. The aggregate counts it alongside source diagnostics.
+    let report = moon_cmd(&dir)
+        .args(["check", "--json", "--quiet"])
+        .assert()
+        .success()
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    assert_eq!(report["diagnostics"], serde_json::json!([diagnostic]));
+    assert_eq!(report["summary"]["diagnostic_warnings"], 1);
+    assert_eq!(report["summary"]["moon_warnings"], 0);
+
+    // Declaring an executable keeps the old boolean redundant. A structured
+    // link alongside that declaration is supported and clears the diagnostic.
+    std::fs::write(dir.join("lib.mbt"), "fn main {}\n").unwrap();
+    for (link, warnings) in [("false", 1), ("{}", 0)] {
+        std::fs::write(
+            dir.join("moon.pkg"),
+            format!("pkgtype(kind: \"executable\")\noptions(link: {link})\n"),
+        )
+        .unwrap();
+        let report = moon_cmd(&dir)
+            .args(["check", "--json", "--target", "wasm-gc,js"])
+            .assert()
+            .success()
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&report.get_output().stdout).unwrap();
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), warnings);
+        assert_eq!(report["summary"]["diagnostic_warnings"], warnings);
+        if warnings == 1 {
+            assert_eq!(report["diagnostics"][0]["loc"], "2:9-2:13");
+        }
+    }
+}
+
+#[test]
+fn check_json_keeps_a_manifest_warning_when_discovery_fails() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    // Reading this manifest reports the legacy link before validating local rules.
+    std::fs::write(
+        dir.join("moon.pkg"),
+        r#"options(link: {})
+rule(name: "duplicate", command: "first")
+rule(name: "duplicate", command: "second")
+"#,
+    )
+    .unwrap();
+
+    let result = moon_cmd(&dir)
+        .args(["check", "--json", "--quiet"])
+        .assert()
+        .failure()
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(report["status"], "failure");
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0]["error_code"], 27);
+    assert_eq!(diagnostics[0]["loc"], "1:9-1:13");
+    assert_eq!(report["summary"]["diagnostic_warnings"], 1);
+    assert!(report["messages"].as_array().unwrap().iter().any(|entry| {
+        entry["message"]
+            .as_str()
+            .unwrap()
+            .contains("Duplicate rule name `duplicate`")
+    }));
+}
+
+#[test]
+fn fix_removes_only_the_selected_packages_redundant_link() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/fixlink\"\n").unwrap();
+    let source = "pkgtype(kind: \"library\")\noptions(link: false, \"future\": true)\n";
+    std::fs::write(dir.join("moon.pkg"), source).unwrap();
+    std::fs::write(dir.join("a.mbt"), "pub fn answer() -> Int { 42 }\n").unwrap();
+    moon_cmd(&dir)
+        .args(["fix", "--diff", "a.mbt"])
+        .assert()
+        .success()
+        .stdout_eq("");
+    moon_cmd(&dir)
+        .args(["fix", "--diff", "--warn-list=-27"])
+        .assert()
+        .success()
+        .stdout_eq("");
+    moon_cmd(&dir)
+        .args(["fix", "--diff"])
+        .assert()
+        .success()
+        .stdout_eq(snapbox::str![[r#"
+--- a/moon.pkg
++++ b/moon.pkg
+@@ -1,2 +1,2 @@
+ pkgtype(kind: "library")
+-options(link: false, "future": true)
++options("future": true)
+
+"#]]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("moon.pkg")).unwrap(),
+        source
+    );
+    moon_cmd(&dir).args(["fix", "."]).assert().success();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("moon.pkg")).unwrap(),
+        source.replace("link: false, ", "")
+    );
+    moon_cmd(&dir)
+        .args(["fix", "--diff"])
+        .assert()
+        .success()
+        .stdout_eq("");
+}
+
+#[test]
 fn manifest_diagnostics_reach_build_commands() {
     let dir = TestDir::new_empty();
     std::fs::write(
