@@ -34,6 +34,7 @@ use moonbuild_rupes_recta::{
 use moonutil::{
     cache::{CacheKind, resolve_cache_root},
     cond_expr::OptLevel,
+    diagnostic::IgnoreDiagnostics,
     front_matter::MbtxFrontMatter,
     project::SingleFilePackageDirs,
     target::TargetBackend,
@@ -88,8 +89,15 @@ pub fn build_standalone_wasm(
             resolve_cache_root(CacheKind::DependencySources)
                 .context("Failed to resolve the module dependency graph")?,
         );
-    let (discovered, _) =
-        discover_single_file_project(&preparation, &dirs, &input_path, true, &user_log)?;
+    // The root is synthesized from the script. All packages read from disk are dependencies.
+    let (discovered, _) = discover_single_file_project(
+        &preparation,
+        &dirs,
+        &input_path,
+        true,
+        &user_log,
+        &IgnoreDiagnostics,
+    )?;
     let configuration = BuildConfiguration::new(TargetBackend::Wasm, OptLevel::Debug);
     let resolved = discovered.resolve_packages(&[configuration.backend], &user_log)?;
     let session = BuildSession::new(&dirs.target_dir, false, &user_log)?;

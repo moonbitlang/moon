@@ -29,6 +29,7 @@ mod clean;
 mod coverage;
 mod cram;
 mod deps;
+mod diagnostic;
 mod doc;
 mod explain;
 mod external;

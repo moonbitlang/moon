@@ -26,6 +26,7 @@ use moonbuild_rupes_recta::{DiscoveredProject, DiscoveryConfig, resolve::Project
 use mooncake::pkg::sync::{SyncOptions, auto_sync};
 use moonutil::{
     cache::CacheRoot,
+    diagnostic::DiagnosticReporter,
     project::PackageDirs,
     resolution::{DirSyncResult, ModuleDependencyGraph},
     user_log::UserLog,
@@ -116,6 +117,7 @@ pub fn sync_and_discover_project(
     preparation_config: &ProjectPreparationConfig,
     dirs: &PackageDirs,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<DiscoveredProject> {
     std::fs::create_dir_all(&dirs.target_dir).with_context(|| {
         format!(
@@ -131,5 +133,6 @@ pub fn sync_and_discover_project(
         },
         synced_modules,
         user_log,
+        reporter,
     )?)
 }

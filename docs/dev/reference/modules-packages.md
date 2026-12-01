@@ -30,6 +30,15 @@ location and a child pointing to the second. `moon check --json` includes the
 same diagnostic and counts it once. Legacy `moon.pkg.json` field checks retain
 the error code and manifest path.
 
+When a project's `moon.pkg` uses a deprecated boolean `link`, or uses structured
+`link` without declaring a package kind, Moon reports warning 27
+(`deprecated_syntax`) at the `link` key. Package discovery emits this warning
+once across target backends. Both check JSON formats carry it even with
+`--quiet`. The module, package, and command-line warning lists apply in that
+order. For example, `--warn-list=-27` suppresses the warning and its fix.
+A structured `link` with no explicit package kind requires the author to
+choose the kind. Boolean migrations can supply edits to [`moon fix`](fix.md).
+
 The optional module field `private = true` (or `"private": true` in JSON)
 requests private visibility for the published module: only authorized users may
 access it. This is a module visibility policy, not a registry selection or a

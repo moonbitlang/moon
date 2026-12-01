@@ -46,7 +46,7 @@ use diagnostics::{
     CapturedDiagnosticSource, MooncDiagnostic, ResultCatcher, collect_json_diagnostics,
     process_captured_diagnostics,
 };
-pub use diagnostics::{DiagnosticLevel, render_manifest_field_error};
+pub use diagnostics::{DiagnosticLevel, render_manifest_field_error, render_manifest_warning};
 
 /// Execution and diagnostic options. Planning inputs live in `BuildInput`.
 #[derive(Clone)]

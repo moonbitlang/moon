@@ -26,6 +26,9 @@ use serde::Deserialize;
 use serde_json_lenient::{Map, Value};
 
 use super::{ManifestFieldError, ManifestOptions, unknown_field_paths, warn_unknown_fields};
+use crate::diagnostic::{
+    DEPRECATED_SYNTAX, DiagnosticReporter, ManifestEdit, ManifestFix, ManifestWarning,
+};
 use crate::{
     module::MoonModRule,
     moon_pkg,
@@ -45,15 +48,16 @@ mod tests;
 /// Parse a `moon.pkg` declaration without accessing the filesystem.
 ///
 /// `path` identifies the source in diagnostics; it need not exist.
-/// Project-owned manifests get author-facing warnings. `user_log` controls
-/// their visibility and capture, as for file loading.
+/// Located warnings from project-owned manifests go to `reporter`. Other
+/// author-facing messages use `user_log`, as for file loading.
 pub fn parse_package(
     source: &str,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<MoonPkg> {
-    Ok(parse_package_dsl(source, path, is_project_owned, user_log)?.0)
+    Ok(parse_package_dsl(source, path, is_project_owned, user_log, reporter)?.0)
 }
 
 pub(super) fn read_package_from_json_with_supported_targets_decl(
@@ -87,9 +91,10 @@ pub(super) fn read_package_from_dsl_with_supported_targets_decl(
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let source = std::fs::read_to_string(path)?;
-    parse_package_dsl(&source, path, is_project_owned, user_log)
+    parse_package_dsl(&source, path, is_project_owned, user_log, reporter)
 }
 
 fn parse_package_dsl(
@@ -97,15 +102,23 @@ fn parse_package_dsl(
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let dsl = moon_pkg::parse(source)?;
-    convert_pkg_dsl_to_package_with_supported_targets_decl(dsl, path, is_project_owned, user_log)
-        .map_err(|mut error| {
-            if let Some(field) = error.downcast_mut::<ManifestFieldError>() {
-                field.source_text = Some(source.into());
-            }
-            error
-        })
+    convert_pkg_dsl_to_package_with_supported_targets_decl(
+        dsl,
+        source,
+        path,
+        is_project_owned,
+        user_log,
+        reporter,
+    )
+    .map_err(|mut error| {
+        if let Some(field) = error.downcast_mut::<ManifestFieldError>() {
+            field.source_text = Some(source.into());
+        }
+        error
+    })
 }
 
 impl BoolOrLink {
@@ -411,9 +424,11 @@ fn normalize_pkg_dsl(
 
 fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     dsl: moon_pkg::Dsl,
+    source: &str,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let (map, imports) = normalize_pkg_dsl(&dsl, path, is_project_owned, user_log)?;
     let mut options = ManifestOptions {
@@ -430,7 +445,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let pkgtype: Option<PkgType> = options.read("pkgtype", None)?;
     let link = options.read("link", None)?;
     let formatter: Option<MoonPkgFormatterJSON> = options.read("formatter", None)?;
-    let warn_list = options.read("warn_list", Some("warn-list"))?;
+    let warn_list: Option<String> = options.read("warn_list", Some("warn-list"))?;
     let alert_list = options.read("alert-list", None)?;
     // TODO: Remove recognition when moonc stops reading this deprecated option.
     // This does not restore Moon's removed test-import-all behavior.
@@ -462,7 +477,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         }
         imports.warn(user_log);
     }
-    let (is_main, force_link) = resolve_package_kind(
+    let (is_main, force_link, migration) = resolve_package_kind(
         pkgtype.as_ref(),
         is_main,
         link.as_ref(),
@@ -471,6 +486,24 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         is_project_owned,
         user_log,
     )?;
+    if let Some(migration) = migration {
+        let field = dsl
+            .field_keys
+            .iter()
+            .find(|field| field.name == "link")
+            .context("missing manifest field for link warning")?;
+        reporter.report(
+            ManifestWarning {
+                code: DEPRECATED_SYNTAX,
+                path: path.to_owned(),
+                span: field.span.clone(),
+                message: migration.message(path),
+                warn_list: warn_list.clone().unwrap_or_default(),
+                fix: migration.fix(source, field),
+            },
+            source,
+        )?;
+    }
     let (supported_targets, supported_targets_decl_kind) =
         resolve_supported_targets(supported_targets.as_ref())?;
     validate_local_rules(local_rules.as_deref().unwrap_or_default())?;
@@ -529,7 +562,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         imports.warn(user_log);
     }
 
-    let (is_main, force_link) = resolve_package_kind(
+    let (is_main, force_link, migration) = resolve_package_kind(
         j.pkgtype.as_ref(),
         j.is_main,
         j.link.as_ref(),
@@ -538,6 +571,9 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         is_project_owned,
         user_log,
     )?;
+    if let Some(migration) = migration {
+        user_log.warn(migration.message(path));
+    }
     let (supported_backends, supported_targets_decl_kind) =
         resolve_supported_targets(j.supported_targets.as_ref())?;
     validate_local_rules(j.rule.as_deref().unwrap_or_default())?;
@@ -573,6 +609,83 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
     Ok((result, supported_targets_decl_kind))
 }
 
+enum LinkMigration {
+    Redundant { flag: bool, kind: PackageKind },
+    RemoveFalse,
+    RemoveExecutable,
+    ForeignLibrary,
+    ChooseKind,
+}
+
+impl LinkMigration {
+    fn message(&self, path: &Path) -> String {
+        match self {
+            Self::Redundant { flag, kind } => format!(
+                "Remove the deprecated `link: {flag}` setting. The package kind is already declared as `{}`.",
+                kind.as_str()
+            ),
+            Self::RemoveFalse => "`link: false` is deprecated; remove it.".into(),
+            Self::RemoveExecutable => {
+                "`link: true` is deprecated; remove it from executable packages.".into()
+            }
+            Self::ForeignLibrary => {
+                "`link: true` is deprecated; use `pkgtype(kind: \"foreign_library\")` instead."
+                    .into()
+            }
+            Self::ChooseKind => format!(
+                "Package manifest `{}` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.",
+                path.display()
+            ),
+        }
+    }
+
+    fn fix(&self, source: &str, field: &moon_pkg::FieldKey) -> Option<ManifestFix> {
+        let removal = field.removal.as_ref()?;
+        if removal.loc.start.line != removal.loc.end.line {
+            return None;
+        }
+        let expect = &source[removal.bytes.clone()];
+        let mut edits = vec![ManifestEdit {
+            loc: removal.loc.clone(),
+            expect: expect.to_owned(),
+            new_text: String::new(),
+        }];
+        let title = match self {
+            Self::Redundant { .. } | Self::RemoveFalse | Self::RemoveExecutable => {
+                "Remove redundant boolean `link`"
+            }
+            Self::ForeignLibrary => {
+                let declaration = "pkgtype(kind: \"foreign_library\")";
+                if removal.bytes.start < field.span.bytes.start {
+                    edits[0].new_text = if expect.ends_with(';') {
+                        format!("{declaration};")
+                    } else {
+                        declaration.into()
+                    };
+                } else {
+                    let start = crate::moon_pkg::Pos { line: 1, column: 1 };
+                    let newline = if source.contains("\r\n") {
+                        "\r\n"
+                    } else {
+                        "\n"
+                    };
+                    edits.push(ManifestEdit {
+                        loc: start..start,
+                        expect: String::new(),
+                        new_text: format!("{declaration}{newline}"),
+                    });
+                }
+                "Declare a foreign library and remove boolean `link`"
+            }
+            Self::ChooseKind => return None,
+        };
+        Some(ManifestFix {
+            title: title.into(),
+            edits,
+        })
+    }
+}
+
 // TODO(1.0): Remove the is-main and boolean link compatibility paths after the
 // deprecation window. Keep structured link configuration and pkgtype resolution.
 fn resolve_package_kind<'a>(
@@ -583,7 +696,7 @@ fn resolve_package_kind<'a>(
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
-) -> anyhow::Result<(bool, bool)> {
+) -> anyhow::Result<(bool, bool, Option<LinkMigration>)> {
     let flags = match pkgtype.map(|p| p.kind) {
         Some(kind) => {
             let (want_main, want_force_link) = match kind {
@@ -615,7 +728,7 @@ fn resolve_package_kind<'a>(
                     user_log.warn(warning);
                 }
             }
-            if let Some(BoolOrLink::Bool(link_flag)) = link {
+            let migration = if let Some(BoolOrLink::Bool(link_flag)) = link {
                 // An explicitly declared executable links regardless of the legacy boolean.
                 if kind != PackageKind::Executable && *link_flag != want_force_link {
                     bail!(
@@ -624,45 +737,43 @@ fn resolve_package_kind<'a>(
                         link_flag
                     );
                 }
-                if is_project_owned {
-                    user_log.warn(format!(
-                        "Remove the deprecated `link: {link_flag}` setting. The package kind is already declared as `{}`.",
-                        kind.as_str()
-                    ));
-                }
-            }
-            (want_main, want_force_link)
+                Some(LinkMigration::Redundant {
+                    flag: *link_flag,
+                    kind,
+                })
+            } else {
+                None
+            };
+            (
+                want_main,
+                want_force_link,
+                migration.filter(|_| is_project_owned),
+            )
         }
         None => {
-            if is_project_owned {
-                if let Some(is_main) = is_main {
-                    let migration = if is_main {
-                        "use `pkgtype(kind: \"executable\")` instead"
-                    } else {
-                        "remove it"
-                    };
-                    user_log.warn(format!("`is-main: {is_main}` is deprecated; {migration}."));
-                }
-                match link {
-                    Some(BoolOrLink::Bool(link)) => {
-                        let migration = if !link {
-                            "remove it"
-                        } else if is_main == Some(true) {
-                            "remove it from executable packages"
-                        } else {
-                            "use `pkgtype(kind: \"foreign_library\")` instead"
-                        };
-                        user_log.warn(format!("`link: {link}` is deprecated; {migration}."));
-                    }
-                    Some(BoolOrLink::Link(_)) => user_log.warn(format!(
-                        "Package manifest `{}` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.",
-                        path.display()
-                    )),
-                    None => (),
-                }
+            if is_project_owned && let Some(is_main) = is_main {
+                let migration = if is_main {
+                    "use `pkgtype(kind: \"executable\")` instead"
+                } else {
+                    "remove it"
+                };
+                user_log.warn(format!("`is-main: {is_main}` is deprecated; {migration}."));
             }
+            let migration = match link {
+                Some(BoolOrLink::Bool(false)) => Some(LinkMigration::RemoveFalse),
+                Some(BoolOrLink::Bool(true)) if is_main == Some(true) => {
+                    Some(LinkMigration::RemoveExecutable)
+                }
+                Some(BoolOrLink::Bool(true)) => Some(LinkMigration::ForeignLibrary),
+                Some(BoolOrLink::Link(_)) => Some(LinkMigration::ChooseKind),
+                None => None,
+            };
             let force_link = matches!(link, Some(BoolOrLink::Bool(true)));
-            (is_main.unwrap_or(false), force_link)
+            (
+                is_main.unwrap_or(false),
+                force_link,
+                migration.filter(|_| is_project_owned),
+            )
         }
     };
     Ok(flags)

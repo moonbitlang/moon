@@ -1,9 +1,9 @@
 # `moon fix`
 
-The experimental `moon fix` command applies the machine-applicable fixes that
-moonc attaches to JSON diagnostics. moonc only proposes fixes; `moon fix` is the
-fix driver that decides which of them are safe to apply. The compiler documents
-the contract in `lib/xml/computil/diagnostic_fix.mli` of its repository.
+The experimental `moon fix` command applies machine-applicable fixes from
+compiler diagnostics and from Moon's package manifest checks. Both use the edit
+format documented in the compiler's `lib/xml/computil/diagnostic_fix.mli`.
+The fix driver checks which proposals it can apply safely.
 
 ## One round
 
@@ -35,7 +35,13 @@ the contract in `lib/xml/computil/diagnostic_fix.mli` of its repository.
    whitebox test check, a doctest-only check);
    their diagnostics are deduplicated, so a backend proposes the union of the
    fixes of its actions.
-3. Take the first fix of each diagnostic as that backend's proposal.
+   A selected local package directory also permits Moon to propose edits to its
+   `moon.pkg`. Manifest edits have their own origin. The driver compares the
+   complete manifest with the text read during discovery because a declaration
+   outside the edit can determine whether removing `link` preserves behavior.
+3. Take the first fix of each diagnostic as its origin's proposal. Deprecated
+   boolean `link` can be removed or migrated to an explicit foreign library.
+   A structured `link` that requires choosing a package kind has no automatic fix.
 4. Select fixes with the driver checks in
    [`cli/fix/driver.rs`](../../../crates/moon/src/cli/fix/driver.rs): a fix is
    applied only if every backend that compiled each file it edits proposes it,

@@ -16,13 +16,23 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use crate::moon_pkg::{lexer, syntax::Dsl};
+use crate::moon_pkg::{
+    lexer,
+    syntax::{Dsl, FieldKey},
+};
 use crate::target::TargetBackend;
 
 use super::lexer::{Span, Token, TokenKind};
 use anyhow::anyhow;
 use serde_json_lenient::{Map, Number, Value, json};
 use std::{cell::Cell, fmt};
+
+struct ObjectEntry {
+    key: String,
+    value: Value,
+    key_span: Span,
+    removal: Span,
+}
 
 /// Parser for MoonPkg DSL
 pub struct Parser<'src> {
@@ -190,7 +200,7 @@ impl Parser<'_> {
         Ok((key, value))
     }
 
-    fn parse_map_entries(&self) -> Result<Vec<(String, Value, Span)>, ParseError> {
+    fn parse_map_entries(&self) -> Result<Vec<ObjectEntry>, ParseError> {
         self.surround_series(
             TokenKind::LBrace,
             TokenKind::RBrace,
@@ -198,22 +208,60 @@ impl Parser<'_> {
             |s| {
                 let span = s.peek().span.clone();
                 let (key, value) = s.parse_map_elem()?;
-                Ok((key, value, span))
+                Ok(s.object_entry(key, value, span))
             },
         )
     }
 
+    fn object_entry(&self, key: String, value: Value, key_span: Span) -> ObjectEntry {
+        // A trailing comma is optional, so removing the last entry can leave the
+        // previous comma in place. Include horizontal space after a removed comma.
+        let last = &self.tokens[self.index.get() - 1];
+        let mut end = last.span.loc.end;
+        let mut byte_end = last.span.bytes.end;
+        if self.peek().kind == TokenKind::Comma {
+            let comma = &self.peek().span;
+            let blanks = self.source[comma.bytes.end..]
+                .bytes()
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .count();
+            byte_end = comma.bytes.end + blanks;
+            end = comma.loc.end;
+            end.column += blanks;
+        }
+        let removal = Span {
+            bytes: key_span.bytes.start..byte_end,
+            loc: key_span.loc.start..end,
+        };
+        ObjectEntry {
+            key,
+            value,
+            key_span,
+            removal,
+        }
+    }
+
     fn unique_object(
-        entries: Vec<(String, Value, Span)>,
-        mut key_ranges: Option<&mut Vec<(String, Span)>>,
+        entries: Vec<ObjectEntry>,
+        mut options: Option<&mut Dsl>,
     ) -> Result<Value, ParseError> {
         let mut object = Map::new();
-        for (key, value, span) in entries {
+        for ObjectEntry {
+            key,
+            value,
+            key_span: span,
+            removal,
+        } in entries
+        {
             if object.insert(key.clone(), value).is_some() {
                 return Err(ParseError::DuplicateKey { key, loc: span.loc });
             }
-            if let Some(ranges) = key_ranges.as_deref_mut() {
-                ranges.push((key, span));
+            if let Some(dsl) = options.as_deref_mut() {
+                dsl.field_keys.push(FieldKey {
+                    name: key,
+                    span,
+                    removal: Some(removal),
+                });
             }
         }
         Ok(Value::Object(object))
@@ -257,7 +305,7 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_arguments(&self) -> Result<Vec<(String, Value, Span)>, ParseError> {
+    fn parse_arguments(&self) -> Result<Vec<ObjectEntry>, ParseError> {
         self.surround_series(
             TokenKind::LParen,
             TokenKind::RParen,
@@ -268,7 +316,7 @@ impl Parser<'_> {
                     (TokenKind::Ident(key) | TokenKind::String(key), TokenKind::Colon) => {
                         s.skip(); // label
                         s.skip(); // colon
-                        Ok((key.clone(), s.parse_expr()?, token.span.clone()))
+                        Ok(s.object_entry(key.clone(), s.parse_expr()?, token.span.clone()))
                     }
                     _ => Err(s.unexpected(token)),
                 }
@@ -480,10 +528,7 @@ impl Parser<'_> {
         Value::Object(object)
     }
 
-    fn parse_statement(
-        &self,
-        field_keys: &mut Vec<(String, Span)>,
-    ) -> Result<(String, Value), ParseError> {
+    fn parse_statement(&self, dsl: &mut Dsl) -> Result<(String, Value), ParseError> {
         let name = self.peek();
         match &name.kind {
             TokenKind::Import | TokenKind::Cfg => {
@@ -494,13 +539,21 @@ impl Parser<'_> {
                 };
                 let span = self.peek().span.clone();
                 let (kind, items) = self.parse_import_statement(targets.as_deref())?;
-                field_keys.push((kind.clone(), span));
+                dsl.field_keys.push(FieldKey {
+                    name: kind.clone(),
+                    span,
+                    removal: None,
+                });
                 Ok((kind, items))
             }
             TokenKind::Ident(key) => {
                 self.skip();
-                field_keys.push((key.clone(), name.span.clone()));
-                let entries = match self.peek().kind {
+                dsl.field_keys.push(FieldKey {
+                    name: key.clone(),
+                    span: name.span.clone(),
+                    removal: None,
+                });
+                let mut entries = match self.peek().kind {
                     TokenKind::LParen => self.parse_arguments()?,
                     TokenKind::Equal => {
                         self.skip();
@@ -511,7 +564,23 @@ impl Parser<'_> {
                     }
                     _ => return Err(self.unexpected(name)),
                 };
-                let option_keys = (key == "options").then_some(field_keys);
+                if key == "options"
+                    && let [entry] = entries.as_mut_slice()
+                {
+                    let close = &self.tokens[self.index.get() - 1].span;
+                    let end = if self.peek().kind == TokenKind::Semi {
+                        &self.peek().span
+                    } else {
+                        close
+                    };
+                    if name.span.loc.start.line == end.loc.end.line {
+                        entry.removal = Span {
+                            bytes: name.span.bytes.start..end.bytes.end,
+                            loc: name.span.loc.start..end.loc.end,
+                        };
+                    }
+                }
+                let option_keys = (key == "options").then_some(dsl);
                 Ok((key.clone(), Self::unique_object(entries, option_keys)?))
             }
             _ => Err(self.unexpected(name)),
@@ -521,7 +590,7 @@ impl Parser<'_> {
     fn parse_statements(&self) -> Result<Dsl, ParseError> {
         let mut dsl = Dsl::default();
         while self.peek().kind != TokenKind::Eof {
-            let stmt = self.parse_statement(&mut dsl.field_keys)?;
+            let stmt = self.parse_statement(&mut dsl)?;
             if self.peek().kind == TokenKind::Semi {
                 self.skip();
             }

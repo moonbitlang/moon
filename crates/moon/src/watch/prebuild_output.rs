@@ -76,6 +76,7 @@ fn push_prebuild_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moonutil::diagnostic::IgnoreDiagnostics;
 
     use moonbuild::prepare::{ProjectPreparationConfig, sync_and_discover_project};
     use moonutil::project::{SourceTargetDirs, WorkspaceEnv};
@@ -105,7 +106,9 @@ name = "user/empty"
         .unwrap()
         .package_dirs()
         .unwrap();
-        let discovered = sync_and_discover_project(&preparation_config, &dirs, &user_log).unwrap();
+        let discovered =
+            sync_and_discover_project(&preparation_config, &dirs, &user_log, &IgnoreDiagnostics)
+                .unwrap();
         let resolved = discovered
             .resolve_packages(moonutil::target::TargetBackend::all(), &user_log)
             .unwrap();
@@ -155,7 +158,9 @@ dev_build(
         .unwrap()
         .package_dirs()
         .unwrap();
-        let discovered = sync_and_discover_project(&preparation_config, &dirs, &user_log).unwrap();
+        let discovered =
+            sync_and_discover_project(&preparation_config, &dirs, &user_log, &IgnoreDiagnostics)
+                .unwrap();
         let resolved = discovered
             .resolve_packages(moonutil::target::TargetBackend::all(), &user_log)
             .unwrap();

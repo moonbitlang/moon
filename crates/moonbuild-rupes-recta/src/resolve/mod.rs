@@ -29,6 +29,7 @@ use crate::{
 };
 use log::{debug, info};
 use moonutil::{
+    diagnostic::DiagnosticReporter,
     manifest::MoonMod,
     package::Import,
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleId},
@@ -155,8 +156,9 @@ pub fn prepare_synced_project(
     synced_dependencies: (ModuleDependencyGraph, DirSyncResult),
     backends: &[TargetBackend],
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> Result<ResolvedProject, ProjectResolutionError> {
-    discover_synced_project(cfg, synced_dependencies, user_log)?
+    discover_synced_project(cfg, synced_dependencies, user_log, reporter)?
         .resolve_packages(backends, user_log)
 }
 
@@ -166,11 +168,17 @@ pub fn discover_synced_project(
     cfg: &DiscoveryConfig,
     synced_dependencies: (ModuleDependencyGraph, DirSyncResult),
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> Result<DiscoveredProject, ProjectResolutionError> {
     let (module_graph, dir_sync_result) = synced_dependencies;
 
-    let mut discover_result =
-        discover_for_build(&module_graph, &dir_sync_result, cfg.jobs, user_log)?;
+    let mut discover_result = discover_for_build(
+        &module_graph,
+        &dir_sync_result,
+        cfg.jobs,
+        user_log,
+        reporter,
+    )?;
     if cfg.enable_coverage {
         self_coverage::augment_builtin_sources(&module_graph, &mut discover_result);
     }
@@ -192,6 +200,7 @@ pub fn discover_synced_project(
 /// single-file declaration. Dependencies must already be available on disk.
 /// `source_file` preserves the invoked filename, including symlinks.
 #[instrument(skip_all)]
+#[allow(clippy::too_many_arguments)]
 pub fn discover_single_file_project(
     cfg: &DiscoveryConfig,
     synced_dependencies: (ModuleDependencyGraph, DirSyncResult),
@@ -200,11 +209,17 @@ pub fn discover_single_file_project(
     run_mode: bool,
     imports: Vec<Import>,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> Result<DiscoveredProject, ProjectResolutionError> {
     let (module_graph, dir_sync_result) = synced_dependencies;
     // Discover all packages in resolved modules
-    let mut discover_result =
-        discover_for_build(&module_graph, &dir_sync_result, cfg.jobs, user_log)?;
+    let mut discover_result = discover_for_build(
+        &module_graph,
+        &dir_sync_result,
+        cfg.jobs,
+        user_log,
+        reporter,
+    )?;
     // Synthesize the single-file package with only its declared imports.
     crate::discover::synth::build_synth_single_file_package(
         source_file,

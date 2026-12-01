@@ -16,6 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use moonutil::diagnostic::IgnoreDiagnostics;
 use moonutil::manifest::{
     read_dependency_module_manifest, read_module_manifest,
     read_package_desc_file_from_path_with_supported_targets_decl, warn_module_manifest,
@@ -74,6 +75,7 @@ fn removed_package_name_is_unknown_and_does_not_select_an_executable() {
                     &log,
                     true,
                     is_project_owned,
+                    &IgnoreDiagnostics,
                 )
                 .unwrap();
                 assert!(!package.is_main);
@@ -137,6 +139,7 @@ fn unknown_package_keys_warn_without_rejecting_the_package() {
                 &log,
                 true,
                 is_project_owned,
+                &IgnoreDiagnostics,
             )
             .unwrap();
             let warnings = capture.take();
@@ -197,6 +200,7 @@ options(link: {"native": {
                 &log,
                 true,
                 is_project_owned,
+                &IgnoreDiagnostics,
             )
             .unwrap();
             let warnings: Vec<_> = capture
@@ -331,9 +335,17 @@ fn known_option_types_are_checked_even_when_warnings_are_suppressed() {
     ] {
         let path = dir.path().join("moon.pkg");
         std::fs::write(&path, source).unwrap();
-        assert!(read_package_desc_file_from_path_with_supported_targets_decl(
-            &path, &log, false, false,
-        ).is_err(), "{source}");
+        assert!(
+            read_package_desc_file_from_path_with_supported_targets_decl(
+                &path,
+                &log,
+                false,
+                false,
+                &IgnoreDiagnostics,
+            )
+            .is_err(),
+            "{source}"
+        );
     }
     for source in [
         "warnings = 123",
@@ -369,9 +381,14 @@ options(
     )
     .unwrap();
     let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
-    let (package, _) =
-        read_package_desc_file_from_path_with_supported_targets_decl(&path, &log, false, true)
-            .unwrap();
+    let (package, _) = read_package_desc_file_from_path_with_supported_targets_decl(
+        &path,
+        &log,
+        false,
+        true,
+        &IgnoreDiagnostics,
+    )
+    .unwrap();
     assert!(package.is_main);
     assert!(!package.force_link);
     assert_eq!(package.alert_list.as_deref(), Some("+all"));
@@ -395,8 +412,14 @@ fn json_duplicate_known_fields_remain_errors() {
     ] {
         std::fs::write(&path, source).unwrap();
         assert!(
-            read_package_desc_file_from_path_with_supported_targets_decl(&path, &log, true, false)
-                .is_err(),
+            read_package_desc_file_from_path_with_supported_targets_decl(
+                &path,
+                &log,
+                true,
+                false,
+                &IgnoreDiagnostics
+            )
+            .is_err(),
             "accepted duplicate fields in {source}"
         );
     }
@@ -450,9 +473,14 @@ fn prebuild_entries_reject_command_with_rule() {
     ] {
         let path = dir.path().join(filename);
         std::fs::write(&path, source).unwrap();
-        let error =
-            read_package_desc_file_from_path_with_supported_targets_decl(&path, &log, true, false)
-                .unwrap_err();
+        let error = read_package_desc_file_from_path_with_supported_targets_decl(
+            &path,
+            &log,
+            true,
+            false,
+            &IgnoreDiagnostics,
+        )
+        .unwrap_err();
         assert!(
             format!("{error:#}").contains("`command` and `rule` cannot be used together"),
             "{error:#}"

@@ -56,7 +56,7 @@ This document contains the help content for the `moon` command-line program.
 * `new` — Create a new MoonBit module
 * `build` — Build the current package
 * `check` — Check the current package, but don't build object files
-* `fix` — Apply compiler-proposed source fixes (experimental)
+* `fix` — Apply source and package manifest fixes (experimental)
 * `prove` — Prove the current package
 * `run` — Run a main package
 * `test` — Test the current package
@@ -196,9 +196,11 @@ A successful check also updates `pkg.generated.mbti` of the checked local packag
 
 ## `moon fix`
 
-Apply compiler-proposed source fixes (experimental)
+Apply source and package manifest fixes (experimental)
 
-Runs the same check as `moon check` and applies the fixes attached to its diagnostics, but only those that still match the files and pass the fix checks; any other fix is skipped as a whole. A fix is applied only if every target backend that compiles its file proposes it. Pass `--verbose` to see why a fix was skipped.
+Runs the same check as `moon check` and applies the fixes attached to its diagnostics, but only those that still match the files and pass the fix checks; any other fix is skipped as a whole. A compiler fix is applied only if every target backend that compiles its file proposes it. Pass `--verbose` to see why a fix was skipped.
+
+Selecting a package also allows fixes for deprecated boolean `link` in its `moon.pkg`. Use `--warn-list=-27` to suppress deprecated syntax fixes.
 
 Files select only themselves; directories select their package. Declared prebuild outputs and file symlinks are excluded. Writes are atomic per file; a failed run may retain files changed earlier. Exit 0 means the fix workflow completed, even if compiler diagnostics remain. At most four rounds write files, followed by a check of the final contents.
 

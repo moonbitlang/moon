@@ -138,6 +138,74 @@ fn package_kind_warning_has_the_same_source_range_in_both_json_formats() {
 }
 
 #[test]
+fn warning_27_obeys_module_package_and_command_settings() {
+    let dir = TestDir::new_empty();
+    std::fs::write(
+        dir.join("moon.mod"),
+        "name = \"test/settings\"\nwarnings = \"-27\"\n",
+    )
+    .unwrap();
+    let manifest = dir.join("moon.pkg");
+    let source = "options(link: false)\n";
+    std::fs::write(&manifest, source).unwrap();
+
+    // An explicit package setting can re-enable the module's disabled warning.
+    moon_cmd(&dir)
+        .args(["check", "--quiet", "--output-json"])
+        .assert()
+        .success()
+        .stdout_eq("");
+    std::fs::write(
+        &manifest,
+        format!("warnings = \"+deprecated_syntax\"\n{source}"),
+    )
+    .unwrap();
+    moon_cmd(&dir)
+        .args([
+            "check",
+            "--quiet",
+            "--output-json",
+            "--warn-list=-26..28",
+            "--deny-warn",
+        ])
+        .assert()
+        .success()
+        .stdout_eq("")
+        .stderr_eq("");
+
+    let aggregate = moon_cmd(&dir)
+        .args(["check", "--quiet", "--json", "--deny-warn"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&aggregate.get_output().stdout).unwrap();
+    assert_eq!(report["messages"], serde_json::json!([]));
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(report["summary"]["diagnostic_errors"], 1);
+    let denied = &report["diagnostics"][0];
+    assert_eq!(denied["level"], "error");
+    assert_eq!(denied["error_code"], 27);
+    let stream = moon_cmd(&dir)
+        .args(["check", "--quiet", "--output-json", "--warn-list=@27"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    assert_eq!(
+        &serde_json::from_slice::<serde_json::Value>(&stream.get_output().stdout).unwrap(),
+        denied
+    );
+
+    let limited = moon_cmd(&dir)
+        .args(["check", "--json", "--diagnostic-limit", "0"])
+        .assert()
+        .success()
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&limited.get_output().stdout).unwrap();
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+    assert_eq!(report["summary"]["hidden_diagnostic_warnings"], 1);
+}
+
+#[test]
 fn check_json_keeps_a_manifest_warning_when_discovery_fails() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
@@ -205,16 +273,58 @@ fn fix_removes_only_the_selected_packages_redundant_link() {
         std::fs::read_to_string(dir.join("moon.pkg")).unwrap(),
         source
     );
+    let sibling = dir.join("sibling");
+    std::fs::create_dir(&sibling).unwrap();
+    std::fs::write(sibling.join("moon.pkg"), source).unwrap();
+    std::fs::write(sibling.join("a.mbt"), "pub fn answer() -> Int { 17 }\n").unwrap();
     moon_cmd(&dir).args(["fix", "."]).assert().success();
     assert_eq!(
         std::fs::read_to_string(dir.join("moon.pkg")).unwrap(),
         source.replace("link: false, ", "")
     );
+    assert_eq!(
+        std::fs::read_to_string(sibling.join("moon.pkg")).unwrap(),
+        source
+    );
     moon_cmd(&dir)
-        .args(["fix", "--diff"])
+        .args(["fix", "--diff", "."])
         .assert()
         .success()
         .stdout_eq("");
+}
+
+#[test]
+fn fix_preserves_package_kind_and_surrounding_manifest_text() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/manifestfix\"\n").unwrap();
+    std::fs::write(dir.join("lib.mbt"), "pub fn answer() -> Int { 42 }\n").unwrap();
+    let path = dir.join("moon.pkg");
+    for (before, after) in [
+        (
+            "options(link: true); // keep\r\n",
+            "pkgtype(kind: \"foreign_library\"); // keep\r\n",
+        ),
+        (
+            "// 猫\r\noptions(\"é\": true, link: true, \"末\": true)\r\n",
+            "pkgtype(kind: \"foreign_library\")\r\n// 猫\r\noptions(\"é\": true, \"末\": true)\r\n",
+        ),
+        // A structured link requires choosing a kind. Even a boolean migration
+        // must preserve a comment between the key and its value.
+        ("options(link: {})\n", "options(link: {})\n"),
+        (
+            "options(link: // keep\n false)\n",
+            "options(link: // keep\n false)\n",
+        ),
+    ] {
+        std::fs::write(&path, before).unwrap();
+        moon_cmd(&dir).args(["fix", "."]).assert().success();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+        moon_cmd(&dir)
+            .args(["fix", "--diff"])
+            .assert()
+            .success()
+            .stdout_eq("");
+    }
 }
 
 #[test]
@@ -252,7 +362,13 @@ Warning: Unknown configuration key `scripts.prebuild` in `[..]/moon.mod`.
 Warning: Legacy stdin JSON for prebuild script `build.js` in module `test/diagnostics` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead.
 Warning: Unknown configuration key `bin-name` in `[..]/moon.pkg`.
 Warning: `is-main: true` is deprecated; use `pkgtype(kind: "executable")` instead.
-Warning: Package manifest `[..]/moon.pkg` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.
+Warning: [0027]
+   ╭─[ [..]/moon.pkg:6:3 ]
+   │
+ 6 │   link: {
+   │   ──┬─[..]
+   │     ╰─── Package manifest `[..]/moon.pkg` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.
+───╯
 Warning: Unknown configuration key `link.native.cc_link_flags` in `[..]/moon.pkg`.
 Warning: `link.wasm-gc.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.
 Finished. moon: ran 2 tasks, now up to date
