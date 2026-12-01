@@ -1,0 +1,73 @@
+// moon: The build system and package manager for MoonBit.
+// Copyright (C) 2026 International Digital Economy Academy
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
+
+//! Validate `is-main` against `pkgtype` and resolve whether the package is executable.
+
+use std::path::Path;
+
+use crate::{
+    manifest::ManifestFieldError, moon_pkg::Span, package::PackageKind, user_log::UserLog,
+};
+
+pub(super) fn resolve<'a>(
+    kind: Option<PackageKind>,
+    is_main: Option<bool>,
+    field_keys: impl Iterator<Item = (&'a str, &'a Span)>,
+    path: &Path,
+    is_project_owned: bool,
+    user_log: &UserLog,
+) -> anyhow::Result<bool> {
+    let Some(kind) = kind else {
+        if is_project_owned && let Some(flag) = is_main {
+            let migration = if flag {
+                "use `pkgtype(kind: \"executable\")` instead"
+            } else {
+                "remove it"
+            };
+            user_log.warn(format!("`is-main: {flag}` is deprecated; {migration}."));
+        }
+        return Ok(is_main.unwrap_or(false));
+    };
+
+    let executable = kind == PackageKind::Executable;
+    if let Some(flag) = is_main {
+        if flag != executable {
+            return Err(ManifestFieldError {
+                error_code: 5000,
+                source_text: None,
+                message: format!(
+                    "`pkgtype(kind: \"{}\")` conflicts with `is-main: {flag}`",
+                    kind.as_str()
+                ),
+                path: path.to_owned(),
+                declarations: field_keys
+                    .filter(|(key, _)| matches!(*key, "pkgtype" | "is-main" | "is_main"))
+                    .map(|(key, span)| (key.to_owned(), span.clone()))
+                    .collect(),
+            }
+            .into());
+        }
+        if is_project_owned {
+            user_log.warn(format!(
+                "`is-main` is redundant with `pkgtype(kind: \"{}\")` in `moon.pkg`. `is-main` is deprecated; please remove it.",
+                kind.as_str()
+            ));
+        }
+    }
+    Ok(executable)
+}
