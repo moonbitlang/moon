@@ -32,6 +32,7 @@ use moonbuild_rupes_recta::{
 use mooncake::pkg::tree::ResolvedTree;
 use moonutil::{
     command_output::CommandOutput,
+    diagnostic::{DiagnosticReporter, ManifestWarning},
     project::PackageDirs,
     resolution::{ModuleDependencyGraph, ModuleId, ModuleSourceKind},
     target::TargetBackend,
@@ -41,6 +42,7 @@ use serde::Serialize;
 
 use super::{
     deps::require_selected_module,
+    diagnostic::CommandDiagnostics,
     invocation::{JsonCommand, JsonCommandOutcome},
 };
 
@@ -103,7 +105,12 @@ pub(super) fn tree_cli(
 ) -> anyhow::Result<i32> {
     let dedupe = !cmd.no_dedupe;
     let rendered = if cmd.package {
-        let tree = resolve_selected_package_graph(&cli, cmd.target, output.user_log())?;
+        let tree = resolve_selected_package_graph(
+            &cli,
+            cmd.target,
+            output.user_log(),
+            &CommandDiagnostics::Terminal(output.user_log()),
+        )?;
         render_package_tree(&tree, dedupe)
     } else {
         let resolved = resolve_selected_tree(&cli, output.user_log())?;
@@ -142,10 +149,11 @@ fn resolve_selected_package_graph(
     cli: &UniversalFlags,
     target: Option<TargetBackend>,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<ResolvedPackageTree> {
     let (module_dir, dirs) = selected_tree_project(cli, user_log)?;
     let preparation_config = ProjectPreparationConfig::new(false, false);
-    let discovered = sync_and_discover_project(&preparation_config, &dirs, user_log)?;
+    let discovered = sync_and_discover_project(&preparation_config, &dirs, user_log, reporter)?;
     let selected_module = discovered
         .local_modules()
         .iter()
@@ -176,9 +184,21 @@ fn run_tree_json(
     let user_log = output.user_log();
     if cmd.package {
         TreeJsonOutcome::package(
-            resolve_selected_package_graph(cli, cmd.target, user_log)
-                .map(Box::new)
-                .map_err(|error| format!("{error:#}")),
+            resolve_selected_package_graph(
+                cli,
+                cmd.target,
+                user_log,
+                &|diagnostic: ManifestWarning, _: &str| {
+                    match super::diagnostic::warning_level(&diagnostic, None) {
+                        Some(log::Level::Error) => anyhow::bail!(diagnostic.message),
+                        Some(_) => user_log.warn(diagnostic.message),
+                        None => (),
+                    }
+                    Ok(())
+                },
+            )
+            .map(Box::new)
+            .map_err(|error| format!("{error:#}")),
             cmd.target,
         )
     } else {

@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use super::{BuildConfig, JsonBuildDiagnostic, OutputStyle, n2};
 use crate::BuildMeta;
 use render::DiagnosticSources;
-pub use render::render_manifest_field_error;
+pub use render::{render_manifest_field_error, render_manifest_warning};
 
 #[derive(Debug, Default, ValueEnum, Clone, PartialEq, Copy, PartialOrd)]
 pub enum DiagnosticLevel {
@@ -75,27 +75,17 @@ impl From<&ManifestFieldError> for JsonBuildDiagnostic {
     fn from(error: &ManifestFieldError) -> Self {
         let mut declarations = error.declarations.iter();
         let primary = declarations.next();
-        let location = |span: &moonutil::moon_pkg::Span| Loc {
-            start: Position {
-                line: span.loc.start.line,
-                col: span.loc.start.column,
-            },
-            end: Position {
-                line: span.loc.end.line,
-                col: span.loc.end.column,
-            },
-        };
         let path = error.path.to_string_lossy();
         let diagnostic = MooncDiagnostic {
             path: path.to_string(),
-            loc: primary.map_or_else(Loc::zero, |(_, span)| location(span)),
+            loc: primary.map_or_else(Loc::zero, |(_, span)| Loc::from(&span.loc)),
             level: "error".into(),
             message: error.message.clone(),
             error_code: error.error_code,
             children: declarations
                 .map(|(key, span)| MooncDiagnostic {
                     path: path.to_string(),
-                    loc: location(span),
+                    loc: Loc::from(&span.loc),
                     level: "info".into(),
                     message: format!("`{key}` declared here"),
                     error_code: error.error_code,
@@ -116,6 +106,50 @@ impl From<&ManifestFieldError> for JsonBuildDiagnostic {
 struct Loc {
     start: Position,
     end: Position,
+}
+
+impl From<&moonutil::moon_pkg::Loc> for Loc {
+    fn from(loc: &moonutil::moon_pkg::Loc) -> Self {
+        Self {
+            start: Position {
+                line: loc.start.line,
+                col: loc.start.column,
+            },
+            end: Position {
+                line: loc.end.line,
+                col: loc.end.column,
+            },
+        }
+    }
+}
+
+impl JsonBuildDiagnostic {
+    pub fn manifest_warning(warning: &moonutil::diagnostic::ManifestWarning, level: &str) -> Self {
+        let path = dunce::simplified(&warning.path);
+        let mut value = serde_json::json!({
+            "$message_type": "diagnostic", "level": level,
+            "error_code": warning.code,
+            "path": path.to_string_lossy(), "loc": Loc::from(&warning.span.loc), "message": warning.message,
+        });
+        // A lossy path is useful for display, but cannot identify a file to edit.
+        if let (Some(fix), Some(path)) = (&warning.fix, path.to_str()) {
+            let edits: Vec<_> = fix
+                .edits
+                .iter()
+                .map(|edit| {
+                    serde_json::json!({
+                        "path": path, "loc": Loc::from(&edit.loc),
+                        "expect": edit.expect, "new_text": edit.new_text
+                    })
+                })
+                .collect();
+            value["fixes"] = serde_json::json!([{ "title": fix.title, "edits": edits }]);
+        }
+        Self {
+            value,
+            target_backend: None,
+        }
+    }
 }
 
 impl Loc {

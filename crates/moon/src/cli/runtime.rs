@@ -218,6 +218,12 @@ pub(super) fn report_manifest_failure<T>(
     failure: T,
 ) -> anyhow::Result<T> {
     result.or_else(|error| {
+        if error
+            .chain()
+            .any(|cause| cause.is::<super::diagnostic::ReportedManifestError>())
+        {
+            return Ok(failure);
+        }
         let Some(field) = ManifestFieldError::in_chain(&error) else {
             return Err(error);
         };

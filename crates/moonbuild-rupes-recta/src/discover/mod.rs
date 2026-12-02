@@ -38,6 +38,7 @@ pub(crate) use scan::PackageInput;
 
 use crate::pkg_name::PackageFQN;
 use moonutil::{
+    diagnostic::DiagnosticReporter,
     manifest::{read_dependency_module_manifest, read_module_manifest, warn_module_manifest},
     project::ProjectManifest,
     resolution::{
@@ -62,6 +63,7 @@ pub fn discover_for_build(
     dirs: &DirSyncResult,
     jobs: Option<usize>,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> Result<DiscoverResult, DiscoverError> {
     info!("Starting package discovery across all modules");
     let workers = jobs
@@ -122,6 +124,7 @@ pub fn discover_for_build(
         false,
         workers,
         user_log,
+        reporter,
     )?;
     // Preserve module/lexical package order for IDs and build preparation,
     // independently of the order in which scanning completes.
@@ -149,6 +152,7 @@ pub fn discover_for_fmt(
     source_dir: &Path,
     project_manifest: &ProjectManifest,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> Result<FmtProject, DiscoverError> {
     let single_module = [source_dir.to_owned()];
     let module_dirs = match project_manifest {
@@ -181,6 +185,7 @@ pub fn discover_for_fmt(
             true,
             1,
             user_log,
+            reporter,
         )?
         .into_iter()
         .flatten()
@@ -207,6 +212,7 @@ pub fn discover_for_fmt(
 
 #[cfg(test)]
 mod tests {
+    use moonutil::diagnostic::IgnoreDiagnostics;
     use std::path::{Path, PathBuf};
 
     use moonutil::{
@@ -236,7 +242,7 @@ mod tests {
         let dir =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fmt_invalid_native_stub");
         let log = UserLog::new(log::LevelFilter::Off);
-        let project = discover_for_fmt(&dir, &ProjectManifest::None, &log)?;
+        let project = discover_for_fmt(&dir, &ProjectManifest::None, &log, &IgnoreDiagnostics)?;
         assert_eq!(project.packages.len(), 1);
 
         let module = &project.modules[0].module;
@@ -247,7 +253,7 @@ mod tests {
         let mut dirs = moonutil::resolution::DirSyncResult::default();
         dirs.insert(id, dir);
         assert!(matches!(
-            crate::discover::discover_for_build(&graph, &dirs, Some(2), &log),
+            crate::discover::discover_for_build(&graph, &dirs, Some(2), &log, &IgnoreDiagnostics),
             Err(DiscoverError::InvalidStubPath { .. })
         ));
         Ok(())
@@ -284,7 +290,16 @@ mod tests {
 
         for level in [log::LevelFilter::Warn, log::LevelFilter::Error] {
             let (log, capture) = UserLog::captured(level);
-            discover_for_build(&graph, &dirs, Some(2), &log)?;
+            // Only the dependency uses legacy link, so neither verbosity reports it.
+            discover_for_build(
+                &graph,
+                &dirs,
+                Some(2),
+                &log,
+                &|diagnostic: moonutil::diagnostic::ManifestWarning, _: &str| {
+                    anyhow::bail!("unexpected dependency diagnostic: {}", diagnostic.message)
+                },
+            )?;
             let warnings = capture.take();
             let messages: Vec<_> = warnings
                 .iter()
@@ -322,7 +337,8 @@ mod tests {
                 &graph,
                 &dirs,
                 Some(2),
-                &UserLog::new(log::LevelFilter::Warn)
+                &UserLog::new(log::LevelFilter::Warn),
+                &IgnoreDiagnostics,
             ),
             Err(super::DiscoverError::CantReadPackageFile { .. })
         ));
@@ -358,7 +374,8 @@ mod tests {
                 root.join("moon.pkg"),
                 format!("options(\"native-stub\": [{stub:?}])\n"),
             )?;
-            let result = discover_for_build(&module_graph, &dirs, Some(2), &log);
+            let result =
+                discover_for_build(&module_graph, &dirs, Some(2), &log, &IgnoreDiagnostics);
             if valid {
                 let discovered = result?;
                 let package = discovered
@@ -408,7 +425,13 @@ mod tests {
 
             for level in [log::LevelFilter::Warn, log::LevelFilter::Error] {
                 let (user_log, capture) = UserLog::captured(level);
-                let discovered = discover_for_build(&module_graph, &dirs, Some(2), &user_log)?;
+                let discovered = discover_for_build(
+                    &module_graph,
+                    &dirs,
+                    Some(2),
+                    &user_log,
+                    &IgnoreDiagnostics,
+                )?;
                 assert!(
                     discovered
                         .get_package_id_by_name(&format!("{name}/v2"))
@@ -471,7 +494,8 @@ mod tests {
             dirs.insert(dep_id, dep_dir.clone());
             let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
 
-            let discovered = discover_for_build(&module_graph, &dirs, Some(2), &user_log)?;
+            let discovered =
+                discover_for_build(&module_graph, &dirs, Some(2), &user_log, &IgnoreDiagnostics)?;
             assert!(discovered.get_package_id_by_name("a/b/v2").is_some());
             assert!(capture.take().is_empty());
         }
@@ -497,7 +521,7 @@ mod tests {
         dirs.insert(id, dir.path().to_owned());
         let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
 
-        discover_for_build(&module_graph, &dirs, Some(2), &user_log)?;
+        discover_for_build(&module_graph, &dirs, Some(2), &user_log, &IgnoreDiagnostics)?;
 
         let warnings = capture.take();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -546,6 +570,7 @@ options(
             &dirs,
             Some(2),
             &UserLog::new(log::LevelFilter::Error),
+            &IgnoreDiagnostics,
         )
         .expect("failed to discover test packages");
 
@@ -607,6 +632,7 @@ source = ".src""#,
                 &dirs,
                 Some(workers),
                 &UserLog::new(log::LevelFilter::Error),
+                &IgnoreDiagnostics,
             )
             .expect("failed to discover test packages");
 
@@ -651,6 +677,7 @@ dev_build(
             &UserLog::new(log::LevelFilter::Error),
             false,
             true,
+            &IgnoreDiagnostics,
         )
         .expect("failed to read package manifest");
 

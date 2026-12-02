@@ -16,6 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use crate::cli::diagnostic::CommandDiagnostics;
 use crate::cli::target::SurfaceTarget;
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
@@ -498,8 +499,12 @@ fn build_package_executable(
     )
     .with_jobs(cmd.build_flags.jobs)
     .with_quiet_sync(!options.output.verbose);
-    let discovered =
-        moonbuild::prepare::sync_and_discover_project(&preparation_config, &dirs, user_log)?;
+    let discovered = moonbuild::prepare::sync_and_discover_project(
+        &preparation_config,
+        &dirs,
+        user_log,
+        &CommandDiagnostics::Build(output, &cmd.build_flags),
+    )?;
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
     let (build_meta, build_graph) = plan_run_rr_from_discovered(
         &session,
@@ -706,6 +711,7 @@ fn build_single_file_executable(
         &input_path,
         true,
         user_log,
+        &CommandDiagnostics::Build(output, &cmd.build_flags),
     )?;
     let selected_target_backend = selected_target_backend
         .or(backend)

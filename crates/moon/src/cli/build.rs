@@ -16,6 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use crate::cli::diagnostic::CommandDiagnostics;
 mod selection;
 
 use crate::cli::target::lower_surface_targets;
@@ -113,7 +114,7 @@ pub(super) fn run_build(
         return Ok(ret_value);
     }
 
-    let discovered = sync_and_discover_build_project(&cmd, &dirs, output.user_log())?;
+    let discovered = sync_and_discover_build_project(&cmd, &dirs, output)?;
     let session = BuildSession::new(&dirs.target_dir, cli.dry_run, output.user_log())?;
     let result = run_build_rr_from_discovered(
         &session, cli, &cmd, &dirs, false, &targets, discovered, output,
@@ -158,6 +159,7 @@ fn run_build_for_single_file_rr(
         single_file_path,
         true,
         user_log,
+        &CommandDiagnostics::Build(output, &cmd.build_flags),
     )?;
     let target_backends = super::selection::single_file_target_backends(
         &discovered,
@@ -231,14 +233,19 @@ fn run_build_internal(
 fn sync_and_discover_build_project(
     cmd: &BuildSubcommand,
     dirs: &PackageDirs,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<moonbuild_rupes_recta::DiscoveredProject> {
     let preparation_config = moonbuild::prepare::ProjectPreparationConfig::new(
         cmd.auto_sync_flags.frozen,
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs);
-    moonbuild::prepare::sync_and_discover_project(&preparation_config, dirs, user_log)
+    moonbuild::prepare::sync_and_discover_project(
+        &preparation_config,
+        dirs,
+        output.user_log(),
+        &CommandDiagnostics::Build(output, &cmd.build_flags),
+    )
 }
 
 /// Run the build routine in RR backend
@@ -254,7 +261,7 @@ fn run_build_rr(
     selected_target_backend: Option<TargetBackend>,
     output: &CommandOutput,
 ) -> anyhow::Result<WatchOutput> {
-    let discovered = sync_and_discover_build_project(cmd, dirs, output.user_log())?;
+    let discovered = sync_and_discover_build_project(cmd, dirs, output)?;
     let session = BuildSession::new(&dirs.target_dir, cli.dry_run, output.user_log())?;
     run_build_rr_from_discovered(
         &session,

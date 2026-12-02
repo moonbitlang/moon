@@ -17,6 +17,7 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use crate::cli::UniversalFlags;
+use crate::cli::diagnostic::CommandDiagnostics;
 use anyhow::{Context, bail};
 use colored::Colorize;
 use moonbuild::compile::{BuildSession, MetadataOutput};
@@ -555,6 +556,7 @@ fn prepare_native_build(
         &preparation_config,
         &package_dirs,
         user_log,
+        &CommandDiagnostics::Terminal(user_log),
     )?;
     let configuration = moonbuild::compile::select_configuration(
         TargetBackend::Native,

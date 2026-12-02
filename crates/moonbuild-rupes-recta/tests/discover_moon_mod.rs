@@ -16,6 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use moonutil::diagnostic::IgnoreDiagnostics;
 use std::path::PathBuf;
 
 use moonbuild_rupes_recta::discover::{discover_for_build, discover_for_fmt};
@@ -47,6 +48,7 @@ fn discover_skips_nested_module_with_moon_mod() {
         &dirs,
         Some(2),
         &UserLog::new(log::LevelFilter::Error),
+        &IgnoreDiagnostics,
     )
     .expect("discover packages");
     let mut packages = discovered
@@ -81,7 +83,8 @@ fn parallel_discovery_preserves_package_ids_files_and_module_boundaries() -> any
     let mut baseline = None;
     for workers in [1, 2, 4] {
         let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
-        let discovered = discover_for_build(&graph, &dirs, Some(workers), &log)?;
+        let discovered =
+            discover_for_build(&graph, &dirs, Some(workers), &log, &IgnoreDiagnostics)?;
         let packages = discovered
             .all_packages(false)
             .map(|(id, package)| {
@@ -131,6 +134,7 @@ fn parallel_discovery_preserves_package_ids_files_and_module_boundaries() -> any
         &root,
         &ProjectManifest::None,
         &UserLog::new(log::LevelFilter::Error),
+        &IgnoreDiagnostics,
     )?;
     let source_root = root.join("src").canonicalize()?;
     assert_eq!(

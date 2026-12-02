@@ -38,6 +38,7 @@
 //!    package's `pkg.generated.mbti` are copied over it.
 //!
 use crate::cli::UniversalFlags;
+use crate::cli::diagnostic::CommandDiagnostics;
 use crate::cli::target::lower_surface_targets;
 use anyhow::Context;
 use log::LevelFilter;
@@ -52,6 +53,7 @@ use moonbuild_rupes_recta::model::PackageId;
 use mooncake::cli::AutoSyncFlags;
 use moonutil::command_output::CommandOutput;
 use moonutil::constants::WATCH_MODE_DIR;
+use moonutil::diagnostic::{DiagnosticReporter, ManifestWarning};
 use moonutil::project::{PackageDirs, ProjectProbe};
 use moonutil::target::TargetBackend;
 use moonutil::user_log::{UserLog, UserLogCapture, UserLogEntry, UserLogEntryLevel};
@@ -116,6 +118,7 @@ struct CheckJsonReport {
 
 #[derive(Default)]
 struct CheckJsonAccumulator {
+    manifest_diagnostics: Vec<CollectedManifestDiagnostic>,
     diagnostics: Vec<moonbuild::execution::JsonBuildDiagnostic>,
     /// Source collection is enabled only for consumers that may edit files.
     /// Empty selectors allow all local packages; a file selector allows only that file.
@@ -165,12 +168,6 @@ impl CheckJsonAccumulator {
                 user_log.error(message);
             }
         }
-        if result.hidden_errors != 0 || result.hidden_warnings != 0 {
-            user_log.warn(format!(
-                    "diagnostic output limited by --diagnostic-limit: {} errors and {} warnings were not displayed.",
-                    result.hidden_errors, result.hidden_warnings
-                ));
-        }
     }
 
     /// Collect the editable subset of planned compiler inputs. Checking a
@@ -203,6 +200,20 @@ impl CheckJsonAccumulator {
                 std::iter::once(path).chain(canonical)
             })
             .collect::<HashSet<_>>();
+        for package in &local_packages {
+            let path = package.root_path.join(moonutil::constants::MOON_PKG);
+            if (selection.is_empty()
+                || selection
+                    .iter()
+                    .any(|s| dunce::simplified(s) == dunce::simplified(&package.root_path)))
+                && !generated.contains(&path)
+            {
+                self.editable_sources
+                    .entry(dunce::simplified(&path).to_owned())
+                    .or_default()
+                    .insert(FixOrigin::Manifest);
+            }
+        }
         let editable = local_packages
             .iter()
             .flat_map(|package| {
@@ -235,7 +246,7 @@ impl CheckJsonAccumulator {
                     self.editable_sources
                         .entry(dunce::simplified(input).to_owned())
                         .or_default()
-                        .insert(build_input.action_backend(id));
+                        .insert(FixOrigin::Compiler(build_input.action_backend(id)));
                 }
             }
         }
@@ -361,6 +372,10 @@ fn write_check_json(
     capture: &UserLogCapture,
     mut outcome: CheckJsonOutcome,
 ) -> anyhow::Result<()> {
+    let acc = &outcome.accumulator;
+    if acc.hidden_diagnostic_errors != 0 || acc.hidden_diagnostic_warnings != 0 {
+        output.user_log().warn(format!("diagnostic output limited by --diagnostic-limit: {} errors and {} warnings were not displayed.", acc.hidden_diagnostic_errors, acc.hidden_diagnostic_warnings));
+    }
     let mut captured_messages = capture
         .take()
         .into_iter()
@@ -426,13 +441,24 @@ fn project_check_json_diagnostic(
     value
 }
 
-/// Selected, non-generated local sources mapped to the Target Backends whose
-/// planned compiler actions read them; shared actions have no single backend.
-pub(super) type EditableSources = BTreeMap<PathBuf, BTreeSet<Option<TargetBackend>>>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FixOrigin {
+    Compiler(Option<TargetBackend>),
+    Manifest,
+}
+/// Each editable file and the origins that must agree on its proposed edits.
+pub(super) type EditableSources = BTreeMap<PathBuf, BTreeSet<FixOrigin>>;
+
+pub(super) struct CollectedManifestDiagnostic {
+    pub diagnostic: moonbuild::execution::JsonBuildDiagnostic,
+    /// Fixes can depend on another declaration, such as the package kind.
+    pub original: Option<(PathBuf, Box<str>)>,
+}
 
 /// The structured result of one check, for commands that consume its
 /// diagnostics instead of reporting them.
 pub(super) struct CollectedCheck {
+    pub manifest_diagnostics: Vec<CollectedManifestDiagnostic>,
     pub diagnostics: Vec<moonbuild::execution::JsonBuildDiagnostic>,
     pub editable_sources: EditableSources,
     pub execution_failed: bool,
@@ -459,13 +485,56 @@ pub(super) fn run_check_collecting(
         ..Default::default()
     };
     // Ordinary compiler errors may propose fixes; execution failures may not.
-    let exit_code = run_check_impl(cli, &cmd, output, Some(&mut accumulator))?;
+    let exit_code = collect_check_diagnostics(cli, &cmd, output, &mut accumulator)?;
     Ok(CollectedCheck {
+        manifest_diagnostics: accumulator.manifest_diagnostics,
         diagnostics: accumulator.diagnostics,
         editable_sources: accumulator.editable_sources,
         execution_failed: accumulator.execution_failed
             || (exit_code != 0 && !accumulator.build_failed),
     })
+}
+
+fn collect_check_diagnostics(
+    cli: &UniversalFlags,
+    cmd: &CheckSubcommand,
+    output: &CommandOutput,
+    accumulator: &mut CheckJsonAccumulator,
+) -> anyhow::Result<i32> {
+    let for_fix = accumulator.source_selection.is_some();
+    let records = std::sync::Mutex::new(Vec::new());
+    let collect = |warning: ManifestWarning, source: &str| {
+        let Some(level) = super::diagnostic::warning_level(&warning, Some(&cmd.build_flags)) else {
+            return Ok(());
+        };
+        let denied = level == log::Level::Error;
+        let diagnostic = moonbuild::execution::JsonBuildDiagnostic::manifest_warning(
+            &warning,
+            if denied { "error" } else { "warning" },
+        );
+        let original = (for_fix && warning.fix.is_some()).then(|| {
+            (
+                dunce::simplified(&warning.path).to_owned(),
+                Box::from(source),
+            )
+        });
+        records.lock().unwrap().push(CollectedManifestDiagnostic {
+            diagnostic,
+            original,
+        });
+        if denied && !for_fix {
+            return Err(super::diagnostic::ReportedManifestError.into());
+        }
+        Ok(())
+    };
+    let result = run_check_impl(cli, cmd, output, Some(accumulator), &collect);
+    accumulator.manifest_diagnostics = records.into_inner().unwrap();
+    accumulator.manifest_diagnostics.sort_by(|a, b| {
+        a.diagnostic.value["path"]
+            .as_str()
+            .cmp(&b.diagnostic.value["path"].as_str())
+    });
+    result
 }
 
 fn run_check_json(
@@ -493,26 +562,50 @@ fn run_check_json(
     let mut json_cmd = cmd.clone();
     json_cmd.build_flags.output_json = true;
     let mut accumulator = CheckJsonAccumulator::default();
-    match run_check_impl(cli, &json_cmd, output, Some(&mut accumulator)) {
-        Ok(exit_code) => CheckJsonOutcome {
-            exit_code,
-            accumulator,
-        },
+    let result = collect_check_diagnostics(cli, &json_cmd, output, &mut accumulator);
+    let exit_code = match result {
+        Ok(code) => code,
+        Err(error)
+            if error
+                .chain()
+                .any(|cause| cause.is::<super::diagnostic::ReportedManifestError>()) =>
+        {
+            1
+        }
         Err(error) => {
-            let exit_code =
-                if let Some(field) = moonutil::manifest::ManifestFieldError::in_chain(&error) {
-                    accumulator.diagnostics.push(field.into());
-                    accumulator.diagnostic_errors += 1;
-                    1
-                } else {
-                    accumulator.error(format!("{error:#}"));
-                    CHECK_JSON_ERROR_EXIT_CODE
-                };
-            CheckJsonOutcome {
-                exit_code,
-                accumulator,
+            if let Some(field) = moonutil::manifest::ManifestFieldError::in_chain(&error) {
+                accumulator.diagnostics.push(field.into());
+                accumulator.diagnostic_errors += 1;
+                1
+            } else {
+                accumulator.error(format!("{error:#}"));
+                CHECK_JSON_ERROR_EXIT_CODE
             }
         }
+    };
+    // The executor has already selected compiler diagnostics under its limit.
+    for record in std::mem::take(&mut accumulator.manifest_diagnostics) {
+        let is_error = record.diagnostic.value["level"] == "error";
+        if is_error {
+            accumulator.diagnostic_errors += 1;
+        } else {
+            accumulator.diagnostic_warnings += 1;
+        }
+        if cmd
+            .build_flags
+            .diagnostic_limit
+            .is_none_or(|limit| accumulator.diagnostics.len() < limit)
+        {
+            accumulator.diagnostics.push(record.diagnostic);
+        } else if is_error {
+            accumulator.hidden_diagnostic_errors += 1;
+        } else {
+            accumulator.hidden_diagnostic_warnings += 1;
+        }
+    }
+    CheckJsonOutcome {
+        exit_code,
+        accumulator,
     }
 }
 
@@ -522,7 +615,13 @@ pub(super) fn run_check(
     cmd: &CheckSubcommand,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
-    run_check_impl(cli, cmd, output, None)
+    run_check_impl(
+        cli,
+        cmd,
+        output,
+        None,
+        &CommandDiagnostics::Build(output, &cmd.build_flags),
+    )
 }
 
 fn run_check_impl(
@@ -530,13 +629,16 @@ fn run_check_impl(
     cmd: &CheckSubcommand,
     output: &CommandOutput,
     mut json: Option<&mut CheckJsonAccumulator>,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<i32> {
     let user_log = output.user_log();
     if cmd.fmt {
         let mut cli_for_fmt = cli.clone();
         cli_for_fmt.quiet = true;
         let fmt_output = CommandOutput::new(LevelFilter::Error);
-        let fmt_exit_code = crate::cli::fmt::run_fmt(
+        // Check diagnoses the manifests during its own discovery with the requested
+        // warning policy and output mode. Formatting reads them only to plan its work.
+        let fmt_exit_code = crate::cli::fmt::run_fmt_with_reporter(
             &cli_for_fmt,
             crate::cli::FmtSubcommand {
                 check: false,
@@ -546,6 +648,7 @@ fn run_check_impl(
                 args: vec![],
             },
             &fmt_output,
+            &moonutil::diagnostic::IgnoreDiagnostics,
         )?;
         if fmt_exit_code != 0 {
             user_log.warn("formatting code failed");
@@ -612,8 +715,16 @@ fn run_check_impl(
     // Standalone Check is currently one-shot; only project checks enter the
     // watcher below.
     if let Some(single_file_path) = single_file.as_deref() {
-        let result =
-            run_check_for_single_file_rr(cli, cmd, single_file_path, &dirs, &targets, output, json);
+        let result = run_check_for_single_file_rr(
+            cli,
+            cmd,
+            single_file_path,
+            &dirs,
+            &targets,
+            output,
+            json,
+            reporter,
+        );
         return match targets.as_slice() {
             [] => result,
             [target] => result.context(format!("failed to run check for target {target:?}")),
@@ -630,6 +741,7 @@ fn run_check_impl(
             None,
             output,
             json,
+            reporter,
         );
     }
 
@@ -644,6 +756,7 @@ fn run_check_impl(
                 Some(t),
                 output,
                 json.as_deref_mut(),
+                reporter,
             )
             .context(format!("failed to run check for target {t:?}"))?;
             ret_value = ret_value.max(x);
@@ -651,7 +764,7 @@ fn run_check_impl(
         return Ok(ret_value);
     }
 
-    let discovered = sync_and_discover_check_project(cmd, &dirs, output.user_log())
+    let discovered = sync_and_discover_check_project(cmd, &dirs, output.user_log(), reporter)
         .context("Failed to calculate build plan")?;
     let session = BuildSession::new(&dirs.target_dir, cli.dry_run, output.user_log())
         .with_context(|| {
@@ -681,6 +794,7 @@ fn run_check_for_single_file_rr(
     selected_target_backends: &[TargetBackend],
     output: &CommandOutput,
     json: Option<&mut CheckJsonAccumulator>,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<i32> {
     let user_log = output.user_log();
     let PackageDirs { target_dir, .. } = dirs;
@@ -702,6 +816,7 @@ fn run_check_for_single_file_rr(
         single_file_path,
         false,
         user_log,
+        reporter,
     )?;
     let target_backends = super::selection::single_file_target_backends(
         &discovered,
@@ -778,6 +893,7 @@ fn run_check_normal_internal(
     selected_target_backend: Option<TargetBackend>,
     output: &CommandOutput,
     json: Option<&mut CheckJsonAccumulator>,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<i32> {
     if let Some(json) = json {
         return run_check_normal_internal_rr(
@@ -788,6 +904,7 @@ fn run_check_normal_internal(
             selected_target_backend,
             output,
             Some(json),
+            reporter,
         )
         .map(|output| if output.ok { 0 } else { 1 });
     }
@@ -800,6 +917,7 @@ fn run_check_normal_internal(
             selected_target_backend,
             output,
             None,
+            reporter,
         )
     };
     if cmd.watch {
@@ -830,9 +948,10 @@ fn run_check_normal_internal_rr(
     selected_target_backend: Option<TargetBackend>,
     output: &CommandOutput,
     json: Option<&mut CheckJsonAccumulator>,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<WatchOutput> {
     let user_log = output.user_log();
-    let discovered = sync_and_discover_check_project(cmd, dirs, user_log)
+    let discovered = sync_and_discover_check_project(cmd, dirs, user_log, reporter)
         .context("Failed to calculate build plan")?;
     let session =
         BuildSession::new(&dirs.target_dir, cli.dry_run, user_log).with_context(|| {
@@ -1032,13 +1151,14 @@ fn sync_and_discover_check_project(
     cmd: &CheckSubcommand,
     dirs: &PackageDirs,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<moonbuild_rupes_recta::DiscoveredProject> {
     let preparation_config = moonbuild::prepare::ProjectPreparationConfig::new(
         cmd.auto_sync_flags.frozen,
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs);
-    moonbuild::prepare::sync_and_discover_project(&preparation_config, dirs, user_log)
+    moonbuild::prepare::sync_and_discover_project(&preparation_config, dirs, user_log, reporter)
 }
 
 /// Selects backend plans, resolves packages, then plans each selected backend.

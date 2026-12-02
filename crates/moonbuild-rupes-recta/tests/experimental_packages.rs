@@ -20,6 +20,7 @@
 
 use moonbuild_rupes_recta::{DiscoveryConfig, discover_synced_project};
 use moonutil::{
+    diagnostic::IgnoreDiagnostics,
     manifest::read_module_desc_file_in_dir,
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSource, ResolvedModule},
     target::TargetBackend::{self, Js, Native},
@@ -45,10 +46,15 @@ fn warnings(packages: &[(&str, &str)], backends: &[TargetBackend]) -> Vec<String
     module_dirs.insert(mid, dir.path().to_owned());
     let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
     let config = DiscoveryConfig::default();
-    discover_synced_project(&config, (module_graph, module_dirs), &log)
-        .unwrap()
-        .resolve_packages(backends, &log)
-        .unwrap();
+    discover_synced_project(
+        &config,
+        (module_graph, module_dirs),
+        &log,
+        &IgnoreDiagnostics,
+    )
+    .unwrap()
+    .resolve_packages(backends, &log)
+    .unwrap();
     capture
         .take()
         .into_iter()
@@ -219,10 +225,15 @@ fn experimental_warnings_only_report_imports_from_root_modules() {
             module_dirs.insert(dep_id, dep_dir.clone());
             let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
             let config = DiscoveryConfig::default();
-            discover_synced_project(&config, (module_graph, module_dirs), &log)
-                .unwrap()
-                .resolve_packages(TargetBackend::all(), &log)
-                .unwrap();
+            discover_synced_project(
+                &config,
+                (module_graph, module_dirs),
+                &log,
+                &IgnoreDiagnostics,
+            )
+            .unwrap()
+            .resolve_packages(TargetBackend::all(), &log)
+            .unwrap();
             let mut messages: Vec<_> = capture
                 .take()
                 .into_iter()

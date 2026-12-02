@@ -152,6 +152,7 @@ mod tests {
             (modules, dirs),
             &[TargetBackend::Native],
             &user_log,
+            &moonutil::diagnostic::IgnoreDiagnostics,
         )
         .unwrap();
         let package = resolved

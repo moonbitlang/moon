@@ -37,6 +37,7 @@ use moonutil::{
 
 use super::{
     BuildFlags,
+    diagnostic::CommandDiagnostics,
     selection::{
         canonicalize_with_filename, filter_pkg_by_dir, format_supported_backends,
         match_packages_with_fuzzy, package_supports_backend, select_packages,
@@ -263,7 +264,12 @@ pub(super) fn run_info(
     let build_flags = BuildFlags::default();
     let preparation_config =
         ProjectPreparationConfig::new(cmd.auto_sync_flags.frozen, build_flags.enable_coverage);
-    let discovered = sync_and_discover_project(&preparation_config, &dirs, output.user_log())?;
+    let discovered = sync_and_discover_project(
+        &preparation_config,
+        &dirs,
+        output.user_log(),
+        &CommandDiagnostics::Terminal(output.user_log()),
+    )?;
     let selection = PackageSelection::new(&cmd, &discovered, output.user_log())?;
 
     let requested_targets = cmd

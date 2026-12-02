@@ -47,18 +47,21 @@ use moonutil::command_output::CommandOutput;
 use tracing::instrument;
 
 use super::BuildFlags;
-use super::check::{CheckSubcommand, CollectedCheck, run_check_collecting};
+use super::check::{CheckSubcommand, CollectedCheck, FixOrigin, run_check_collecting};
 use driver::{Fix, FixPlan, SkipReason, SkippedFix, plan_fixes};
 
 const MAX_ROUNDS: usize = 4;
 
-/// Apply compiler-proposed source fixes (experimental)
+/// Apply source and package manifest fixes (experimental)
 ///
 /// Runs the same check as `moon check` and applies the fixes attached to its
 /// diagnostics, but only those that still match the files and pass the fix
-/// checks; any other fix is skipped as a whole. A fix is applied only if every
+/// checks; any other fix is skipped as a whole. A compiler fix is applied only if every
 /// target backend that compiles its file proposes it. Pass `--verbose` to see
 /// why a fix was skipped.
+///
+/// Selecting a package also allows fixes for deprecated `is-main` and boolean `link` in its
+/// `moon.pkg`. Use `--warn-list=-27` to suppress deprecated syntax fixes.
 ///
 /// Files select only themselves; directories select their package. Declared
 /// prebuild outputs and file symlinks are excluded. Writes are atomic per file;
@@ -261,7 +264,25 @@ pub(super) fn run_fix(
 fn plan_collected_fixes(collected: &CollectedCheck) -> FixPlan {
     let mut proposals: BTreeMap<_, BTreeSet<Fix>> = BTreeMap::new();
     let mut symlink_fixes = BTreeSet::new();
-    for diagnostic in &collected.diagnostics {
+    let mut manifests = BTreeMap::new();
+    let manifest_proposals = collected.manifest_diagnostics.iter().filter_map(|record| {
+        let (path, original) = record.original.as_ref()?;
+        if !collected
+            .editable_sources
+            .get(path)
+            .is_some_and(|origins| origins.contains(&FixOrigin::Manifest))
+        {
+            return None;
+        }
+        manifests.insert(path.as_path(), original.as_ref());
+        Some((FixOrigin::Manifest, &record.diagnostic))
+    });
+    for (origin, diagnostic) in collected
+        .diagnostics
+        .iter()
+        .map(|diag| (FixOrigin::Compiler(diag.target_backend), diag))
+        .chain(manifest_proposals)
+    {
         if let Some(fix) = Fix::preferred_of_diagnostic(&diagnostic.value) {
             // Reading a link in a package does not authorize changing its
             // target, which may also be used in a different package context.
@@ -270,14 +291,18 @@ fn plan_collected_fixes(collected: &CollectedCheck) -> FixPlan {
                 symlink_fixes.insert(fix);
                 continue;
             }
-            proposals
-                .entry(diagnostic.target_backend)
-                .or_default()
-                .insert(fix);
+            proposals.entry(origin).or_default().insert(fix);
         }
     }
     let mut plan = plan_fixes(&proposals, &collected.editable_sources, |path| {
-        std::fs::read_to_string(path)
+        let text = std::fs::read_to_string(path)?;
+        if manifests
+            .get(path)
+            .is_some_and(|original| *original != text)
+        {
+            return Err(std::io::Error::other("manifest changed since discovery"));
+        }
+        Ok(text)
     });
     plan.skipped
         .extend(symlink_fixes.into_iter().map(|fix| SkippedFix {
@@ -401,6 +426,12 @@ fn count_levels(collected: &CollectedCheck) -> (usize, usize) {
     collected
         .diagnostics
         .iter()
+        .chain(
+            collected
+                .manifest_diagnostics
+                .iter()
+                .map(|record| &record.diagnostic),
+        )
         .fold((0, 0), |(errors, warnings), diagnostic| {
             match diagnostic
                 .value

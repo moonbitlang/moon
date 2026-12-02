@@ -16,6 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use crate::cli::diagnostic::CommandDiagnostics;
 use moonbuild::execution::{BuildConfig, BuildInput};
 use std::{collections::HashSet, path::PathBuf};
 
@@ -23,7 +24,9 @@ use anyhow::Context;
 use moonbuild_rupes_recta::fmt::{
     FmtConfig, build_execution_plan_for_fmt, build_execution_plan_for_fmt_file,
 };
-use moonutil::{command_output::CommandOutput, path_normalizer::PathNormalizer};
+use moonutil::{
+    command_output::CommandOutput, diagnostic::DiagnosticReporter, path_normalizer::PathNormalizer,
+};
 
 use super::selection::select_fmt_packages;
 
@@ -62,13 +65,19 @@ pub(super) fn run_fmt(
     cmd: FmtSubcommand,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
-    run_fmt_rr(cli, cmd, output)
+    run_fmt_with_reporter(
+        cli,
+        cmd,
+        output,
+        &CommandDiagnostics::Terminal(output.user_log()),
+    )
 }
 
-fn run_fmt_rr(
+pub(super) fn run_fmt_with_reporter(
     cli: &UniversalFlags,
     cmd: FmtSubcommand,
     output: &CommandOutput,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<i32> {
     let user_log = output.user_log();
     let fmt_config = FmtConfig {
@@ -127,6 +136,7 @@ fn run_fmt_rr(
             &dirs.source_dir,
             &dirs.project_manifest,
             user_log,
+            reporter,
         )
         .context("Failed to discover project for formatting")?;
         let selected_packages = select_fmt_packages(&resolved, &package_paths, user_log)?

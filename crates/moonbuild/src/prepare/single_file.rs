@@ -29,6 +29,7 @@ use mooncake::{pkg::sync::sync_roots, registry::path as registry_path};
 use moonutil::{
     constants::{MOONBITLANG_CORE, SINGLE_FILE_TEST_MODULE},
     dependency::SourceDependencyInfo,
+    diagnostic::DiagnosticReporter,
     front_matter::{MbtMdHeader, parse_front_matter_config},
     manifest::MoonMod,
     package::{Import, PkgJSONImport, pkg_json_imports_to_imports},
@@ -52,6 +53,7 @@ pub fn discover_single_file_project(
     source_file: &Path,
     run_mode: bool,
     user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> Result<(DiscoveredProject, Option<TargetBackend>), ProjectPreparationError> {
     let source_kind = if source_file.extension().is_some_and(|ext| ext == "mbtx") {
         SingleFileSourceKind::Mbtx
@@ -126,6 +128,7 @@ pub fn discover_single_file_project(
         run_mode,
         front_matter_config.package_imports,
         user_log,
+        reporter,
     )?;
     Ok((discovered, backend))
 }

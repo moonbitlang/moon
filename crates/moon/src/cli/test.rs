@@ -21,6 +21,7 @@ use super::selection::{
     filter_pkg_by_dir, format_supported_backends, group_packages_by_preferred_backend,
     match_packages_with_fuzzy, package_supports_backend, select_packages,
 };
+use crate::cli::diagnostic::CommandDiagnostics;
 use crate::cli::profile;
 use crate::cli::target::{SurfaceTarget, lower_surface_targets};
 use crate::run::collect_test_outline;
@@ -451,7 +452,7 @@ fn run_test_impl(
     let display_backend_hint = targets.len() > 1;
     let test_cmd: TestLikeSubcommand<'_> = cmd.into();
     validate_test_or_bench_invocation(cli, &test_cmd)?;
-    let discovered = sync_and_discover_test_or_bench_project(&test_cmd, &dirs, output.user_log())?;
+    let discovered = sync_and_discover_test_or_bench_project(&test_cmd, &dirs, output)?;
     let ret_value = run_test_or_bench_from_discovered(
         cli,
         &test_cmd,
@@ -581,6 +582,7 @@ fn run_test_in_single_file_rr(
         single_file_path,
         false,
         user_log,
+        &CommandDiagnostics::Build(output, &cmd.build_flags),
     )?;
     let target_backends =
         super::selection::single_file_target_backends(&discovered, &targets, backend, user_log);
@@ -937,14 +939,19 @@ pub(super) fn validate_test_or_bench_invocation(
 pub(super) fn sync_and_discover_test_or_bench_project(
     cmd: &TestLikeSubcommand<'_>,
     dirs: &PackageDirs,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<moonbuild_rupes_recta::DiscoveredProject> {
     let preparation_config = moonbuild::prepare::ProjectPreparationConfig::new(
         cmd.auto_sync_flags.frozen,
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs);
-    moonbuild::prepare::sync_and_discover_project(&preparation_config, dirs, user_log)
+    moonbuild::prepare::sync_and_discover_project(
+        &preparation_config,
+        dirs,
+        output.user_log(),
+        &CommandDiagnostics::Build(output, cmd.build_flags),
+    )
 }
 
 #[instrument(skip_all)]
@@ -957,7 +964,7 @@ fn run_test_rr(
     selected_target_backend: Option<TargetBackend>,
     output: &CommandOutput,
 ) -> Result<i32, anyhow::Error> {
-    let discovered = sync_and_discover_test_or_bench_project(cmd, dirs, output.user_log())?;
+    let discovered = sync_and_discover_test_or_bench_project(cmd, dirs, output)?;
     run_test_or_bench_from_discovered(
         cli,
         cmd,

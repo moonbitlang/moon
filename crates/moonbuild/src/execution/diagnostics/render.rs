@@ -106,6 +106,38 @@ pub fn render_manifest_field_error(
     )
 }
 
+pub fn render_manifest_warning(
+    warning: &moonutil::diagnostic::ManifestWarning,
+    source: &str,
+    denied: bool,
+    color: bool,
+    writer: impl Write,
+) -> io::Result<()> {
+    let (kind, label_color) = if denied {
+        (ReportKind::Error, ariadne::Color::Red)
+    } else {
+        (ReportKind::Warning, ariadne::Color::BrightYellow)
+    };
+    let span = &warning.span.bytes;
+    SourceReport {
+        kind,
+        config: ariadne::Config::default()
+            .with_index_type(ariadne::IndexType::Byte)
+            .with_color(color),
+        color: label_color,
+        code: None,
+        message: Some(format!("[{:04}]", warning.code)),
+        help: None,
+    }
+    .write(
+        &warning.path.to_string_lossy(),
+        &ariadne::Source::from(source),
+        span.clone(),
+        [(span.clone(), warning.message.clone())],
+        writer,
+    )
+}
+
 #[derive(Debug, Deserialize)]
 struct PatchJSON {
     // Validate the full patch envelope even though rendering only reads patches.

@@ -18,10 +18,18 @@
 
 use super::lexer::Span;
 
+#[derive(Debug)]
+pub(crate) struct FieldKey {
+    pub name: String,
+    pub span: Span,
+    /// Removing an option includes its following comma, or its whole single-entry declaration.
+    pub removal: Option<Span>,
+}
+
 #[derive(Debug, Default)]
 pub struct Dsl {
     pub(super) entries: Vec<(String, serde_json_lenient::Value)>,
-    pub(super) field_keys: Vec<(String, Span)>,
+    pub(crate) field_keys: Vec<FieldKey>,
 }
 
 impl Dsl {
@@ -31,7 +39,7 @@ impl Dsl {
     pub fn field_keys(&self) -> impl Iterator<Item = (&str, &Span)> {
         self.field_keys
             .iter()
-            .map(|(key, span)| (key.as_str(), span))
+            .map(|field| (field.name.as_str(), &field.span))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &serde_json_lenient::Value)> {
