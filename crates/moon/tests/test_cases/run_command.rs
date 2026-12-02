@@ -305,7 +305,8 @@ fn test_selection_argument_formats() {
         .flat_map(|file| {
             [2, 0, 2].map(|index| {
                 serde_json::json!({
-                    "type": "result", "file": file, "index": index, "message": ""
+                    "type": "result", "file": file, "index": index,
+                    "outcome": "return", "message": ""
                 })
             })
         })
@@ -317,7 +318,8 @@ fn test_selection_argument_formats() {
         .flat_map(|file| {
             [0, 2].map(|index| {
                 serde_json::json!({
-                    "type": "result", "file": file, "index": index, "message": ""
+                    "type": "result", "file": file, "index": index,
+                    "outcome": "return", "message": ""
                 })
             })
         })
