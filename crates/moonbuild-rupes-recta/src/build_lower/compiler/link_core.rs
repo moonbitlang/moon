@@ -54,9 +54,6 @@ pub(crate) struct MooncLinkCore<'a> {
     /// This should be the `.wasm`/`.wat`/`.js`/`.c`/`.o`/`.obj` file depending
     /// on the target backend and platform.
     pub output_path: Cow<'a, Path>,
-    /// The path to the `moon.pkg.json` file of the main package, whose link
-    /// configuration applies to the output.
-    pub pkg_config_path: Option<Cow<'a, Path>>,
 
     // Package configuration
     /// The package name to source path mapping of all packages involved in the build.
@@ -165,12 +162,6 @@ impl CmdlineAbstraction for MooncLinkCore<'_> {
 
         if self.test_mode {
             args.push("-test-mode".to_string());
-        }
-
-        // Package configuration path
-        if let Some(pkg_config_path) = &self.pkg_config_path {
-            args.push("-pkg-config-path".to_string());
-            args.push(dunce::simplified(pkg_config_path).display().to_string());
         }
 
         // Package sources (using existing to_arg method)

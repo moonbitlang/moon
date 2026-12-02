@@ -9,8 +9,8 @@ to `moonc check`, `moonc build-package`, and `moonc-prove -emit-only`. Omitting
 the declaration leaves backend selection to the compiler. The check commands
 recorded in `packages.json` carry the same arguments.
 
-For `moonc link-core` on Wasm GC, Moon reads the linked package's
-`link.wasm-gc` settings. An explicit `imported-string-constants` supplies
+Moon passes the linked package's settings to `moonc link-core` as arguments.
+On Wasm GC, an explicit `link.wasm-gc.imported-string-constants` supplies
 `-imported-string-constants <module>`. Only `use-js-builtin-string: true`
 adds `-use-js-builtin-string`.
 
@@ -49,8 +49,7 @@ the executables that planning links from objects (see
 - the main object is a `link-core` of the executable's target with a `.o`
   output and without `-wasm-module-name`;
 - each library object is a `link-core` of its package with
-  `-pkg-type library`, a `.o` output, and no `-pkg-config-path`, exports or
-  module link flags;
+  `-pkg-type library`, a `.o` output, and no exports or module link flags;
 - `moonc wasm-ld <objects> -o <executable>` links them, with `-g` when
   `link-core` gets it, and the `-wasi`, `-allocator tlsf-mbt` and
   `-enable-trial-deletion` settings of the objects.

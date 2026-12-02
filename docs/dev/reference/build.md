@@ -297,9 +297,8 @@ program package they are already among its dependencies through `prelude`.
 
 - `BuildWasmObject(WasmObject::Main(BuildTarget))` writes the object of the
   executable's main package target, the `WasmMainObject` artifact, to
-  `{package_dir}/__moonbit_link_core__/{artifact}.o`. It carries what applies
-  to the executable alone: the package's link configuration, its exports and
-  the test driver's entry points.
+  `{package_dir}/__moonbit_link_core__/{artifact}.o`. It carries the program's
+  exports and the test driver's entry points.
 - `BuildWasmObject(WasmObject::Library(PackageId))` writes the library object
   of every other package the executable links, the `WasmLibraryObject`
   artifact, to `{package_dir}/{package}.o`, with `link-core -pkg-type
