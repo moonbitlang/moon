@@ -90,7 +90,7 @@ fn regex_backend_follows_the_package_through_check_build_and_prove() {
         let output = get_stdout(&dir, &args);
         let mut seen = std::collections::BTreeSet::new();
         for line in output.lines() {
-            let argv = moonutil::shlex::split_native(line);
+            let argv = shlex::split(line).expect("valid command arguments");
             let value = |flag| {
                 argv.windows(2)
                     .find(|pair| pair[0] == flag)

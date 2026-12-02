@@ -303,7 +303,7 @@ options(
         .lines()
         .find(|line| line.contains("build-package"))
         .unwrap();
-    let argv = moonutil::shlex::split_native(compile);
+    let argv = shlex::split(compile).expect("valid command arguments");
     assert!(argv.windows(2).any(|pair| pair == ["-w", "-alert_foo"]));
     assert!(!argv.iter().any(|arg| arg == "-alert"));
     moon_cmd(&dir)

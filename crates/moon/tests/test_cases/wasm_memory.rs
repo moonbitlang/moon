@@ -311,7 +311,7 @@ options(link: {{"wasm-gc": {{"use-js-builtin-string": true, "imported-string-con
             let out = get_stdout(&dir, ["build", "--target", backend, "--dry-run"]);
             let mut links = 0;
             for line in out.lines() {
-                let argv = moonutil::shlex::split_native(line);
+                let argv = shlex::split(line).expect("valid command arguments");
                 let main = argv
                     .windows(2)
                     .find(|pair| pair[0] == "-main")
