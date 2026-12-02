@@ -38,7 +38,7 @@ Warning name: `{mnemonic}`
     }
 }
 
-// Snapshot generated from `moonc check -warn-help` on 2026-11-02.
+// Snapshot generated from `moonc check -warn-help` on 2026-12-02.
 // Update this file manually when the compiler's warning table changes.
 const WARNING_ENTRIES: &[WarningEntry] = &[
     WarningEntry {
@@ -495,6 +495,11 @@ const WARNING_ENTRIES: &[WarningEntry] = &[
         mnemonic: "pending_deprecated",
         description: "Usage of an API marked `#pending_deprecated`, to migrate with `moon fix`.",
         id: 99,
+    },
+    WarningEntry {
+        mnemonic: "mixed_multiline_string",
+        description: "Mixed `$|` and `#|` prefixes in a multiline string.",
+        id: 100,
     },
 ];
 
