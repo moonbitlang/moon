@@ -75,7 +75,7 @@ fn native_reports_panic_tests_as_unsupported() {
 
     // Including #skip selects two more cases. The ordinary test fails and
     // the additional panic test is unsupported, just like the other two.
-    let output = moon_cmd(&dir)
+    moon_cmd(&dir)
         .args([
             "test",
             "--target",
@@ -84,15 +84,13 @@ fn native_reports_panic_tests_as_unsupported() {
             "--test-failure-json",
         ])
         .assert()
-        .code(2);
-    check(
-        std::str::from_utf8(&output.get_output().stdout).unwrap(),
-        expect![[r#"
-            ordinary test ran
-            {"package":"username/hello/lib","filename":"hello_wbtest.mbt","index":"3","test_name":"ordinary failure","message":"skipped test"}
-            Total tests: 5, passed: 1, failed: 1, unsupported: 3.
-        "#]],
-    );
+        .code(2)
+        .stdout_eq(snapbox::str![[r#"
+ordinary test ran
+{"package":"username/hello/lib","filename":"hello_wbtest.mbt","index":"3","test_name":"ordinary failure","message":"skipped test"}
+Total tests: 5, passed: 1, failed: 1, unsupported: 3.
+
+"#]].raw());
 }
 
 #[test]
