@@ -16,24 +16,15 @@ impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_With_Args with fn run_
   index,
   handle_start,
   handle_result,
-  error_to_string,
+  handle_error,
 ) {
-  if moonbit_test_driver_internal_with_args_tests.0.get(filename)
-    is Some(index_map) &&
-    index_map.get(index) is Some((f, attrs)) {
-    let name = if attrs is [name, ..] { name } else { "" }
-    if MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE {
-      for attr in attrs {
-        if attr is [.. "panic", ..] {
-          raise MoonBitTestDriverInternalSkipTest(name~)
-        }
-      }
-    }
+  if moonbit_test_driver_internal_with_args_tests.runnable(filename, index)
+    is Some((f, name)) {
     handle_start()
     moonbit_test_driver_internal_catch_error(
       () => f(@moonbitlang/core/test.Test(name)),
-      on_ok=() => handle_result(name, "", false),
-      on_err=err => handle_result(name, error_to_string(err), false),
+      on_ok=() => handle_result(""),
+      on_err=handle_error,
     )
     true
   } else {

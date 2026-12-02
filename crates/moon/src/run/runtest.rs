@@ -89,12 +89,17 @@ pub(crate) use filter::{PackageFilter, TestFilter, TestIndex, TestIndexRange};
 pub(crate) use promotion::perform_promotion;
 use report::{BATCHBENCH, print_test_result};
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(tag = "type")]
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
 enum TestDriverEvent {
-    #[serde(rename = "start")]
-    Start { file: String, index: u32 },
-    #[serde(rename = "result")]
+    Start {
+        file: String,
+        index: u32,
+    },
+    Unsupported {
+        file: String,
+        index: u32,
+    },
     Result {
         file: String,
         index: u32,
@@ -133,6 +138,7 @@ pub(crate) struct TestOutlineEntry {
 #[derive(Debug, Clone, Copy)]
 enum TestResultKind {
     Passed,
+    Unsupported,
     ExpectTestFailed,
     SnapshotTestFailed,
     RuntimeError,
@@ -147,17 +153,6 @@ struct TestCaseResult {
     // The metadata structure is read per-executable, so we better own it.
     // Known issue: line numbers can be stale if we are promoting tests
     meta: MbtTestInfo,
-}
-
-impl TestCaseResult {
-    pub(crate) fn passed(&self) -> bool {
-        matches!(self.kind, TestResultKind::Passed)
-    }
-}
-
-enum ParsedTestDriverEvent {
-    Start { file: String, index: u32 },
-    Result(TestStatistics),
 }
 
 fn resolve_test_parallelism(no_parallelize: bool, jobs: Option<usize>, bench: bool) -> usize {
@@ -187,8 +182,9 @@ pub(crate) async fn run_tests(
     parallelism: Option<usize>,
     moonrun_policy: Option<&Path>,
     user_log: &moonutil::user_log::UserLog,
-) -> anyhow::Result<ReplaceableTestResults> {
-    let invocations = collect_test_invocations(&build_meta, filter, include_skipped, bench)?;
+) -> anyhow::Result<(ReplaceableTestResults, usize)> {
+    let (invocations, skipped) =
+        collect_test_invocations(&build_meta, filter, include_skipped, bench)?;
     debug!(count = invocations.len(), "collected test invocations");
 
     // Benchmarks are timed, so they must not share a process; see
@@ -249,14 +245,17 @@ pub(crate) async fn run_tests(
         stats.merge_with_target(target, result);
     }
     debug!(total_cases, "finished aggregating test cases");
-    let summary = stats.summary();
+    let summary = stats.summary(skipped);
     info!(
-        total = summary.total,
+        total = summary.total(),
         passed = summary.passed,
+        failed = summary.failed,
+        skipped,
+        unsupported = summary.unsupported,
         "test run completed"
     );
 
-    Ok(stats)
+    Ok((stats, skipped))
 }
 
 #[derive(Debug)]
@@ -303,10 +302,18 @@ struct TargetTestResult {
     map: IndexMap<String, IndexMap<u32, TestCaseResult>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Default, Debug)]
 pub(crate) struct TestSummary {
-    pub total: usize,
     pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub unsupported: usize,
+}
+
+impl TestSummary {
+    pub fn total(&self) -> usize {
+        self.passed + self.failed + self.skipped + self.unsupported
+    }
 }
 
 impl ReplaceableTestResults {
@@ -360,16 +367,21 @@ impl ReplaceableTestResults {
     }
 
     #[instrument(level = "trace", skip(self))]
-    pub(crate) fn summary(&self) -> TestSummary {
-        let mut total = 0;
-        let mut passed = 0;
-        for result in self.map.values() {
-            for file_map in result.map.values() {
-                total += file_map.len();
-                passed += file_map.values().filter(|r| r.passed()).count();
+    pub(crate) fn summary(&self, skipped: usize) -> TestSummary {
+        let mut summary = TestSummary {
+            skipped,
+            ..Default::default()
+        };
+        for file_map in self.map.values().flat_map(|target| target.map.values()) {
+            for case in file_map.values() {
+                match case.kind {
+                    TestResultKind::Passed => summary.passed += 1,
+                    TestResultKind::Unsupported => summary.unsupported += 1,
+                    _ => summary.failed += 1,
+                }
             }
         }
-        TestSummary { total, passed }
+        summary
     }
 }
 
@@ -420,23 +432,9 @@ fn collect_tests_by_file(
     out
 }
 
-fn parse_test_driver_record(line: &str, package: &str) -> anyhow::Result<ParsedTestDriverEvent> {
-    let event: TestDriverEvent = serde_json_lenient::from_str(line)
-        .with_context(|| format!("Failed to parse test driver event: {line}"))?;
-    Ok(match event {
-        TestDriverEvent::Start { file, index } => ParsedTestDriverEvent::Start { file, index },
-        TestDriverEvent::Result {
-            file,
-            index,
-            message,
-        } => ParsedTestDriverEvent::Result(TestStatistics {
-            package: package.to_string(),
-            filename: file,
-            index: index.to_string(),
-            test_name: String::new(),
-            message,
-        }),
-    })
+fn parse_test_driver_record(line: &str) -> anyhow::Result<TestDriverEvent> {
+    serde_json_lenient::from_str(line)
+        .with_context(|| format!("Failed to parse test driver event: {line}"))
 }
 
 fn find_test_info<'a>(
@@ -485,21 +483,22 @@ fn format_test_identity(
     }
 }
 
-fn active_tests_at_exit(test: &TestInvocation, test_output: Option<&str>) -> Vec<(String, u32)> {
+fn active_tests_at_exit(test_output: Option<&str>) -> Vec<(String, u32)> {
     let Some(test_output) = test_output else {
         return Vec::new();
     };
 
     let mut active = IndexMap::<(String, u32), ()>::new();
     for line in test_output.lines().filter(|line| !line.is_empty()) {
-        match parse_test_driver_record(line, &test.args.package) {
-            Ok(ParsedTestDriverEvent::Start { file, index }) => {
+        match parse_test_driver_record(line) {
+            Ok(TestDriverEvent::Start { file, index }) => {
                 active.insert((file, index), ());
             }
-            Ok(ParsedTestDriverEvent::Result(stat)) => {
-                if let Ok(index) = stat.index.parse::<u32>() {
-                    active.shift_remove(&(stat.filename, index));
-                }
+            Ok(
+                TestDriverEvent::Result { file, index, .. }
+                | TestDriverEvent::Unsupported { file, index },
+            ) => {
+                active.shift_remove(&(file, index));
             }
             Err(err) => {
                 warn!(
@@ -525,7 +524,7 @@ fn format_test_executable_failure(
         test.executable.display(),
         exit_status
     );
-    let active = active_tests_at_exit(test, test_output);
+    let active = active_tests_at_exit(test_output);
     if active.is_empty() {
         return message;
     }
@@ -543,43 +542,6 @@ fn format_test_executable_failure(
         message.push_str("\n  - ... more");
     }
     message
-}
-
-/// Build test invocation args for one target based on metadata and CLI filter.
-///
-/// Returns `None` when the target is excluded by package-level filtering.
-pub(crate) fn build_test_args_for_target(
-    build_meta: &BuildMeta,
-    filter: &TestFilter,
-    target: BuildTarget,
-    meta: &MooncGenTestInfo,
-    include_skipped: bool,
-    bench: bool,
-) -> Option<TestArgs> {
-    let (included, file_filt) = filter.check_package(target);
-    if !included {
-        return None;
-    }
-
-    let mut test_args = TestArgs {
-        package: build_meta
-            .resolved_project
-            .pkg_dirs
-            .fqn(target.package)
-            .to_string(),
-        file_and_index: vec![],
-    };
-
-    apply_filter(
-        file_filt,
-        meta,
-        &mut test_args.file_and_index,
-        include_skipped,
-        bench,
-        filter.name_filter.as_deref(),
-    );
-
-    Some(test_args)
 }
 
 #[instrument(level = "debug", skip(build_meta, filter))]
@@ -742,40 +704,48 @@ pub(crate) fn collect_test_invocations(
     filter: &TestFilter,
     include_skipped: bool,
     bench: bool,
-) -> anyhow::Result<Vec<TestInvocation>> {
+) -> anyhow::Result<(Vec<TestInvocation>, usize)> {
     let mut invocations = Vec::new();
+    let mut skipped = 0;
     for test in gather_tests(build_meta) {
+        let (included, file_filter) = filter.check_package(test.target);
+        if !included {
+            debug!(target = ?test.target, "skipping test executable due to filter");
+            continue;
+        }
         let meta = MooncGenTestInfo::read(test.meta)?;
         trace!(path = %test.meta.display(), "loaded test metadata");
 
-        let Some(args) = build_test_args_for_target(
-            build_meta,
-            filter,
-            test.target,
+        let mut file_and_index = Vec::new();
+        skipped += apply_filter(
+            file_filter,
             &meta,
+            &mut file_and_index,
             include_skipped,
             bench,
-        ) else {
-            debug!(target = ?test.target, "skipping test executable due to filter");
-            continue;
-        };
-        if args.file_and_index.is_empty() {
+            filter.name_filter.as_deref(),
+        );
+        if file_and_index.is_empty() {
             debug!(target = ?test.target, "skipping test executable with no selected cases");
             continue;
         }
-        trace!(
-            filter_entries = args.file_and_index.len(),
-            "applied test filter"
-        );
+        trace!(filter_entries = file_and_index.len(), "applied test filter");
 
         invocations.push(TestInvocation {
             target: test.target,
             executable: test.executable.to_path_buf(),
-            args,
+            args: TestArgs {
+                package: build_meta
+                    .resolved_project
+                    .pkg_dirs
+                    .fqn(test.target.package)
+                    .to_string(),
+                file_and_index,
+            },
             meta,
         });
     }
-    Ok(invocations)
+    Ok((invocations, skipped))
 }
 
 /// Split each invocation into one invocation per selected case, so that every
@@ -977,38 +947,34 @@ fn parse_test_results(
             continue;
         }
 
-        let ParsedTestDriverEvent::Result(mut stat) = parse_test_driver_record(line, package)?
-        else {
-            trace!("parsed test start event");
-            continue;
+        let (file, index, message) = match parse_test_driver_record(line)? {
+            TestDriverEvent::Start { .. } => continue,
+            TestDriverEvent::Unsupported { file, index } => (file, index, None),
+            TestDriverEvent::Result {
+                file,
+                index,
+                message,
+            } => (file, index, Some(message)),
         };
 
-        // Repopulate name.
-        // The test name in stat may be different from that in source code,
-        // due to how cases like panics are handled, causing later handling to
-        // deviate from what we expect. Here, we fetch the name from the
-        // metadata to avoid the problem.
-        let index = stat.index.parse::<u32>().with_context(|| {
-            format!(
-                "Failed to parse test index {} for {}",
-                stat.index, stat.test_name
-            )
-        })?;
-        let meta = test_name_map
-            .get_mut(stat.filename.as_str())
-            .and_then(|v| v.remove(&index));
+        let meta = test_name_map.get_mut(&file).and_then(|v| v.remove(&index));
         let Some(meta) = meta else {
-            warn!(
-                "Failed to find test metadata for {} index {}",
-                stat.filename, stat.index
-            );
+            warn!("Failed to find test metadata for {file} index {index}");
             continue;
         };
-        if let Some(name) = &meta.name {
-            stat.test_name.clone_from(name);
-        }
-        let test_name = stat.test_name.clone();
-        let result_kind = parse_one_test_result(&stat, &test_name, pkg_src)?;
+        let unsupported = message.is_none();
+        let stat = TestStatistics {
+            package: package.to_owned(),
+            filename: file,
+            index: index.to_string(),
+            test_name: meta.name.clone().unwrap_or_default(),
+            message: message.unwrap_or_default(),
+        };
+        let result_kind = if unsupported {
+            TestResultKind::Unsupported
+        } else {
+            parse_one_test_result(&stat, pkg_src)?
+        };
         trace!(file = %stat.filename, index, kind = ?result_kind, "parsed test case");
         let stat = Arc::new(stat);
         let case_result = TestCaseResult {
@@ -1026,15 +992,13 @@ fn parse_test_results(
 
 fn parse_one_test_result(
     result: &TestStatistics,
-    test_name: &str,
     pkg_src: &DiscoverResult,
 ) -> anyhow::Result<TestResultKind> {
     use TestResultKind::*;
 
-    let res = if test_name.starts_with("panic") {
-        // For whatever reason, any message in the result is viewed as the code
-        // successfully panicked.
-        // FIXME: random prefix matching is bad, should use a proper attribute or something in code
+    let res = if result.test_name.starts_with("panic") {
+        // For executed panic tests, the runtime supplies a diagnostic on panic.
+        // An empty result means the test returned normally.
         if result.message.is_empty() {
             ExpectPanic
         } else {

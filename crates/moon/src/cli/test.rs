@@ -26,7 +26,7 @@ use crate::cli::profile;
 use crate::cli::target::{SurfaceTarget, lower_surface_targets};
 use crate::run::collect_test_outline;
 use crate::run::perform_promotion;
-use crate::run::{ReplaceableTestResults, TestFilter, TestIndex, TestIndexRange};
+use crate::run::{ReplaceableTestResults, TestFilter, TestIndex, TestIndexRange, TestSummary};
 use anyhow::Context;
 use anyhow::bail;
 use clap::builder::ArgPredicate;
@@ -201,17 +201,18 @@ impl ResolvedTestSelection {
 
 /// Print test summary statistics in the legacy format
 fn print_test_summary(
-    total: usize,
-    passed: usize,
+    summary: &TestSummary,
     quiet: bool,
     backend_hint: Option<&str>,
     user_log: &UserLog,
 ) {
-    if total == 0 {
+    use std::fmt::Write as _;
+
+    if summary.total() == 0 {
         user_log.warn("no test entry found.");
     }
 
-    let failed = total - passed;
+    let failed = summary.failed;
     let has_failures = failed > 0;
 
     if !quiet || has_failures {
@@ -219,16 +220,24 @@ fn print_test_summary(
             .map(|hint| format!(" [{}]", hint))
             .unwrap_or_default();
 
+        let mut extra_counts = String::new();
+        for (label, count) in [
+            ("skipped", summary.skipped),
+            ("unsupported", summary.unsupported),
+        ] {
+            if count > 0 {
+                write!(extra_counts, ", {label}: {count}").unwrap();
+            }
+        }
         println!(
-            "Total tests: {}, passed: {}, failed: {}.{}",
-            total,
-            passed,
+            "Total tests: {}, passed: {}, failed: {}{extra_counts}.{backend_suffix}",
+            summary.total(),
+            summary.passed,
             if has_failures {
                 failed.to_string().red().to_string()
             } else {
                 failed.to_string()
             },
-            backend_suffix,
         );
     }
 }
@@ -346,7 +355,8 @@ pub(super) struct TestSubcommand {
     #[clap(conflicts_with_all = ["file", "package"], name="PATH")]
     pub path: Vec<PathBuf>,
 
-    /// Include skipped tests. Automatically implied when `--[doc-]index` is set.
+    /// Run tests marked `#skip`. By default, matching marked tests count as skipped.
+    /// Automatically implied when `--[doc-]index` is set.
     #[clap(long)]
     #[clap(default_value_if("index", ArgPredicate::IsPresent, "true"))]
     #[clap(default_value_if("doc_index", ArgPredicate::IsPresent, "true"))]
@@ -1138,7 +1148,7 @@ fn run_tests_with_updates(
     // while other test processes still need cancellation.
     let rt = crate::run::default_rt().context("Failed to create test runtime")?;
     let mut exit_code = 0;
-    'backends: for (build_meta, mut filter) in builds {
+    'backends: for (build_meta, filter) in builds {
         let build_meta = Arc::new(build_meta);
         debug!(
             artifact_count = build_meta.artifacts.len(),
@@ -1146,21 +1156,26 @@ fn run_tests_with_updates(
             "executing rupes-recta test workflow"
         );
 
-        let mut test_result = ReplaceableTestResults::default();
-        let mut run_count = 0;
-        loop {
-            let latest_result = rt.block_on(crate::run::run_tests(
+        let run = |filter: &TestFilter| {
+            rt.block_on(crate::run::run_tests(
                 Arc::clone(&build_meta),
                 source_dir,
                 target_dir,
-                &filter,
+                filter,
                 cmd.include_skipped,
                 cmd.run_mode == RunMode::Bench,
                 cmd.no_parallelize,
                 cmd.build_flags.jobs,
                 cmd.moonrun_policy,
                 user_log,
-            ))?;
+            ))
+        };
+        // The summary counts skips in the user's selection. Promotion reruns
+        // select only explicit indices whose expectations changed.
+        let (mut latest_result, skipped) = run(&filter)?;
+        let mut test_result = ReplaceableTestResults::default();
+        let mut run_count = 0;
+        loop {
             run_count += 1;
             test_result.merge(&latest_result);
             if !cmd.update {
@@ -1222,24 +1237,19 @@ fn run_tests_with_updates(
                 exit_code = exit_code.max(result.return_code_for_success());
                 continue 'backends;
             }
-            filter = TestFilter {
+            let filter = TestFilter {
                 filter: Some(rerun_filter),
                 name_filter: cmd.filter.clone(),
             };
+            (latest_result, _) = run(&filter)?;
         }
 
         test_result.print_result(&build_meta, cli.verbose, cmd.test_failure_json);
-        let summary = test_result.summary();
+        let summary = test_result.summary(skipped);
         let backend_hint =
             display_backend_hint.then_some(build_meta.target_backend().to_backend_ext());
-        print_test_summary(
-            summary.total,
-            summary.passed,
-            cli.quiet,
-            backend_hint,
-            user_log,
-        );
-        if summary.total != summary.passed {
+        print_test_summary(&summary, cli.quiet, backend_hint, user_log);
+        if summary.failed > 0 {
             exit_code = exit_code.max(2);
         }
     }
@@ -1707,9 +1717,9 @@ fn print_test_artifacts(
     let mut test_filter_args = vec![];
 
     for (build_meta, filter) in builds {
-        for invocation in
-            crate::run::collect_test_invocations(build_meta, filter, include_skipped, bench)?
-        {
+        let (invocations, _) =
+            crate::run::collect_test_invocations(build_meta, filter, include_skipped, bench)?;
+        for invocation in invocations {
             // JS build-only output carries the same argument used by `moon test`.
             if matches!(build_meta.target_backend(), TargetBackend::Js) {
                 artifacts_path.push(invocation.executable);

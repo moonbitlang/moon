@@ -400,27 +400,7 @@ fn indices_to_ranges(mut indices: Vec<u32>) -> Vec<std::ops::Range<u32>> {
     ranges
 }
 
-fn all_ranges(
-    infos: &[MbtTestInfo],
-    include_skipped: bool,
-    name_matcher: Option<&GlobPatternMatcher<'_>>,
-) -> Vec<Range<u32>> {
-    // Use actual indices from test metadata instead of assuming contiguous 0..max_index
-    let actual_indices: Vec<u32> = infos
-        .iter()
-        .filter(|t| include_skipped || !t.has_skip())
-        .filter(|t| match (name_matcher, &t.name) {
-            (Some(matcher), Some(name)) => matcher.is_match(name),
-            (Some(_), None) => false,
-            (None, _) => true,
-        })
-        .map(|t| t.index)
-        .collect();
-    indices_to_ranges(actual_indices)
-}
-
-/// Append files with selected tests, omitting empty metadata groups and files
-/// whose tests are all excluded by the filters.
+/// Append runnable ranges and count matching cases withheld by `#skip`.
 pub(crate) fn apply_filter(
     file_filt: Option<&FileFilter>,
     meta: &MooncGenTestInfo,
@@ -428,8 +408,25 @@ pub(crate) fn apply_filter(
     include_skipped: bool,
     bench: bool,
     name_filter: Option<&str>,
-) {
+) -> usize {
     let name_matcher = name_filter.map(GlobPatternMatcher::new);
+    let matches_name = |test: &MbtTestInfo| match (&name_matcher, &test.name) {
+        (Some(matcher), Some(name)) => matcher.is_match(name),
+        (Some(_), None) => false,
+        (None, _) => true,
+    };
+    let mut skipped = 0;
+    let mut all_ranges = |tests: &[MbtTestInfo]| {
+        let mut indices = Vec::new();
+        for test in tests.iter().filter(|test| matches_name(test)) {
+            if !include_skipped && test.has_skip() {
+                skipped += 1;
+            } else {
+                indices.push(test.index);
+            }
+        }
+        indices_to_ranges(indices)
+    };
     let lists = if bench {
         vec![&meta.with_bench_args_tests]
     } else {
@@ -446,8 +443,7 @@ pub(crate) fn apply_filter(
         None => {
             for test_list in lists {
                 for (filename, test_infos) in test_list {
-                    let this_file_index =
-                        all_ranges(test_infos, include_skipped, name_matcher.as_ref());
+                    let this_file_index = all_ranges(test_infos);
                     if !this_file_index.is_empty() {
                         files_and_index.push((filename.clone(), this_file_index));
                     }
@@ -465,31 +461,19 @@ pub(crate) fn apply_filter(
                         match v {
                             None => {
                                 // Wildcard, add all indices
-                                this_file_index.extend(all_ranges(
-                                    tests,
-                                    include_skipped,
-                                    name_matcher.as_ref(),
-                                ));
+                                this_file_index.extend(all_ranges(tests));
                             }
                             Some(ixf) => {
                                 for t in tests {
-                                    if ixf.contains(t.index) {
-                                        // Apply name filter for specific index selection
-                                        let name_matches = match (name_matcher.as_ref(), &t.name) {
-                                            (Some(matcher), Some(name)) => matcher.is_match(name),
-                                            (Some(_), None) => false,
-                                            (None, _) => true,
-                                        };
-                                        if name_matches {
-                                            // Explicit index selection ignores `#skip`.
-                                            // Merge in traversal order to preserve execution order
-                                            // across test kinds, including repeated indices.
-                                            match this_file_index.last_mut() {
-                                                Some(range) if range.end == t.index => {
-                                                    range.end = t.index + 1;
-                                                }
-                                                _ => this_file_index.push(t.index..t.index + 1),
+                                    if ixf.contains(t.index) && matches_name(t) {
+                                        // Explicit index selection ignores `#skip`.
+                                        // Merge in traversal order to preserve execution order
+                                        // across test kinds, including repeated indices.
+                                        match this_file_index.last_mut() {
+                                            Some(range) if range.end == t.index => {
+                                                range.end = t.index + 1;
                                             }
+                                            _ => this_file_index.push(t.index..t.index + 1),
                                         }
                                     }
                                 }
@@ -503,6 +487,7 @@ pub(crate) fn apply_filter(
             }
         }
     }
+    skipped
 }
 
 #[cfg(test)]

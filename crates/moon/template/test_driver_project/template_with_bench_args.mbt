@@ -15,28 +15,21 @@ impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_With_Bench_Args with f
   index,
   handle_start,
   handle_result,
-  error_to_string,
+  handle_error,
 ) {
-  if moonbit_test_driver_internal_with_bench_args_tests.0.get(filename)
-    is Some(index_map) &&
-    index_map.get(index) is Some((f, attrs)) {
-    let name = if attrs is [name, ..] { name } else { "" }
-    if MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE {
-      for attr in attrs {
-        if attr is [.. "panic", ..] {
-          raise MoonBitTestDriverInternalSkipTest(name~)
-        }
-      }
-    }
+  if moonbit_test_driver_internal_with_bench_args_tests.runnable(
+      filename, index,
+    )
+    is Some((f, _)) {
     let bench = @moonbitlang/core/bench.Bench()
     handle_start()
     moonbit_test_driver_internal_catch_error(
       () => f(bench),
       on_ok=() => {
         let s = bench.dump_summaries()
-        handle_result(name, "@BATCH_BENCH { \"summaries\": \{s} }", false)
+        handle_result("@BATCH_BENCH { \"summaries\": \{s} }")
       },
-      on_err=err => handle_result(name, error_to_string(err), false),
+      on_err=handle_error,
     )
     true
   } else {

@@ -46,38 +46,15 @@ pub(super) fn print_test_result(
 fn print_test_result_json(res: &TestCaseResult) {
     use TestResultKind::*;
 
-    match res.kind {
-        Passed => {
-            // In JSON mode, do not emit anything for successful tests.
-            // If verbose success output is desired, callers should disable json.
-        }
-        Failed | RuntimeError | ExpectTestFailed | SnapshotTestFailed | ExpectPanic => {
-            // Repopulate test_name from metadata when available
-            let test_name = res
-                .meta
-                .name
-                .as_ref()
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| res.raw.test_name.clone());
-
-            // Normalize message: for ExpectPanic with empty message, align with legacy output
-            let mut message = res.raw.message.clone();
-            if matches!(res.kind, ExpectPanic) && message.is_empty() {
-                message = "panic is expected".to_string();
-            }
-
-            let obj = TestStatistics {
-                package: res.raw.package.clone(),
-                filename: res.raw.filename.clone(),
-                index: res.raw.index.clone(),
-                test_name,
-                message,
-            };
-
-            // Print compact JSON line
-            println!("{}", serde_json_lenient::to_string(&obj).unwrap());
-        }
-    }
+    let output = match res.kind {
+        Passed | Unsupported => return,
+        ExpectPanic => &TestStatistics {
+            message: "panic is expected".into(),
+            ..(*res.raw).clone()
+        },
+        Failed | RuntimeError | ExpectTestFailed | SnapshotTestFailed => &*res.raw,
+    };
+    println!("{}", serde_json_lenient::to_string(output).unwrap());
 }
 
 fn print_test_result_normal(
@@ -102,6 +79,12 @@ fn print_test_result_normal(
             }
         }
 
+        TestResultKind::Unsupported => {
+            if verbose {
+                let _ = formatter.write_common_prefix(false, &mut std::io::stdout());
+                println!(" {}", "unsupported".yellow().bold());
+            }
+        }
         TestResultKind::Failed | TestResultKind::RuntimeError => {
             if message.is_empty() {
                 let _ = formatter.write_failure(&mut std::io::stdout());
