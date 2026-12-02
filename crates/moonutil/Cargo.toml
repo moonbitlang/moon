@@ -49,7 +49,8 @@ relative-path.workspace = true
 serde_yaml.workspace = true
 slotmap.workspace = true
 shlex.workspace = true
-logos.workspace = true
+pest.workspace = true
+pest_derive.workspace = true
 tempfile.workspace = true
 
 [target."cfg(windows)".dependencies]

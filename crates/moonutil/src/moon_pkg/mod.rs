@@ -16,6 +16,10 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+#[derive(pest_derive::Parser)]
+#[grammar = "moon_pkg/manifest.pest"]
+struct ManifestParser;
+
 mod lexer;
 mod parser;
 mod syntax;

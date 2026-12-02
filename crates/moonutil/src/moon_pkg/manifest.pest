@@ -1,0 +1,39 @@
+WHITESPACE = _{ " " | "\t" | "\u{000C}" | "\r\n" | "\n" }
+COMMENT    = _{ "//" ~ (!("\r" | "\n") ~ ANY)* }
+
+// Atomic terminals keep trivia outside literals and enforce keyword boundaries.
+word_start = _{ ASCII_ALPHA | "_" }
+word_rest  = _{ word_start | ASCII_DIGIT }
+keyword    = _{ ("import" | "as" | "for" | "true" | "false") ~ !word_rest }
+ident      = @{ !keyword ~ word_start ~ word_rest* }
+import_kw  = @{ "import" ~ !word_rest }
+as_kw      = @{ "as" ~ !word_rest }
+for_kw     = @{ "for" ~ !word_rest }
+true_kw    = @{ "true" ~ !word_rest }
+false_kw   = @{ "false" ~ !word_rest }
+cfg_kw     = { "#cfg" }
+alias_part = _{ word_start ~ (word_rest | "-")* }
+alias      = @{ "@" ~ alias_part ~ ("/" ~ alias_part)* }
+integer    = @{ "-"? ~ ASCII_DIGIT+ }
+string_char = _{ "\\" ~ !"\n" ~ ANY | !("\"" | "\\") ~ ANY }
+string      = @{ "\"" ~ string_char* ~ "\"" }
+
+lbracket = { "[" }
+rbracket = { "]" }
+lparen   = { "(" }
+rparen   = { ")" }
+lbrace   = { "{" }
+rbrace   = { "}" }
+comma    = { "," }
+colon    = { ":" }
+equal    = { "=" }
+semi     = { ";" }
+star     = { "*" }
+
+// The text editor also requests tokens for a manifest without requiring a valid declaration.
+tokens = { SOI ~ token* ~ EOI }
+token  = _{ string | integer | ident | import_kw | as_kw | for_kw | true_kw | false_kw
+          | cfg_kw | alias | lbrace | rbrace | lbracket | rbracket | lparen | rparen
+          | comma | colon | equal | semi | star | unfinished_string | unknown }
+unfinished_string = @{ "\"" ~ string_char* ~ "\\"? }
+unknown = @{ ANY }

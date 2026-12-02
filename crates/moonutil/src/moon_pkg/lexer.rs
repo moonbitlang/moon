@@ -16,9 +16,10 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use super::{ManifestParser, Rule};
 #[cfg(test)]
 use expect_test::expect;
-use logos::{Lexer, Logos};
+use pest::Parser as _;
 use std::ops::Range;
 
 /// One-based position in the manifest source.
@@ -31,7 +32,7 @@ pub struct Pos {
 }
 
 impl Pos {
-    fn advance(&mut self, text: &str) {
+    pub(super) fn advance(&mut self, text: &str) {
         for ch in text.chars() {
             if ch == '\n' {
                 self.line += 1;
@@ -59,67 +60,36 @@ pub struct Token {
     pub span: Span,
 }
 
-#[derive(Logos, Debug, PartialEq, Clone)]
-// A string callback can point to the exact escape that failed. Logos uses None for an unmatched token.
-#[logos(error = Option<Range<usize>>)]
-#[logos(skip(r"\r?\n"))]
-// A line comment consumes everything up to the first CR, LF, or EOF.
-#[logos(skip(r"//[^\n\r]*", allow_greedy = true))]
-#[logos(skip(r"[ \t\f]+"))]
+#[derive(Debug, PartialEq, Clone)]
 pub enum TokenKind {
-    #[token("#cfg")]
     Cfg,
-    #[token("[")]
     LBracket,
-    #[token("]")]
     RBracket,
-    #[token(",")]
     Comma,
-    #[token(":")]
     Colon,
-    #[token("{")]
     LBrace,
-    #[token("}")]
     RBrace,
-    #[token("=")]
-    Equal,
-    #[token("(")]
     LParen,
-    #[token(")")]
     RParen,
-    #[token(";")]
+    Equal,
     Semi,
-    #[token("*")]
     Star,
-    #[token("true")]
     True,
-    #[token("false")]
     False,
-    #[token("for")]
     For,
-    #[regex(r#""([^"\\]|\\.)*""#, decode_string)]
     String(String),
-    #[regex(r"-?[0-9]+", |lex| lex.slice().to_owned())]
     Int(String),
-    #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_owned())]
     Ident(String),
-    #[token("as")]
     As,
-    #[token("import")]
     Import,
-    #[regex(
-        r"@[a-zA-Z_][a-zA-Z0-9_-]*(/[a-zA-Z_][a-zA-Z0-9_-]*)*",
-        |lex| lex.slice()[1..].to_owned()
-    )]
     PackageName(String),
     Eof,
 }
 
-fn decode_string(lex: &mut Lexer<'_, TokenKind>) -> Result<String, Range<usize>> {
-    let quoted = lex.slice();
+pub(super) fn decode_string(quoted: &str, start: usize) -> Result<String, Range<usize>> {
     let inner = &quoted[1..quoted.len() - 1];
-    let content_start = lex.span().start + 1;
-    let content_end = lex.span().end - 1;
+    let content_start = start + 1;
+    let content_end = content_start + inner.len();
     let mut value = String::with_capacity(inner.len());
     let mut chars = inner.char_indices();
     while let Some((index, ch)) = chars.next() {
@@ -170,38 +140,63 @@ pub struct LexError {
 
 pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
     let mut tokens = Vec::new();
-    let mut offset = 0;
     let mut pos = Pos { line: 1, column: 1 };
-    // Logos skips trivia. Advance across the gap as well as the token so the
-    // cursor sees every newline, including those before an error or EOF.
-    let mut locate = |bytes: &Range<usize>| {
+    let mut offset = 0;
+    let stream = ManifestParser::parse(Rule::tokens, input)
+        .expect("the token grammar accepts unknown characters")
+        .next()
+        .unwrap();
+    for pair in stream.into_inner() {
+        let span = pair.as_span();
+        let bytes = span.start()..span.end();
+        let text = pair.as_str();
+        let kind = match pair.as_rule() {
+            Rule::cfg_kw => Ok(TokenKind::Cfg),
+            Rule::import_kw => Ok(TokenKind::Import),
+            Rule::as_kw => Ok(TokenKind::As),
+            Rule::for_kw => Ok(TokenKind::For),
+            Rule::true_kw => Ok(TokenKind::True),
+            Rule::false_kw => Ok(TokenKind::False),
+            Rule::lbracket => Ok(TokenKind::LBracket),
+            Rule::rbracket => Ok(TokenKind::RBracket),
+            Rule::lbrace => Ok(TokenKind::LBrace),
+            Rule::rbrace => Ok(TokenKind::RBrace),
+            Rule::lparen => Ok(TokenKind::LParen),
+            Rule::rparen => Ok(TokenKind::RParen),
+            Rule::comma => Ok(TokenKind::Comma),
+            Rule::colon => Ok(TokenKind::Colon),
+            Rule::equal => Ok(TokenKind::Equal),
+            Rule::semi => Ok(TokenKind::Semi),
+            Rule::star => Ok(TokenKind::Star),
+            Rule::ident => Ok(TokenKind::Ident(text.into())),
+            Rule::integer => Ok(TokenKind::Int(text.into())),
+            Rule::alias => Ok(TokenKind::PackageName(text[1..].into())),
+            Rule::string => decode_string(text, bytes.start)
+                .map(TokenKind::String)
+                .map_err(|range| (LexErrorKind::StringEscape, range)),
+            Rule::unfinished_string => {
+                Err((LexErrorKind::UnterminatedString, bytes.end..bytes.end))
+            }
+            Rule::unknown => Err((LexErrorKind::UnrecognizedToken, bytes.clone())),
+            Rule::EOI => Ok(TokenKind::Eof),
+            _ => unreachable!("unexpected terminal {:?}", pair.as_rule()),
+        };
+        let (kind, bytes) = match kind {
+            Ok(kind) => (Ok(kind), bytes),
+            Err((error, range)) => (Err(error), range),
+        };
         pos.advance(&input[offset..bytes.start]);
         let start = pos;
         pos.advance(&input[bytes.clone()]);
+        let loc = start..pos;
         offset = bytes.end;
-        start..pos
-    };
-    let eof = (Ok(TokenKind::Eof), input.len()..input.len());
-    for (matched, bytes) in TokenKind::lexer(input).spanned().chain([eof]) {
-        let kind = matched.map_err(|escape| {
-            let (kind, bytes) = match escape {
-                Some(escape) => (LexErrorKind::StringEscape, escape),
-                None if input[bytes.clone()].starts_with('"') => {
-                    (LexErrorKind::UnterminatedString, bytes.end..bytes.end)
-                }
-                None => (LexErrorKind::UnrecognizedToken, bytes.clone()),
-            };
-            LexError {
+        match kind {
+            Ok(kind) => tokens.push(Token {
                 kind,
-                loc: locate(&bytes),
-                bytes,
-            }
-        })?;
-        let loc = locate(&bytes);
-        tokens.push(Token {
-            kind,
-            span: Span { bytes, loc },
-        });
+                span: Span { bytes, loc },
+            }),
+            Err(kind) => return Err(LexError { kind, bytes, loc }),
+        }
     }
     Ok(tokens)
 }
