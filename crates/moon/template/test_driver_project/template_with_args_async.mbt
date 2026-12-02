@@ -19,14 +19,16 @@ impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_Async_With_Args with f
   handle_error,
 ) {
   if moonbit_test_driver_internal_async_tests_with_args.runnable(
-      filename, index,
+      filename,
+      index,
+      is_async=true,
     )
     is Some((f, name)) {
     async_tests.push(() => {
       handle_start()
       try f(@moonbitlang/core/test.Test(name)) catch {
         err if MoonBit_Async_Test_Driver_Impl::is_being_cancelled() => raise err
-        err => handle_error(err)
+        err => handle_error(Raised(err))
       } noraise {
         _ => handle_result("")
       }

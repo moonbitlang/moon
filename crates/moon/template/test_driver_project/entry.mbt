@@ -88,16 +88,14 @@ pub fn moonbit_test_driver_internal_execute(
 }
 
 ///|
-/// Executes one selected WebAssembly GC test and drains async work immediately.
+/// Executes one selected WebAssembly GC test. Async cases report unsupported.
 #cfg(target="wasm-gc")
 pub fn moonbit_test_driver_internal_execute(
   filename : MoonbitTestDriverInternalExternString,
   index : Int32,
 ) -> Unit {
   let filename = moonbit_test_driver_internal_get_file_name(filename)
-  let async_tests = []
-  moonbit_test_driver_internal_do_execute(async_tests, filename, index)
-  MoonBit_Async_Test_Driver_Impl::run_async_tests(async_tests)
+  moonbit_test_driver_internal_do_execute([], filename, index)
 }
 
 ///|
@@ -132,32 +130,41 @@ fn moonbit_test_driver_internal_do_execute(
   }
 
   fn handle_start() {
-    emit("{\"type\":\"start\",\"file\":\{file},\"index\":\{index}}")
-  }
-
-  fn emit_result(message : String) {
-    let message = moonbit_test_driver_internal_escape_json(message)
     emit(
-      "{\"type\":\"result\",\"file\":\{file},\"index\":\{index},\"message\":\{message}}",
+      "{\"type\":\"start\",\"file\":\{file},\"index\":\{index},\"typed_results\":true}",
     )
   }
 
-  fn handle_result(message : String) {
+  fn emit_result(message : String, outcome : String) {
+    let message = moonbit_test_driver_internal_escape_json(message)
+    emit(
+      "{\"type\":\"result\",\"file\":\{file},\"index\":\{index},\"message\":\{message},\"outcome\":\"\{outcome}\"}",
+    )
+  }
+
+  fn finish(message : String, outcome : String) {
     if MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE {
       // {COVERAGE_END}
     }
-    emit_result(message)
+    emit_result(message, outcome)
   }
 
-  fn handle_error(err : Error) {
+  fn handle_result(message : String) {
+    finish(message, "return")
+  }
+
+  fn handle_error(failure : MoonBitTestDriverFailure) {
+    let err = match failure {
+      Panicked(message) => return finish(message, "panic")
+      Raised(err) => err
+    }
     let message = match err {
       @moonbitlang/core/prelude.Failure::Failure(e)
       | @moonbitlang/core/prelude.InspectError::InspectError(e)
-      | @moonbitlang/core/prelude.SnapshotError::SnapshotError(e)
-      | MoonBitTestDriverInternalJsError(e) => e
+      | @moonbitlang/core/prelude.SnapshotError::SnapshotError(e) => e
       e => moonbit_test_driver_internal_error_to_string(e)
     }
-    handle_result(message)
+    finish(message, "error")
   }
 
   try {
@@ -177,7 +184,7 @@ fn moonbit_test_driver_internal_do_execute(
         async_tests, filename, index, handle_start, handle_result, handle_error,
       )) {
       // Preserve the result for a direct invocation with an unknown file or index.
-      emit_result("skipped test")
+      emit_result("skipped test", "error")
     }
   } catch {
     MoonBitTestDriverInternalUnsupported =>

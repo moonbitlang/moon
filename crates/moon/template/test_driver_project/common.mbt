@@ -55,6 +55,14 @@ const MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE = true
 const MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE = false
 
 ///|
+#cfg(target="wasm-gc")
+const MOONBIT_TEST_DRIVER_INTERNAL_SUPPORTS_ASYNC = false
+
+///|
+#cfg(not(target="wasm-gc"))
+const MOONBIT_TEST_DRIVER_INTERNAL_SUPPORTS_ASYNC = true
+
+///|
 #cfg(all(target="native", platform="windows"))
 priv struct MoonBitTestDriverInternalOsString(String)
 
@@ -287,44 +295,46 @@ extern "js" fn MoonBitTestDriverInternalTestEntry::index(self : Self) -> Int32 =
   #| (entry) => entry[1]
 
 ///|
-/// JavaScript error captured by the generated test driver.
-pub(all) suberror MoonBitTestDriverInternalJsError {
-  MoonBitTestDriverInternalJsError(String)
-}
-
-///|
 /// Maybe unused if there's no tests
 #cfg(target="js")
 #warnings("-unused_value")
 fn moonbit_test_driver_internal_catch_error(
   f : () -> Unit raise,
   on_ok~ : () -> Unit,
-  on_err~ : (Error) -> Unit,
+  on_err~ : (MoonBitTestDriverFailure) -> Unit,
 ) -> Unit {
-  moonbit_test_driver_internal_js_catch(
-    on_err=err_str => on_err(MoonBitTestDriverInternalJsError(err_str)),
+  // Only exceptions escaping the body count as panics. Report its result
+  // after the JS catch so a reporter failure cannot satisfy a panic test.
+  let failure = moonbit_test_driver_internal_js_catch(
     () => {
       try f() catch {
-        err => on_err(err)
+        err => Some(Raised(err))
       } noraise {
-        _ => on_ok()
+        _ => None
       }
     },
+    message => Some(Panicked(message)),
   )
+  match failure {
+    Some(err) => on_err(err)
+    None => on_ok()
+  }
 }
 
 ///|
 #cfg(target="js")
 extern "js" fn moonbit_test_driver_internal_js_catch(
-  f : () -> Unit,
-  on_err~ : (String) -> Unit,
-) =
-  #| (f, on_err) => {
+  f : () -> MoonBitTestDriverFailure?,
+  on_panic : (String) -> MoonBitTestDriverFailure?,
+) -> MoonBitTestDriverFailure? =
+  #| (f, on_panic) => {
   #|   try {
-  #|     f()
+  #|     return f()
   #|   } catch (err) {
-  #|     const msg = err.stack.toString()
-  #|     on_err(msg)
+  #|     let message
+  #|     try { message = String(err?.stack ?? err) }
+  #|     catch { message = "JavaScript threw a value that could not be formatted" }
+  #|     return on_panic(message)
   #|   }
   #| }
 
@@ -335,10 +345,10 @@ extern "js" fn moonbit_test_driver_internal_js_catch(
 fn moonbit_test_driver_internal_catch_error(
   f : () -> Unit raise,
   on_ok~ : () -> Unit,
-  on_err~ : (Error) -> Unit,
+  on_err~ : (MoonBitTestDriverFailure) -> Unit,
 ) -> Unit {
   try f() catch {
-    err => on_err(err)
+    err => on_err(Raised(err))
   } noraise {
     _ => on_ok()
   }

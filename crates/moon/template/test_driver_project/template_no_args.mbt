@@ -16,7 +16,11 @@ impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_No_Args with fn run_te
   handle_result,
   handle_error,
 ) {
-  if moonbit_test_driver_internal_no_args_tests.runnable(filename, index)
+  if moonbit_test_driver_internal_no_args_tests.runnable(
+      filename,
+      index,
+      is_async=false,
+    )
     is Some((f, _)) {
     handle_start()
     moonbit_test_driver_internal_catch_error(

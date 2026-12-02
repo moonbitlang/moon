@@ -68,10 +68,10 @@ fn test_moonrun_current_exe_absolutizes_relative_module_path() {
             .success()
             .stdout_eq(snapbox::str![[r#"
 ----- BEGIN MOON TEST RESULT -----
-{"type":"start","file":"main_test.mbt","index":0}
+{"type":"start","file":"main_test.mbt","index":0,"typed_results":true}
 ----- END MOON TEST RESULT -----
 ----- BEGIN MOON TEST RESULT -----
-{"type":"result","file":"main_test.mbt","index":0,"message":""}
+{"type":"result","file":"main_test.mbt","index":0,"message":"","outcome":"return"}
 ----- END MOON TEST RESULT -----
 
 "#]])
@@ -112,10 +112,10 @@ fn moonrun_observes_each_process_working_directory() {
             .success()
             .stdout_eq(snapbox::str![[r#"
 ----- BEGIN MOON TEST RESULT -----
-{"type":"start","file":"main_test.mbt","index":0}
+{"type":"start","file":"main_test.mbt","index":0,"typed_results":true}
 ----- END MOON TEST RESULT -----
 ----- BEGIN MOON TEST RESULT -----
-{"type":"result","file":"main_test.mbt","index":0,"message":""}
+{"type":"result","file":"main_test.mbt","index":0,"message":"","outcome":"return"}
 ----- END MOON TEST RESULT -----
 
 "#]])

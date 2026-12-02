@@ -190,10 +190,10 @@ The transport payload is intentionally minimal:
 
 ```text
 ----- BEGIN MOON TEST RESULT -----
-{"type":"start","file":"exit_wasm_test.mbt","index":0}
+{"type":"start","file":"exit_wasm_test.mbt","index":0,"typed_results":true}
 ----- END MOON TEST RESULT -----
 ----- BEGIN MOON TEST RESULT -----
-{"type":"result","file":"exit_wasm_test.mbt","index":0,"message":""}
+{"type":"result","file":"exit_wasm_test.mbt","index":0,"message":"","outcome":"return"}
 ----- END MOON TEST RESULT -----
 ----- BEGIN MOON TEST RESULT -----
 {"type":"unsupported","file":"panic_test.mbt","index":1}
@@ -206,8 +206,30 @@ The transport payload is intentionally minimal:
 - `file` and `index` identify the selected test case. The runner uses generated
   metadata to recover package, display name, and source location when those are
   needed.
-- `message` exists only on `result` events and carries the same result payload
-  used by expect, snapshot, panic, benchmark, and runtime-error handling.
+- A `result` reports `return` for normal completion, `error` for a raised
+  MoonBit `Error`, and `panic` for an exception caught by the JS driver or a
+  guest failure caught by Moonrun during the call for that case. The `message`
+  carries the diagnostic or benchmark payload and can be empty for any outcome.
+- A driver that sets `typed_results` on `start` tags every result it emits.
+  An older Moonrun can still emit an untagged result for a guest failure.
+  Moon recognizes it by the matching marked start. An untagged result
+  without that start cannot establish that a synchronous case panicked.
+
+On JS, Wasm and WasmGC, a synchronous test whose name starts with `panic`
+passes only on a `panic` outcome. Examples include `None.unwrap()`,
+out-of-bounds `FixedArray` indexing, and a synchronous JS throw or Wasm trap
+from FFI. A normal return, `raise`, a failed assertion, or an `inspect`
+mismatch fails the panic test. A process exit or a failure during module
+initialization or finalization produces no per-case panic outcome. Ordinary
+tests report backend failures with their diagnostics.
+
+Every backend reports a selected async test whose name starts with `panic`
+as `unsupported` before scheduling it. The async scheduler cannot attribute
+a panic to an individual test. WasmGC has no async test scheduler and reports
+every selected async test as `unsupported`, including unnamed tests.
+Unsupported cases count toward the total and appear individually with `--verbose`.
+A selection containing only unsupported cases exits successfully.
+`--test-failure-json` emits per-case records only for failures.
 
 The driver escapes `file` and `message` as JSON strings, including control
 characters such as ANSI escape codes. The escaper is embedded in the driver and
@@ -299,10 +321,7 @@ drivers additionally expand ranges into individual test entries, as before.
 - The compiled executable is run directly.
 - Native and LLVM cannot catch panics. The driver reports tests whose names
   start with `panic` as `unsupported` without calling the test body or queuing
-  async work. The summary includes these cases in the total and displays an
-  `unsupported` count when it is nonzero. A run containing only unsupported
-  cases exits successfully. Verbose text output identifies each such case, and
-  `--test-failure-json` emits per-case records only for failures.
+  async work.
 - The generated driver accepts the common compact selection format. The previous
   `/`-separated `filename:start-end` format remains valid as its single-range case.
 

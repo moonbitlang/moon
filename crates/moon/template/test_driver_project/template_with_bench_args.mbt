@@ -18,7 +18,9 @@ impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_With_Bench_Args with f
   handle_error,
 ) {
   if moonbit_test_driver_internal_with_bench_args_tests.runnable(
-      filename, index,
+      filename,
+      index,
+      is_async=false,
     )
     is Some((f, _)) {
     let bench = @moonbitlang/core/bench.Bench()

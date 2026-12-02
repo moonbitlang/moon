@@ -345,6 +345,7 @@ struct TestFailure<'a> {
     file: &'a str,
     index: u32,
     message: &'a str,
+    outcome: &'static str,
 }
 
 pub(crate) fn complete_run_call(
@@ -391,6 +392,7 @@ pub(crate) fn run_test_driver<D>(
                         file: &file,
                         index,
                         message: &message,
+                        outcome: "panic",
                     };
                     stdio.with_stdout(|stdout| {
                         writeln!(stdout, "----- BEGIN MOON TEST RESULT -----")?;

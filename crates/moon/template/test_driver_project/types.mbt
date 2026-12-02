@@ -27,7 +27,7 @@ trait MoonBit_Test_Driver {
     Int32,
     () -> Unit,
     (String) -> Unit,
-    (Error) -> Unit,
+    (MoonBitTestDriverFailure) -> Unit,
   ) -> Bool raise MoonBitTestDriverInternalUnsupported = _
 }
 
@@ -73,6 +73,8 @@ impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_With_Bench_Args
 priv type MoonBit_Async_Test_Driver_Impl
 
 ///|
+/// A WasmGC driver with only synchronous tests has no scheduler calls.
+#warnings("-unused_value")
 impl MoonBit_Async_Test_Driver for MoonBit_Async_Test_Driver_Impl
 
 ///|
@@ -99,18 +101,9 @@ extend MoonBit_Test_Driver_Internal_With_Bench_Args with MoonBit_Test_Driver::{
 }
 
 ///|
+#cfg(not(target="wasm-gc"))
 extend MoonBit_Async_Test_Driver_Impl with MoonBit_Async_Test_Driver::{
   run_async_tests,
-  is_being_cancelled,
-}
-
-///|
-// `is_being_cancelled` is only called from async-test templates. This shared
-// scaffold is also generated for packages without async tests, so reference
-// the method value to keep strict warning lists from treating the explicit
-// extend as unused without invoking cancellation logic during initialization.
-fn init {
-  ignore(MoonBit_Async_Test_Driver_Impl::is_being_cancelled)
 }
 
 // #endregion
@@ -131,16 +124,29 @@ priv struct MoonBitTestDriverInternalTestMap[F](
 priv suberror MoonBitTestDriverInternalUnsupported
 
 ///|
-/// A missing entry lets dispatch try the next test map. A known native panic
-/// test is unsupported and ends dispatch before any test body is scheduled.
+/// Only the JS driver constructs Panicked. Moonrun reports Wasm traps directly.
+#warnings("-unused_constructor")
+priv enum MoonBitTestDriverFailure {
+  Raised(Error)
+  Panicked(String)
+}
+
+///|
+/// A missing entry lets dispatch try the next map. An unsupported entry ends
+/// dispatch before the body starts or is queued for async execution.
 #warnings("-unused_value")
 fn[F] MoonBitTestDriverInternalTestMap::runnable(
   self : MoonBitTestDriverInternalTestMap[F],
   filename : String,
   index : Int32,
+  is_async~ : Bool,
 ) -> (F, String)? raise MoonBitTestDriverInternalUnsupported {
   if self.0.get(filename) is Some(tests) && tests.get(index) is Some(entry) {
-    if MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE && entry.1.has_prefix("panic") {
+    if is_async && !MOONBIT_TEST_DRIVER_INTERNAL_SUPPORTS_ASYNC {
+      raise MoonBitTestDriverInternalUnsupported
+    }
+    if (is_async || MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE) &&
+      entry.1.has_prefix("panic") {
       raise MoonBitTestDriverInternalUnsupported
     }
     Some(entry)

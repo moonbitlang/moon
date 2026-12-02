@@ -41,6 +41,55 @@ fn test_panic() {
 }
 
 #[test]
+fn synchronous_panic_tests_distinguish_raised_errors_from_backend_failures() {
+    let dir = Fixture::readonly("precise_panic");
+    for target in ["wasm", "wasm-gc", "js"] {
+        let output = moon_cmd(&dir)
+            .args(["test", "--target", target, "--test-failure-json"])
+            .assert()
+            .code(2);
+        let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+        let mut lines = stdout.lines();
+        assert_eq!(
+            lines.next_back(),
+            Some("Total tests: 14, passed: 7, failed: 7."),
+            "{target}"
+        );
+        let failures: Vec<serde_json::Value> = lines
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        // The same foreign failure passes the panic test and fails the ordinary
+        // test with its original diagnostic. The following sibling still runs.
+        let diagnostics = [
+            ("panic normal return", "panic is expected"),
+            ("panic raised error", "ordinary error"),
+            ("panic empty error", ""),
+            ("panic failed assertion", "1 != 2"),
+            ("panic inspect mismatch", "@EXPECT_FAILED"),
+            ("panic handled raise", "panic is expected"),
+            (
+                "ordinary foreign failure",
+                if target == "js" {
+                    "foreign failure"
+                } else {
+                    "unreachable"
+                },
+            ),
+        ];
+        assert_eq!(failures.len(), diagnostics.len(), "{target}");
+        for (failure, (name, diagnostic)) in failures.iter().zip(diagnostics) {
+            assert_eq!(failure["test_name"], name, "{target}");
+            let message = failure["message"].as_str().unwrap();
+            if diagnostic.is_empty() {
+                assert_eq!(message, "", "{target}: {name}");
+            } else {
+                assert!(message.contains(diagnostic), "{target}: {failure}");
+            }
+        }
+    }
+}
+
+#[test]
 fn native_reports_panic_tests_as_unsupported() {
     let dir = TestDir::new("panic.in");
     // One panic test would return normally, the other would abort the process.
@@ -871,7 +920,7 @@ fn moon_test_target_js_panic_with_sourcemap() {
             [username/hello] test lib/hello_test.mbt:1 ("hello") failed: Error
                 at $panic ($ROOT/_build/js/debug/test/lib/lib.blackbox_test.js:16:9)
                 at f ($ROOT/src/lib/hello_test.mbt:3:5)
-                at moonbit_test_driver_internal_js_catch ($ROOT/src/lib/__generated_driver_for_blackbox_test.mbt:459:11)
+                at moonbit_test_driver_internal_js_catch ($ROOT/src/lib/__generated_driver_for_blackbox_test.mbt:468:11)
             Total tests: 1, passed: 0, failed: 1."#]],
     );
 }

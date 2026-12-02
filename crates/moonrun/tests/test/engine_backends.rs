@@ -40,22 +40,22 @@ fn engine_backends_run_compiler_generated_tests() {
                 .success()
                 .stdout_eq(snapbox::str![[r#"
 ----- BEGIN MOON TEST RESULT -----
-{"type":"start","file":"driver_test.mbt","index":0}
+{"type":"start","file":"driver_test.mbt","index":0,"typed_results":true}
 ----- END MOON TEST RESULT -----
 ----- BEGIN MOON TEST RESULT -----
-{"type":"result","file":"driver_test.mbt","index":0,"message":""}
+{"type":"result","file":"driver_test.mbt","index":0,"message":"","outcome":"return"}
 ----- END MOON TEST RESULT -----
 ----- BEGIN MOON TEST RESULT -----
-{"type":"start","file":"driver_test.mbt","index":1}
+{"type":"start","file":"driver_test.mbt","index":1,"typed_results":true}
 ----- END MOON TEST RESULT -----
 ----- BEGIN MOON TEST RESULT -----
-{"type":"result","file":"driver_test.mbt","index":1,"message":"Error"}
+{"type":"result","file":"driver_test.mbt","index":1,"message":"Error","outcome":"panic"}
 ----- END MOON TEST RESULT -----
 ----- BEGIN MOON TEST RESULT -----
-{"type":"start","file":"driver_test.mbt","index":2}
+{"type":"start","file":"driver_test.mbt","index":2,"typed_results":true}
 ----- END MOON TEST RESULT -----
 ----- BEGIN MOON TEST RESULT -----
-{"type":"result","file":"driver_test.mbt","index":2,"message":""}
+{"type":"result","file":"driver_test.mbt","index":2,"message":"","outcome":"return"}
 ----- END MOON TEST RESULT -----
 
 "#]])
@@ -132,10 +132,10 @@ fn engine_backends_run_both_wasm_profiles_and_js_strings() {
         .success()
         .stdout_eq(concat!(
             "----- BEGIN MOON TEST RESULT -----\n",
-            r#"{"type":"start","file":"main_wbtest.mbt","index":0}"#,
+            r#"{"type":"start","file":"main_wbtest.mbt","index":0,"typed_results":true}"#,
             "\n----- END MOON TEST RESULT -----\n",
             "----- BEGIN MOON TEST RESULT -----\n",
-            r#"{"type":"result","file":"main_wbtest.mbt","index":0,"message":""}"#,
+            r#"{"type":"result","file":"main_wbtest.mbt","index":0,"message":"","outcome":"return"}"#,
             "\n----- END MOON TEST RESULT -----\n",
         ))
         .stderr_eq("");

@@ -259,6 +259,8 @@ fn test_pkg_warn_list_does_not_report_generated_test_driver_warnings() {
             "--sort-input",
             "--target-dir",
             "warn-as-error-target",
+            "--target",
+            "wasm,wasm-gc",
             "--warn-list",
             "+a@a",
         ])

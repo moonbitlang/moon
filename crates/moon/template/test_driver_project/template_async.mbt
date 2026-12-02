@@ -2,6 +2,11 @@
 // This also introduces the dependency on async package
 
 ///|
+extend MoonBit_Async_Test_Driver_Impl with MoonBit_Async_Test_Driver::{
+  is_being_cancelled,
+}
+
+///|
 #cfg(not(target="wasm-gc"))
 impl MoonBit_Async_Test_Driver for MoonBit_Async_Test_Driver_Impl with fn run_async_tests(
   tests,
