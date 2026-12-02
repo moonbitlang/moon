@@ -16,10 +16,11 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! A real-compiler E2E scenario covers the diagnostic-to-source-edit contract.
-//! The remaining CLI tests use a stand-in `moonc` (`tests/fixtures/fix_moonc.rs`)
-//! to exercise controlled diagnostics across backends, writes, rounds, and
-//! failures. Every check the fix driver makes also has unit tests beside it.
+//! Package manifest migrations and pending deprecations run with the real compiler.
+//! Other cases use a stand-in `moonc` to control diagnostics across backends,
+//! writes, rounds, and failures.
+
+mod manifest;
 
 use super::*;
 
