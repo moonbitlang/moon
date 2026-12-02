@@ -409,10 +409,10 @@ ordinary project `.mbt` files retain their package semantics.
 
 Script declarations use `moon.pkg` grammar in leading front matter fenced by
 three or more hyphens, such as `----`:
-`import { ... }` declares dependencies and `permission(...)` declares the
-embedded Moonrun Policy. The shared front matter parser reads import
-structures and untyped permission values; dependency resolution selects module
-versions, and Moonrun validates the effective permission schema. An optional
+`import { ... }` declares dependencies, `warnings = "..."` sets the synthetic
+package's warning list, and `permission(...)` declares the embedded Moonrun
+Policy. Dependency resolution selects module versions from the parsed imports,
+and Moonrun validates the effective permission schema. An optional
 first-line shebang is skipped when interpreting either declaration format.
 This is header-parser behavior only; compiler tools receive the original script
 unchanged.

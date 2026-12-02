@@ -258,6 +258,12 @@ pub fn read_module_from_dsl(path: &Path) -> anyhow::Result<MoonMod> {
     read_module_dsl_file(path, path)
 }
 
+pub(crate) fn decode_warnings(value: Value, source: &str) -> anyhow::Result<Option<String>> {
+    let warnings = String::deserialize(value)
+        .with_context(|| format!("`warnings` in {source} must be a string"))?;
+    Ok((!warnings.is_empty()).then_some(warnings))
+}
+
 fn read_module_dsl_file(path: &Path, display_path: &Path) -> anyhow::Result<MoonMod> {
     let context = || format!("failed to load `{}`", display_path.display());
     let contents = std::fs::read_to_string(path).with_context(context)?;
@@ -318,9 +324,7 @@ fn read_module_dsl_file(path: &Path, display_path: &Path) -> anyhow::Result<Moon
         if map.contains_key("warn-list") {
             bail!("Duplicate key 'warnings' found in moon.mod.");
         }
-        let warnings =
-            String::deserialize(warnings).context("`warnings` in moon.mod must be a string")?;
-        if !warnings.is_empty() {
+        if let Some(warnings) = decode_warnings(warnings, "moon.mod")? {
             map.insert("warnings".into(), Value::String(warnings));
         }
     } else if let Some(legacy) = map.remove("warn-list") {

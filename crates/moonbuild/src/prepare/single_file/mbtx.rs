@@ -16,6 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use super::FrontMatterConfig;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -27,20 +28,10 @@ use moonutil::{
     user_log::UserLog,
 };
 
-#[derive(Default)]
-pub(super) struct MbtxFrontMatterImports {
-    pub(super) deps: IndexMap<String, SourceDependencyInfo>,
-    pub(super) imports: Vec<Import>,
-}
-
-pub(super) fn parse_mbtx_imports(
+pub(super) fn read_mbtx_config(
     file: &Path,
     user_log: &UserLog,
-) -> anyhow::Result<MbtxFrontMatterImports> {
-    if file.extension().is_none_or(|x| x != "mbtx") {
-        return Ok(MbtxFrontMatterImports::default());
-    }
-
+) -> anyhow::Result<FrontMatterConfig> {
     let header = moonutil::front_matter::MbtxFrontMatter::from_file(file)?;
     let registry = RegistryClient::configured(user_log);
 
@@ -78,7 +69,11 @@ pub(super) fn parse_mbtx_imports(
         deps.insert(module, version);
     }
 
-    Ok(MbtxFrontMatterImports { deps, imports })
+    Ok(FrontMatterConfig {
+        deps,
+        imports,
+        warn_list: header.warn_list,
+    })
 }
 
 fn split_mbtx_import_path(
@@ -119,13 +114,13 @@ if version is omitted, the module path must be resolvable from local registry in
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{MbtxFrontMatterImports, parse_mbtx_imports, split_mbtx_import_path};
+    use super::{FrontMatterConfig, read_mbtx_config, split_mbtx_import_path};
     use mooncake::registry::RegistryClient;
     use moonutil::package::Import;
     use moonutil::resolution::DEFAULT_VERSION;
     use moonutil::user_log::{UserLog, user_log_level};
 
-    fn parse_imports_from_source(content: &str) -> anyhow::Result<MbtxFrontMatterImports> {
+    fn parse_imports_from_source(content: &str) -> anyhow::Result<FrontMatterConfig> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let suffix = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
@@ -133,7 +128,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::write(&path, content)?;
-        let parsed = parse_mbtx_imports(&path, &UserLog::new(user_log_level(false, true)));
+        let parsed = read_mbtx_config(&path, &UserLog::new(user_log_level(false, true)));
         let _ = std::fs::remove_file(&path);
         parsed
     }

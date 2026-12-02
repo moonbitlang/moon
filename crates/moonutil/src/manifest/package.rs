@@ -414,9 +414,7 @@ fn normalize_pkg_dsl(
         if map.contains_key("warn_list") || map.contains_key("warn-list") {
             bail!("duplicate field `warn_list`");
         }
-        let warnings =
-            String::deserialize(warnings).context("`warnings` in moon.pkg must be a string")?;
-        if !warnings.is_empty() {
+        if let Some(warnings) = super::decode_warnings(warnings, "moon.pkg")? {
             map.insert(String::from("warn-list"), Value::String(warnings));
         }
     }

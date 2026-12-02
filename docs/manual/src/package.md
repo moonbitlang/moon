@@ -28,6 +28,16 @@ The same rule applies to `warnings` and `warn-list` / `warn_list`,
 `supported_targets` and `supported-targets`, and `dev_build` and
 `pre-build` / `pre_build`. Settings are not merged or overridden between forms.
 
+In a standalone `.mbtx` script, use the same `warnings` declaration as in
+`moon.pkg`. For example, this header disables the unused-value warning for
+the script. Command-line `--warn-list` settings apply after the script's list.
+
+```moonbit
+---
+warnings = "-unused_value"
+---
+```
+
 Multiple `import` blocks of the same kind still combine in source order, but
 cannot be combined with an `options(...)` import field of that kind. Empty
 blocks and empty option lists also count as declarations. Regular, test, and

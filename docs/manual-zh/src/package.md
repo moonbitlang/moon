@@ -24,6 +24,15 @@
 `warnings` 与 `warn-list` / `warn_list`、`supported_targets` 与 `supported-targets`、
 `dev_build` 与 `pre-build` / `pre_build` 同样遵循此规则，不会在两种形式之间合并或覆盖。
 
+独立的 `.mbtx` 脚本可以在 frontmatter 中使用与 `moon.pkg` 相同的 `warnings` 声明。
+例如，下面的写法会关闭该脚本的未使用值警告。命令行的 `--warn-list` 在脚本配置之后生效。
+
+```moonbit
+---
+warnings = "-unused_value"
+---
+```
+
 同一种类的多个 `import` 块仍按源码顺序合并，但不能同时使用 `options(...)` 中对应种类的
 import 配置。空块和空的选项列表也算显式声明。普通、黑盒测试和白盒测试 import 相互独立。
 仍可声明多个 `rule` 和 `dev_build`，其中规则名必须唯一。
