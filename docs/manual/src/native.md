@@ -16,6 +16,15 @@ stubs, and final link. Supported drivers include `cl`, `clang-cl`, and plain
 When a selected compiler targets the Windows GNU ABI (MinGW), Moon falls back
 to generated C.
 
+## Panic tests
+
+`moon test --target native` and `moon test --target llvm` report selected
+tests whose names start with `panic` as `unsupported` in both debug and
+release builds. Use `--verbose` to list them individually. A matching panic
+test marked `#skip` counts as `skipped` by default and as `unsupported`
+with `--include-skipped` or an explicit test index. Run the tests on Wasm,
+WasmGC, or JavaScript to check that the expected panic occurs.
+
 ## C compiler caching
 
 Set `MOON_CC_WRAPPER` to use a compiler cache such as ccache or sccache:

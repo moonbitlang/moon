@@ -123,64 +123,64 @@ fn moonbit_test_driver_internal_do_execute(
   filename : String,
   index : Int32,
 ) -> Unit {
-  // These two are internalized to avoid unused warnings
+  let file = moonbit_test_driver_internal_escape_json(filename)
+
+  fn emit(record : String) {
+    @moonbitlang/core/prelude.println("{BEGIN_MOONTEST}")
+    @moonbitlang/core/prelude.println(record)
+    @moonbitlang/core/prelude.println("{END_MOONTEST}")
+  }
 
   fn handle_start() {
-    let file_name = moonbit_test_driver_internal_escape_json(filename)
-    @moonbitlang/core/prelude.println("{BEGIN_MOONTEST}")
-    @moonbitlang/core/prelude.println(
-      "{\"type\":\"start\",\"file\":\{file_name},\"index\":\{index}}",
-    )
-    @moonbitlang/core/prelude.println("{END_MOONTEST}")
+    emit("{\"type\":\"start\",\"file\":\{file},\"index\":\{index}}")
   }
 
-  fn handle_result(_testname : String, message : String, skipped : Bool) {
-    // In WASM, this function is called by the external test driver, but here
-    // in native mode there's nothing that calls it, so we call it manually.
-    if !skipped && MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE {
+  fn emit_result(message : String) {
+    let message = moonbit_test_driver_internal_escape_json(message)
+    emit(
+      "{\"type\":\"result\",\"file\":\{file},\"index\":\{index},\"message\":\{message}}",
+    )
+  }
+
+  fn handle_result(message : String) {
+    if MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE {
       // {COVERAGE_END}
     }
-    let file_name = moonbit_test_driver_internal_escape_json(filename)
-    let message = moonbit_test_driver_internal_escape_json(message)
-    @moonbitlang/core/prelude.println("{BEGIN_MOONTEST}")
-    @moonbitlang/core/prelude.println(
-      "{\"type\":\"result\",\"file\":\{file_name},\"index\":\{index},\"message\":\{message}}",
-    )
-    @moonbitlang/core/prelude.println("{END_MOONTEST}")
+    emit_result(message)
   }
 
-  fn error_to_string(err : Error) -> String {
-    match err {
+  fn handle_error(err : Error) {
+    let message = match err {
       @moonbitlang/core/prelude.Failure::Failure(e)
       | @moonbitlang/core/prelude.InspectError::InspectError(e)
       | @moonbitlang/core/prelude.SnapshotError::SnapshotError(e)
       | MoonBitTestDriverInternalJsError(e) => e
       e => moonbit_test_driver_internal_error_to_string(e)
     }
+    handle_result(message)
   }
 
   try {
     if !(MoonBit_Test_Driver_Internal_No_Args::run_test(
-        async_tests, filename, index, handle_start, handle_result, error_to_string,
+        async_tests, filename, index, handle_start, handle_result, handle_error,
       ) ||
       MoonBit_Test_Driver_Internal_With_Args::run_test(
-        async_tests, filename, index, handle_start, handle_result, error_to_string,
+        async_tests, filename, index, handle_start, handle_result, handle_error,
       ) ||
       MoonBit_Test_Driver_Internal_Async_No_Args::run_test(
-        async_tests, filename, index, handle_start, handle_result, error_to_string,
+        async_tests, filename, index, handle_start, handle_result, handle_error,
       ) ||
       MoonBit_Test_Driver_Internal_Async_With_Args::run_test(
-        async_tests, filename, index, handle_start, handle_result, error_to_string,
+        async_tests, filename, index, handle_start, handle_result, handle_error,
       ) ||
       MoonBit_Test_Driver_Internal_With_Bench_Args::run_test(
-        async_tests, filename, index, handle_start, handle_result, error_to_string,
+        async_tests, filename, index, handle_start, handle_result, handle_error,
       )) {
-      raise MoonBitTestDriverInternalSkipTest(name="")
+      // Preserve the result for a direct invocation with an unknown file or index.
+      emit_result("skipped test")
     }
   } catch {
-    err => {
-      guard err is MoonBitTestDriverInternalSkipTest(name~)
-      handle_result(name, "skipped test", true)
-    }
+    MoonBitTestDriverInternalUnsupported =>
+      emit("{\"type\":\"unsupported\",\"file\":\{file},\"index\":\{index}}")
   }
 }

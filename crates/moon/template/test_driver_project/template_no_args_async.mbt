@@ -15,25 +15,17 @@ impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_Async_No_Args with fn 
   index,
   handle_start,
   handle_result,
-  error_to_string,
+  handle_error,
 ) {
-  if moonbit_test_driver_internal_async_tests.0.get(filename) is Some(index_map) &&
-    index_map.get(index) is Some((f, attrs)) {
-    let name = if attrs is [name, ..] { name } else { "" }
-    if MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE {
-      for attr in attrs {
-        if attr is [.. "panic", ..] {
-          raise MoonBitTestDriverInternalSkipTest(name~)
-        }
-      }
-    }
+  if moonbit_test_driver_internal_async_tests.runnable(filename, index)
+    is Some((f, _)) {
     async_tests.push(() => {
       handle_start()
       try f() catch {
         err if MoonBit_Async_Test_Driver_Impl::is_being_cancelled() => raise err
-        err => handle_result(name, error_to_string(err), false)
+        err => handle_error(err)
       } noraise {
-        _ => handle_result(name, "", false)
+        _ => handle_result("")
       }
     })
     true

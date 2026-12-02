@@ -26,9 +26,9 @@ trait MoonBit_Test_Driver {
     String,
     Int32,
     () -> Unit,
-    (String, String, Bool) -> Unit,
-    (Error) -> String,
-  ) -> Bool raise MoonBitTestDriverInternalSkipTest = _
+    (String) -> Unit,
+    (Error) -> Unit,
+  ) -> Bool raise MoonBitTestDriverInternalUnsupported = _
 }
 
 ///|
@@ -118,18 +118,35 @@ fn init {
 // #region Utility Types
 
 ///|
-/// Maybe unused if there's no tests
-#warnings("-unused_type_declaration")
+/// Empty drivers have no test map initializer.
+#warnings("-unused_constructor")
 priv struct MoonBitTestDriverInternalTestMap[F](
   @moonbitlang/core/prelude.Map[
     String,
-    @moonbitlang/core/prelude.Map[Int32, (F, ReadOnlyArray[String])],
+    @moonbitlang/core/prelude.Map[Int32, (F, String)],
   ],
 )
 
 ///|
-priv suberror MoonBitTestDriverInternalSkipTest {
-  MoonBitTestDriverInternalSkipTest(name~ : String)
+priv suberror MoonBitTestDriverInternalUnsupported
+
+///|
+/// A missing entry lets dispatch try the next test map. A known native panic
+/// test is unsupported and ends dispatch before any test body is scheduled.
+#warnings("-unused_value")
+fn[F] MoonBitTestDriverInternalTestMap::runnable(
+  self : MoonBitTestDriverInternalTestMap[F],
+  filename : String,
+  index : Int32,
+) -> (F, String)? raise MoonBitTestDriverInternalUnsupported {
+  if self.0.get(filename) is Some(tests) && tests.get(index) is Some(entry) {
+    if MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE && entry.1.has_prefix("panic") {
+      raise MoonBitTestDriverInternalUnsupported
+    }
+    Some(entry)
+  } else {
+    None
+  }
 }
 
 // #endregion

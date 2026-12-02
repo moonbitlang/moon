@@ -66,7 +66,9 @@ needs the generated driver, which a separate action renders from the same JSON.
    which nothing is selected. The payload omits entries with no selected ranges,
    including empty metadata groups and files excluded by name, index, or skip
    filtering. Explicit index selections coalesce consecutive indices without
-   changing execution order. Build-only output uses the same selection.
+   changing execution order. Matching cases withheld by `#skip` contribute to
+   the summary even when their binary has no runnable cases. Build-only output
+   uses the same runnable ranges.
 4. Benchmarks are then isolated. When `bench` is true, `isolate_invocations` splits
    every invocation into one invocation per selected case, so no benchmark shares a
    process with another. Cases that share a process share a runtime that the earlier
@@ -193,10 +195,14 @@ The transport payload is intentionally minimal:
 ----- BEGIN MOON TEST RESULT -----
 {"type":"result","file":"exit_wasm_test.mbt","index":0,"message":""}
 ----- END MOON TEST RESULT -----
+----- BEGIN MOON TEST RESULT -----
+{"type":"unsupported","file":"panic_test.mbt","index":1}
+----- END MOON TEST RESULT -----
 ```
 
-- `type` identifies the event kind within the Moon test event stream. The initial
-  event kinds are `start` and `result`.
+- `start` marks the beginning of a test body. A completed test produces a
+  `result`. When the selected backend cannot run a case, the driver emits
+  a single `unsupported` event for that case. The test body never starts.
 - `file` and `index` identify the selected test case. The runner uses generated
   metadata to recover package, display name, and source location when those are
   needed.
@@ -256,7 +262,6 @@ Generated MoonBit string literals escape these names separately from the wire fo
 The test runtimes match these basenames directly against the test metadata.
 Encoding and range parsing are linear in the payload size. JavaScript and native
 drivers additionally expand ranges into individual test entries, as before.
-The existing execution interfaces and generated test maps remain unchanged.
 
 ### Wasm and WasmGC
 
@@ -292,6 +297,12 @@ The existing execution interfaces and generated test maps remain unchanged.
 ### Native and LLVM
 
 - The compiled executable is run directly.
+- Native and LLVM cannot catch panics. The driver reports tests whose names
+  start with `panic` as `unsupported` without calling the test body or queuing
+  async work. The summary includes these cases in the total and displays an
+  `unsupported` count when it is nonzero. A run containing only unsupported
+  cases exits successfully. Verbose text output identifies each such case, and
+  `--test-failure-json` emits per-case records only for failures.
 - The generated driver accepts the common compact selection format. The previous
   `/`-separated `filename:start-end` format remains valid as its single-range case.
 
@@ -336,8 +347,14 @@ Filtering is handled by `TestFilter` (`runtest/filter.rs`). It stores allowed
   benchmark entries (`with_bench_args_tests`) are collected. It also changes the process
   model: every selected case is run in a process of its own (step 4 above) rather than
   one process per test binary.
-- `--include-skipped` keeps skipped cases in the computed ranges. Without it, skipped
-  tests are excluded unless their indices are explicitly listed.
+- After package, file, and name filtering, matching tests marked `#skip`
+  count toward both `skipped` and the total. The CLI counts them during
+  selection, so they produce no driver events. Snapshot promotion preserves
+  the skip count from the original selection.
+- `--include-skipped` or an explicit index lets a marked test reach the
+  driver. Its outcome then counts once. For example, a marked native panic
+  test counts as `skipped` by default and `unsupported` when explicitly run.
+- The summary omits each of `skipped` and `unsupported` when its count is zero.
 
 By understanding the stages above you can reason about how a specific CLI invocation
 translates to concrete commands and why certain combinations of flags are rejected.

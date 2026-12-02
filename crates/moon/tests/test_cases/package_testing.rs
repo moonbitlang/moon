@@ -33,8 +33,64 @@ fn test_panic() {
     check(
         &out,
         expect![[r#"
+            ordinary test ran
             [username/hello] test lib/hello_wbtest.mbt:3 ("panic") failed: panic is expected
-            Total tests: 2, passed: 1, failed: 1.
+            Total tests: 5, passed: 2, failed: 1, skipped: 2.
+        "#]],
+    );
+}
+
+#[test]
+fn native_reports_panic_tests_as_unsupported() {
+    let dir = TestDir::new("panic.in");
+    // One panic test would return normally, the other would abort the process.
+    // Only the ordinary test should execute, even though its name contains "panic".
+    check(
+        get_stdout(&dir, ["test", "--target", "native", "--verbose"]),
+        expect![[r#"
+            ordinary test ran
+            [username/hello] test lib/hello_wbtest.mbt:3 ("panic") unsupported
+            [username/hello] test lib/hello_wbtest.mbt:7 ("panic_xxx") unsupported
+            [username/hello] test lib/hello_wbtest.mbt:11 ("ordinary test mentioning panic") ok
+            Total tests: 5, passed: 1, failed: 0, skipped: 2, unsupported: 2.
+        "#]],
+    );
+    check(
+        get_stdout(
+            &dir,
+            [
+                "test",
+                "--target",
+                "native",
+                "--release",
+                "--filter",
+                "panic*",
+                "--test-failure-json",
+            ],
+        ),
+        expect![[r#"
+            Total tests: 3, passed: 0, failed: 0, skipped: 1, unsupported: 2.
+        "#]],
+    );
+
+    // Including #skip selects two more cases. The ordinary test fails and
+    // the additional panic test is unsupported, just like the other two.
+    let output = moon_cmd(&dir)
+        .args([
+            "test",
+            "--target",
+            "native",
+            "--include-skipped",
+            "--test-failure-json",
+        ])
+        .assert()
+        .code(2);
+    check(
+        std::str::from_utf8(&output.get_output().stdout).unwrap(),
+        expect![[r#"
+            ordinary test ran
+            {"package":"username/hello/lib","filename":"hello_wbtest.mbt","index":"3","test_name":"ordinary failure","message":"skipped test"}
+            Total tests: 5, passed: 1, failed: 1, unsupported: 3.
         "#]],
     );
 }
@@ -817,7 +873,7 @@ fn moon_test_target_js_panic_with_sourcemap() {
             [username/hello] test lib/hello_test.mbt:1 ("hello") failed: Error
                 at $panic ($ROOT/_build/js/debug/test/lib/lib.blackbox_test.js:16:9)
                 at f ($ROOT/src/lib/hello_test.mbt:3:5)
-                at moonbit_test_driver_internal_js_catch ($ROOT/src/lib/__generated_driver_for_blackbox_test.mbt:442:11)
+                at moonbit_test_driver_internal_js_catch ($ROOT/src/lib/__generated_driver_for_blackbox_test.mbt:459:11)
             Total tests: 1, passed: 0, failed: 1."#]],
     );
 }

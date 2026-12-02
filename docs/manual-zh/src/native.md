@@ -14,6 +14,14 @@
 Windows MSVC 为目标的 `clang`。如果选中的编译器面向 Windows GNU ABI（MinGW），
 Moon 会回退到生成 C 代码的方式。
 
+## Panic 测试
+
+`moon test --target native` 和 `moon test --target llvm` 在 debug 和 release
+模式下都会将选中的、名称以 `panic` 开头的测试计为 `unsupported`。
+`--verbose` 会逐条列出这些用例。匹配的 panic 测试如果带有 `#skip`，默认计为
+`skipped`，使用 `--include-skipped` 或显式指定测试索引时计为 `unsupported`。
+要验证用例确实触发了预期的 panic，可以在 Wasm、WasmGC 或 JavaScript 后端上运行。
+
 ## C 编译缓存
 
 通过 `MOON_CC_WRAPPER` 使用 ccache、sccache 等编译缓存工具：

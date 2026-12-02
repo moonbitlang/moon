@@ -178,7 +178,6 @@ fn section_to_mbt(section: &IndexMap<FileName, Vec<MbtTestInfo>>) -> String {
     }
 
     let mut result = String::new();
-    let default_name = "";
 
     // Writing to string cannot fail, so unwrap() is safe here.
     writeln!(result, "{{").unwrap();
@@ -191,10 +190,10 @@ fn section_to_mbt(section: &IndexMap<FileName, Vec<MbtTestInfo>>) -> String {
             // eventually be skipped by using cli arguments to the driver executable
             writeln!(
                 result,
-                "    {}: ({}, [\"{}\"]),",
+                "    {}: ({}, \"{}\"),",
                 test.index,
                 test.func,
-                test.name.as_deref().unwrap_or(default_name)
+                test.name.as_deref().unwrap_or_default()
             )
             .unwrap();
         }
@@ -488,7 +487,7 @@ mod tests {
         expect![[r#"
             {
               "tests.mbt": {
-                2: (__test_tests_2, ["works"]),
+                2: (__test_tests_2, "works"),
               },
             }
         "#]]
@@ -510,7 +509,7 @@ mod tests {
         expect![[r#"
             {
               "quote\"'\\line\nbreak\ttab:测试.mbt": {
-                0: (__test_0, [""]),
+                0: (__test_0, ""),
               },
             }
         "#]]

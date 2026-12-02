@@ -352,7 +352,7 @@ Test executables run in parallel using the available CPU count by default. Use `
 * `--outline` — Print the outline of tests to be executed and exit
 * `--test-failure-json` — Print failure message in JSON format
 * `--patch-file <PATCH_FILE>` — Path to the patch file
-* `--include-skipped` — Include skipped tests. Automatically implied when `--[doc-]index` is set
+* `--include-skipped` — Run tests marked `#skip`. By default, matching marked tests count as skipped. Automatically implied when `--[doc-]index` is set
 * `-f`, `--filter <FILTER>` — Run only tests whose name matches the given glob pattern. Supports '*' (matches any sequence) and '?' (matches any single character)
 
 
