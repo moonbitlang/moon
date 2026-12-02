@@ -7,7 +7,7 @@
 | `experimental = true` | 标记实验性包，并向直接依赖它的包报告警告，默认值为 `false`。 |
 | `proof_enabled = true` | 为包启用证明流程，默认值为 `false`。 |
 | `max_concurrent_tests = 4` | 设置测试并发数，取值为 32 位无符号整数。 |
-| `regex_backend = "table"` | 选择正则表达式编译后端，可选 `auto`、`block`、`table` 或 `runtime`。 |
+| `regex_backend = "table"` | 选择本包的正则表达式编译后端，可选 `auto`、`direct`（别名 `block`）、`table` 或 `runtime`。 |
 | `virtual(has_default: true)` | 声明带默认实现的虚包；没有默认实现时使用 `false`。 |
 | `virtual(implement: "user/module/interface")` | 实现指定的虚包。 |
 
@@ -53,6 +53,19 @@ prelude 是隐式导入的包。显式写出 `"moonbitlang/core/prelude" @_` 时
 `options(...)` 形式。格式化和 JSON 到 DSL 的迁移由工具链中的 `moonfmt`
 提供。较旧的格式化工具可能会把直接声明改写成等价的 `options(...)` 形式。
 
+设置 `regex_backend` 需要支持 `-regex-backend` 的编译器，旧的清单写法也有同样的要求。
+
+下面的 Wasm GC 链接配置启用 JS 字符串内置操作，并从名为 `strings` 的模块导入字符串常量。
+
+```moonbit
+options(link: {"wasm-gc": {
+  "use-js-builtin-string": true,
+  "imported-string-constants": "strings",
+}})
+```
+
+这两项可以在链接该产物的包中分别配置。
+
 ## 配置诊断
 
 `options(...)`、JSON 清单及嵌套配置中的未知键会产生警告。例如，
@@ -76,7 +89,10 @@ prelude 是隐式导入的包。显式写出 `"moonbitlang/core/prelude" @_` 时
 
 已知字段的类型错误会报错，包括依赖中的配置以及使用 `--quiet` 时。
 例如，`warnings = 123` 无效，因为 `warnings` 必须是字符串。
-由编译器消费的配置，例如 `options("alert-list": "+all")`，也由 Moon 识别并检查类型。
+
+Moon 会对已移除的包字段 `alert-list` 给出迁移提示。为每个类别加上 `alert_` 前缀，
+将其移入包的 `warnings` 字符串。例如，将 `options("alert-list": "-foo")` 改为
+`warnings = "-alert_foo"`。如果已有 `warnings` 声明，将 `-alert_foo` 追加到现有值。
 
 已弃用的包配置也会在当前项目和 workspace 成员中产生警告，依赖中的警告默认抑制。
 请将 `is-main: true` 替换为 `pkgtype(kind: "executable")`，将库包的布尔

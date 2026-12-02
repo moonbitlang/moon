@@ -87,9 +87,7 @@ impl<'a> CmdlineAbstraction for MooncBuildPackage<'a> {
 
         // Package configuration
         self.required.add_package_config(args);
-
-        // is-main (no condition)
-        self.defaults.add_pkgtype(args);
+        self.defaults.add_package_options(args);
 
         // MI dependencies
         self.required.add_mi_dependencies(args);

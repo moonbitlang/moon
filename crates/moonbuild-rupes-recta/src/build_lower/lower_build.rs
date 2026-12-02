@@ -229,6 +229,7 @@ impl<'a> LoweringContext<'a> {
             no_mi,
             workspace_root,
             pkgtype,
+            regex_backend: pkg.raw.regex_backend,
 
             check_mi,
             virtual_implementation,
@@ -554,7 +555,6 @@ impl<'a> LoweringContext<'a> {
 
         let out_file = artifacts.single_output_path();
 
-        let config_path = package.config_path();
         let cmd = compiler::MooncLinkCore {
             core_deps: &core_deps,
             main_package: compiler::CompiledPackageName {
@@ -563,7 +563,6 @@ impl<'a> LoweringContext<'a> {
             },
             library_object: false,
             output_path: out_file.clone().into(),
-            pkg_config_path: Some(config_path.clone().into()),
             package_sources: &package_sources,
             stdlib_core_source: None,
             target_backend: self.opt.configuration().backend,
@@ -579,15 +578,10 @@ impl<'a> LoweringContext<'a> {
                 .is_some_and(|toolchain| toolchain.uses_msvc_abi()),
         };
 
-        let mut extra_inputs = stdlib_inputs;
-        if !package.is_single_file() {
-            extra_inputs.push(config_path);
-        }
-
         let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &out_file)?;
 
         Ok(BuildCommand {
-            extra_inputs,
+            extra_inputs: stdlib_inputs,
             commandline,
         })
     }
@@ -595,11 +589,8 @@ impl<'a> LoweringContext<'a> {
     /// Lower a wasm1 object: `link-core` of the target it compiles, with the
     /// settings every object of a program shares.
     ///
-    /// A main object also carries what applies to its executable alone: the
-    /// package's link configuration, the program's exports, and the test
-    /// driver's entry points. A library object is compiled with
-    /// `-pkg-type library` and none of them, since every executable using
-    /// the package shares it.
+    /// The main object carries the program's exports and test driver entry
+    /// points. Library objects are shared by all executables using the package.
     #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
     pub(super) fn lower_build_wasm_object(
         &mut self,
@@ -613,26 +604,12 @@ impl<'a> LoweringContext<'a> {
             package_sources,
         } = self.core_ir_closure(artifacts, info);
         let out_file = artifacts.single_output_path();
-        let mut extra_inputs = stdlib_inputs;
 
         let (target, library_object) = match object {
             WasmObject::Main(target) => (target, false),
             WasmObject::Library(package) => (package.build_target(TargetKind::Source), true),
         };
         let package = self.get_package(target);
-        // Only a main object reads the package's manifest and exports the
-        // program's functions; `links_wasm_objects` keeps packages with
-        // `link.wasm` settings whole, so the manifest adds no Wasm settings.
-        let (pkg_config_path, exports) = if library_object {
-            (None, None)
-        } else {
-            let config_path = package.config_path();
-            if !package.is_single_file() {
-                extra_inputs.push(config_path.clone());
-            }
-            let exports = package.exported_functions(TargetBackend::Wasm);
-            (Some(config_path), exports)
-        };
 
         let cmd = compiler::MooncLinkCore {
             core_deps: &core_deps,
@@ -642,7 +619,6 @@ impl<'a> LoweringContext<'a> {
             },
             library_object,
             output_path: out_file.as_path().into(),
-            pkg_config_path: pkg_config_path.map(Into::into),
             package_sources: &package_sources,
             stdlib_core_source: None,
             target_backend: TargetBackend::Wasm,
@@ -651,7 +627,11 @@ impl<'a> LoweringContext<'a> {
             test_mode: target.kind.is_test(),
             wasm_config: self.wasm_object_config(),
             js_config: None,
-            exports,
+            exports: if library_object {
+                None
+            } else {
+                package.exported_functions(TargetBackend::Wasm)
+            },
             // `links_wasm_objects` keeps modules with link flags whole.
             extra_link_opts: &[],
             #[cfg(target_os = "windows")]
@@ -660,7 +640,7 @@ impl<'a> LoweringContext<'a> {
         let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &out_file)?;
 
         Ok(BuildCommand {
-            extra_inputs,
+            extra_inputs: stdlib_inputs,
             commandline,
         })
     }
@@ -805,31 +785,26 @@ impl<'a> LoweringContext<'a> {
             && let Some(cfg) = pkg.raw.link.as_ref().and_then(|x| x.wasm.as_ref())
         {
             WasmConfig {
-                module_name: None,
                 export_memory_name: cfg.export_memory_name.as_deref().map(|x| x.into()),
                 import_memory: cfg.import_memory.as_ref(),
                 memory_limits: cfg.memory_limits.as_ref(),
                 shared_memory: cfg.shared_memory,
                 heap_start_address: cfg.heap_start_address,
                 link_flags: cfg.flags.as_deref(),
-                wasi: false,
-                new_allocator: false,
-                collect_ref_cycle: false,
+                ..Default::default()
             }
         } else if self.opt.configuration().backend == TargetBackend::WasmGC
             && let Some(cfg) = pkg.raw.link.as_ref().and_then(|x| x.wasm_gc.as_ref())
         {
             WasmConfig {
-                module_name: None,
                 export_memory_name: cfg.export_memory_name.as_deref().map(|x| x.into()),
                 import_memory: cfg.import_memory.as_ref(),
                 memory_limits: cfg.memory_limits.as_ref(),
                 shared_memory: cfg.shared_memory,
-                heap_start_address: None,
+                use_js_builtin_string: cfg.use_js_builtin_string.unwrap_or(false),
+                imported_string_constants: cfg.imported_string_constants.as_deref(),
                 link_flags: cfg.flags.as_deref(),
-                wasi: false,
-                new_allocator: false,
-                collect_ref_cycle: false,
+                ..Default::default()
             }
         } else {
             WasmConfig::default()

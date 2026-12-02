@@ -67,9 +67,10 @@ pub(super) fn read_package_from_json_with_supported_targets_decl(
     user_log: &UserLog,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let contents = std::fs::read_to_string(path)?;
-    let j: MoonPkgJSON = serde_json_lenient::from_str(&contents)
+    let mut j: MoonPkgJSON = serde_json_lenient::from_str(&contents)
         .with_context(|| format!("Failed to parse {path:?}"))?;
     let mut unknown = if is_project_owned {
+        warn_removed_alert_list(&mut j.extra, path, user_log);
         j.consumed_unknown_fields()
     } else {
         Vec::new()
@@ -128,6 +129,16 @@ impl BoolOrLink {
             Self::Bool(_) => None,
             Self::Link(link) => Some(*link),
         }
+    }
+}
+
+/// Consume the removed key so its migration notice replaces the generic unknown-key warning.
+fn warn_removed_alert_list(fields: &mut Map<String, Value>, path: &Path, user_log: &UserLog) {
+    if fields.remove("alert-list").is_some() {
+        user_log.warn(format!(
+            "`alert-list` in `{}` is no longer supported by Moon. Use `warnings` in `moon.pkg`, for example `warnings = \"-alert_foo\"` for `-foo`.",
+            path.display()
+        ));
     }
 }
 
@@ -447,7 +458,6 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let link = options.read("link", None)?;
     let formatter: Option<MoonPkgFormatterJSON> = options.read("formatter", None)?;
     let warn_list: Option<String> = options.read("warn_list", Some("warn-list"))?;
-    let alert_list = options.read("alert-list", None)?;
     // TODO: Remove recognition when moonc stops reading this deprecated option.
     // This does not restore Moon's removed test-import-all behavior.
     let legacy_test_import_all: Option<bool> = options.read("test-import-all", None)?;
@@ -464,6 +474,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         options.read("max_concurrent_tests", Some("max-concurrent-tests"))?;
     let regex_backend = options.read("regex_backend", Some("regex-backend"))?;
     if is_project_owned {
+        warn_removed_alert_list(&mut options.fields, path, user_log);
         let mut unknown: Vec<_> = unknown_field_paths(&options.fields, "").collect();
         if let Some(formatter) = &formatter {
             unknown.extend(unknown_field_paths(&formatter.extra, "formatter"));
@@ -508,7 +519,6 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         formatter: formatter.unwrap_or_default().into(),
         link: link.and_then(BoolOrLink::into_link),
         warn_list,
-        alert_list,
         proof_enabled: proof_enabled.unwrap_or(false),
         targets,
         pre_build,
@@ -578,7 +588,6 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         formatter: j.formatter.unwrap_or_default().into(),
         link: j.link.and_then(BoolOrLink::into_link),
         warn_list: j.warn_list,
-        alert_list: j.alert_list,
         proof_enabled: j.proof_enabled.unwrap_or(false),
         targets: j.targets,
         pre_build: j.pre_build,

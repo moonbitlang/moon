@@ -208,10 +208,6 @@ pub struct MoonPkgJSON {
     #[schemars(rename = "warn-list")]
     pub warn_list: Option<String>,
 
-    /// Alert options read from the manifest by moonc.
-    #[serde(rename = "alert-list", skip_serializing_if = "Option::is_none")]
-    pub alert_list: Option<String>,
-
     // TODO: Remove recognition when moonc stops reading this deprecated option.
     #[serde(rename = "test-import-all", skip_serializing)]
     #[schemars(skip)]
@@ -460,6 +456,7 @@ impl JsFormat {
 #[serde(rename_all = "kebab-case")]
 pub enum RegexBackend {
     Auto,
+    Direct,
     Block,
     Table,
     Runtime,
@@ -469,6 +466,7 @@ impl RegexBackend {
     pub fn to_flag(&self) -> &'static str {
         match self {
             RegexBackend::Auto => "auto",
+            RegexBackend::Direct => "direct",
             RegexBackend::Block => "block",
             RegexBackend::Table => "table",
             RegexBackend::Runtime => "runtime",
@@ -646,7 +644,6 @@ pub struct MoonPkg {
 
     pub link: Option<Link>,
     pub warn_list: Option<String>,
-    pub alert_list: Option<String>,
     pub proof_enabled: bool,
 
     pub targets: Option<CondExprs>,

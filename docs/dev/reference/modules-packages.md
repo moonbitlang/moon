@@ -154,8 +154,9 @@ executable package. Module `scripts` only recognizes `postadd`, which is invoked
 explicitly through `moon run-postadd`. Other script names, including `prebuild`
 and `postbuild`, produce unknown-key warnings and do not register lifecycle hooks.
 
-Compiler-consumed settings are also represented and type-checked by Moon,
-including package `alert-list`. The deprecated
+Moon ignores the removed package field `alert-list` and gives project-owned
+packages a migration warning. For example, `options("alert-list": "-foo")`
+becomes `warnings = "-alert_foo"`. The deprecated
 `test-import-all` spelling still read by the compiler receives a deprecation
 warning; it does not restore Moon's removed implicit test imports.
 
