@@ -25,9 +25,24 @@ fn exit(code : Int) = "moonbitlang/async" "runtime/exit"
 async fn main {
   let args = @env.args()
   let program = "test/virtual/main@0.0.1"
+  if args.length() > 1 && args[1] == "native-policy" {
+    assert_eq(@process.run("moonx", [program, "denied"]), 0)
+    return
+  }
+  if args.length() > 1 && args[1] == "host-temp-parent" {
+    ignore(@process.spawn_orphan("moonx", [program, "host-temp-child", args[2]],
+      extra_env={ "TMPDIR": args[2] }))
+    return
+  }
+  if args.length() > 1 && args[1] == "host-temp-child" {
+    assert_eq(@env.get_env_var("TMPDIR"), Some(args[2]))
+    assert_eq(@stdio.stdin.read_exactly(2), b"go")
+    assert_eq(@process.run("moonx", [program, "wait"]), 23)
+    return
+  }
   if args.length() > 1 && args[1] == "denied" {
     let denied = try {
-      ignore(@process.run("moonx", [program]))
+      ignore(@process.run("moonx", ["--version"]))
       false
     } catch { _ => true }
     assert_true(denied)

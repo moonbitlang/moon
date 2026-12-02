@@ -169,6 +169,20 @@ impl RunOptions {
             .unwrap_or_else(|| self.runtime.selected_policy.as_ref().is_some_and(|p| p.ipc))
     }
 
+    /// Use an existing host directory for Moonrun's temporary files. Relative
+    /// paths resolve against the host working directory at Run startup. The
+    /// default is the host's system temporary directory.
+    ///
+    /// The embedder owns this directory and must keep it available until the
+    /// Run and its last descendant using it have finished. Guest-spawned virtual
+    /// children and IPC-delegated Runs inherit the path even if their guest
+    /// `TMPDIR` changes. A host calling [`Engine::spawn`] with a parent supplies
+    /// the new Run's options independently.
+    pub fn with_host_temp_dir(mut self, path: impl AsRef<Path>) -> Self {
+        self.runtime.host_temp_dir = Some(Arc::from(path.as_ref()));
+        self
+    }
+
     /// Supply an owned environment. An empty iterator means an empty environment.
     /// Policy environment provisioning, when present, takes precedence.
     /// Guest changes affect only this execution's environment.
@@ -190,6 +204,11 @@ impl RunOptions {
     // Only host-facing entries may fill absent root inputs from ambient state.
     // Guest derivation supplies complete inputs before process admission.
     pub(crate) fn prepare_root(&mut self) -> std::io::Result<()> {
+        if let Some(path) = &self.runtime.host_temp_dir
+            && path.is_relative()
+        {
+            self.runtime.host_temp_dir = Some(Arc::from(std::path::absolute(path)?));
+        }
         if self.virtualize() || self.ipc() {
             self.runtime.capture_host_state()?;
         }

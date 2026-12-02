@@ -121,6 +121,7 @@ pub(crate) struct Runtime {
 #[derive(Debug, Default)]
 pub(crate) struct RuntimeConfig {
     pub(crate) ipc_engine: Option<crate::Engine>,
+    pub(crate) host_temp_dir: Option<Arc<std::path::Path>>,
     pub(crate) selected_policy: Option<policy::LoadedPolicy>,
     pub(crate) inherited_policy: Option<policy::InheritedPolicyInput>,
     pub(crate) working_directory: WorkingDirectory,
