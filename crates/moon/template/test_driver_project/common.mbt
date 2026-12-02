@@ -306,10 +306,12 @@ fn moonbit_test_driver_internal_catch_error(
   // Only exceptions escaping the body count as panics. Report its result
   // after the JS catch so a reporter failure cannot satisfy a panic test.
   let failure = moonbit_test_driver_internal_js_catch(
-    () => try f() catch {
-      err => Some(Raised(err))
-    } noraise {
-      _ => None
+    () => {
+      try f() catch {
+        err => Some(Raised(err))
+      } noraise {
+        _ => None
+      }
     },
     message => Some(Panicked(message)),
   )

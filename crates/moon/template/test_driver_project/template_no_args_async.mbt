@@ -18,7 +18,9 @@ impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_Async_No_Args with fn 
   handle_error,
 ) {
   if moonbit_test_driver_internal_async_tests.runnable(
-      filename, index, is_async=true,
+      filename,
+      index,
+      is_async=true,
     )
     is Some((f, _)) {
     async_tests.push(() => {

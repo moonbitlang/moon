@@ -130,7 +130,9 @@ fn moonbit_test_driver_internal_do_execute(
   }
 
   fn handle_start() {
-    emit("{\"type\":\"start\",\"file\":\{file},\"index\":\{index},\"typed_results\":true}")
+    emit(
+      "{\"type\":\"start\",\"file\":\{file},\"index\":\{index},\"typed_results\":true}",
+    )
   }
 
   fn emit_result(message : String, outcome : String) {
