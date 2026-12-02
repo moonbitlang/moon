@@ -1,3 +1,46 @@
+// moon: The build system and package manager for MoonBit.
+// Copyright (C) 2026 International Digital Economy Academy
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
+
+document    = { SOI ~ statement* ~ EOI }
+statement   = { (conditional_import | import_decl | assignment | call | misplaced_cfg) ~ semi? }
+assignment  = { ident ~ equal ~ value }
+call        = { ident ~ arguments }
+arguments   = { lparen ~ (argument ~ (comma ~ argument)* ~ comma?)? ~ rparen }
+argument    = { (ident | string) ~ colon ~ value }
+
+value       = _{ array | object | string | integer | true_kw | false_kw }
+array       = { lbracket ~ (value ~ (comma ~ value)* ~ comma?)? ~ rbracket }
+object      = { lbrace ~ (field ~ (comma ~ field)* ~ comma?)? ~ rbrace }
+field       = { string ~ colon ~ value }
+
+conditional_import = { attribute+ ~ import_decl }
+import_decl        = { import_kw ~ (string ~ import_block | import_block ~ (for_kw ~ string)?) }
+import_block       = { lbrace ~ (import_item ~ (comma ~ import_item)* ~ comma?)? ~ rbrace }
+import_item        = { string ~ (as_kw? ~ alias)? ~ star? }
+
+attribute  = { cfg_kw ~ conditions }
+conditions = { lparen ~ (condition ~ (comma ~ condition)* ~ comma?)? ~ rparen }
+condition  = _{ true_kw | false_kw | predicate }
+predicate  = { ident ~ ((equal ~ string) | conditions)? }
+
+// Recognize a detached attribute so its diagnostic points at #cfg.
+misplaced_cfg = { attribute+ }
+
 WHITESPACE = _{ " " | "\t" | "\u{000C}" | "\r\n" | "\n" }
 COMMENT    = _{ "//" ~ (!("\r" | "\n") ~ ANY)* }
 

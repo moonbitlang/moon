@@ -16,601 +16,285 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use crate::moon_pkg::{
-    lexer,
-    syntax::{Dsl, FieldKey},
-};
+use super::lexer::{decode_string, tokenize};
+use super::syntax::{Dsl, FieldKey, SyntaxNode};
+use super::{Rule, Span, parse_syntax};
 use crate::target::TargetBackend;
-
-use super::lexer::{Span, Token, TokenKind};
-use anyhow::anyhow;
+use anyhow::Result;
 use serde_json_lenient::{Map, Number, Value, json};
-use std::{cell::Cell, fmt};
 
-struct ObjectEntry {
-    key: String,
-    value: Value,
-    key_span: Span,
-    removal: Span,
+fn string(node: &SyntaxNode<'_>) -> Result<String> {
+    decode_string(node.text, node.span.bytes.start).map_err(|bytes| {
+        let mut pos = node.span.loc.start;
+        let start = bytes.start - node.span.bytes.start;
+        let end = bytes.end - node.span.bytes.start;
+        pos.advance(&node.text[..start]);
+        let from = pos;
+        pos.advance(&node.text[start..end]);
+        super::LexError {
+            kind: super::LexErrorKind::StringEscape,
+            bytes,
+            loc: from..pos,
+        }
+        .into()
+    })
 }
 
-/// Parser for MoonPkg DSL
-pub struct Parser<'src> {
-    source: &'src str,
-    /// The whole token stream, including EOF
-    tokens: Vec<Token>,
-    /// Index of the next unconsumed token
-    index: Cell<usize>,
+fn value(node: &SyntaxNode<'_>) -> Result<Value> {
+    Ok(match node.rule {
+        Rule::true_kw => Value::Bool(true),
+        Rule::false_kw => Value::Bool(false),
+        Rule::string => Value::String(string(node)?),
+        Rule::integer => {
+            let n = node
+                .text
+                .parse::<i64>()
+                .map(Number::from)
+                .or_else(|_| node.text.parse::<u64>().map(Number::from))
+                .map_err(|_| {
+                    node.error(format_args!(
+                        "integer literal `{}` is out of range",
+                        node.text
+                    ))
+                })?;
+            Value::Number(n)
+        }
+        Rule::array => Value::Array(node.children.iter().map(value).collect::<Result<_>>()?),
+        Rule::object | Rule::arguments => Value::Object(object(node)?),
+        _ => unreachable!("unexpected value rule {:?}", node.rule),
+    })
 }
 
-#[derive(Debug)]
-pub enum ParseError {
-    UnexpectedToken { spelling: String, loc: lexer::Loc },
-    IntegerOutOfRange { literal: String, loc: lexer::Loc },
-    DuplicateKey { key: String, loc: lexer::Loc },
-    InvalidCfg { message: String, loc: lexer::Loc },
-}
-
-impl fmt::Display for ParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ParseError::DuplicateKey { key, loc } => write!(
-                f,
-                "duplicate key `{key}` at line {}, column {}",
-                loc.start.line, loc.start.column
-            ),
-            ParseError::InvalidCfg { message, loc } => write!(
-                f,
-                "{message} at line {}, column {}",
-                loc.start.line, loc.start.column
-            ),
-            ParseError::UnexpectedToken { spelling, loc } => {
-                if spelling == "#cfg" {
-                    write!(f, "`#cfg` can only be used before an import block")?;
-                } else {
-                    write!(f, "unexpected token {spelling}")?;
-                }
-                write!(
-                    f,
-                    " at line {}, column {}",
-                    loc.start.line, loc.start.column
-                )
-            }
-            ParseError::IntegerOutOfRange { literal, loc } => {
-                write!(
-                    f,
-                    "integer literal `{literal}` is out of range at line {}, column {}",
-                    loc.start.line, loc.start.column
-                )
-            }
-        }
-    }
-}
-
-impl Parser<'_> {
-    fn spelling(&self, token: &Token) -> &str {
-        match token.kind {
-            TokenKind::Eof => "<EOF>",
-            _ => &self.source[token.span.bytes.clone()],
-        }
-    }
-
-    fn unexpected(&self, token: &Token) -> ParseError {
-        ParseError::UnexpectedToken {
-            spelling: self.spelling(token).to_owned(),
-            loc: token.span.loc.clone(),
-        }
-    }
-
-    /// Peek next unconsumed token
-    pub fn peek(&self) -> &Token {
-        self.peek_nth(0)
-    }
-
-    /// Peek the n-th unconsumed token
-    ///
-    /// If n == 0, same as `peek()`
-    /// If n == 1, peek the token next to `peek()`
-    /// If out of bounds, return the last token `EOF`
-    fn peek_nth(&self, n: usize) -> &Token {
-        if self.index.get() + n >= self.tokens.len() {
-            return &self.tokens[self.index.get() - 1];
-        }
-        &self.tokens[self.index.get() + n]
-    }
-
-    /// Consume the next unconsumed token
-    pub fn skip(&self) {
-        self.index.set(self.index.get() + 1)
-    }
-
-    fn parse_string(&self) -> Result<String, ParseError> {
-        match &self.peek().kind {
-            TokenKind::String(s) => {
-                self.skip();
-                Ok(s.clone())
-            }
-            _ => Err(self.unexpected(self.peek())),
-        }
-    }
-
-    /// Parse a series of elements surrounded by `l` and `r`, separated by `sep`,
-    /// the parsing function `f` is used to parse each element.
-    ///
-    /// Note: allows trailing separator.
-    fn surround_series<T, F>(
-        &self,
-        l: TokenKind,
-        r: TokenKind,
-        sep: TokenKind,
-        f: F,
-    ) -> Result<Vec<T>, ParseError>
-    where
-        F: Fn(&Self) -> Result<T, ParseError>,
-    {
-        if self.peek().kind != l {
-            return Err(self.unexpected(self.peek()));
-        }
-        self.skip(); // skip l
-        let mut elems = Vec::new();
-        if self.peek().kind != r {
-            loop {
-                let expr = f(self)?;
-                elems.push(expr);
-                let next = &self.peek().kind;
-                if next == &r {
-                    break;
-                } else if next == &sep {
-                    self.skip();
-                    // handle trailing comma
-                    if self.peek().kind == r {
-                        break;
-                    }
-                } else {
-                    return Err(self.unexpected(self.peek()));
-                }
-            }
-        }
-        self.skip(); // skip r
-        Ok(elems)
-    }
-
-    fn parse_array(&self) -> Result<Value, ParseError> {
-        match &self.peek().kind {
-            TokenKind::LBracket => {
-                let elems = self.surround_series(
-                    TokenKind::LBracket,
-                    TokenKind::RBracket,
-                    TokenKind::Comma,
-                    |s| s.parse_expr(),
-                );
-                Ok(json!(elems?))
-            }
-            _ => Err(self.unexpected(self.peek())),
-        }
-    }
-
-    fn parse_map_elem(&self) -> Result<(String, Value), ParseError> {
-        let key = self.parse_string()?;
-        let TokenKind::Colon = &self.peek().kind else {
-            return Err(self.unexpected(self.peek()));
+fn object(node: &SyntaxNode<'_>) -> Result<Map<String, Value>> {
+    let mut map = Map::new();
+    let mut duplicate = None;
+    for entry in node.children.iter().filter(|n| n.rule != Rule::comma) {
+        let [key, expr] = entry.children.as_slice() else {
+            unreachable!("a field has a key and value")
         };
-        self.skip();
-        let value = self.parse_expr()?;
-        Ok((key, value))
-    }
-
-    fn parse_map_entries(&self) -> Result<Vec<ObjectEntry>, ParseError> {
-        self.surround_series(
-            TokenKind::LBrace,
-            TokenKind::RBrace,
-            TokenKind::Comma,
-            |s| {
-                let span = s.peek().span.clone();
-                let (key, value) = s.parse_map_elem()?;
-                Ok(s.object_entry(key, value, span))
-            },
-        )
-    }
-
-    fn object_entry(&self, key: String, value: Value, key_span: Span) -> ObjectEntry {
-        // A trailing comma is optional, so removing the last entry can leave the
-        // previous comma in place. Include horizontal space after a removed comma.
-        let last = &self.tokens[self.index.get() - 1];
-        let mut end = last.span.loc.end;
-        let mut byte_end = last.span.bytes.end;
-        if self.peek().kind == TokenKind::Comma {
-            let comma = &self.peek().span;
-            let blanks = self.source[comma.bytes.end..]
-                .bytes()
-                .take_while(|b| matches!(b, b' ' | b'\t'))
-                .count();
-            byte_end = comma.bytes.end + blanks;
-            end = comma.loc.end;
-            end.column += blanks;
-        }
-        let removal = Span {
-            bytes: key_span.bytes.start..byte_end,
-            loc: key_span.loc.start..end,
-        };
-        ObjectEntry {
-            key,
-            value,
-            key_span,
-            removal,
-        }
-    }
-
-    fn unique_object(
-        entries: Vec<ObjectEntry>,
-        mut options: Option<&mut Dsl>,
-    ) -> Result<Value, ParseError> {
-        let mut object = Map::new();
-        for ObjectEntry {
-            key,
-            value,
-            key_span: span,
-            removal,
-        } in entries
-        {
-            if object.insert(key.clone(), value).is_some() {
-                return Err(ParseError::DuplicateKey { key, loc: span.loc });
-            }
-            if let Some(dsl) = options.as_deref_mut() {
-                dsl.field_keys.push(FieldKey {
-                    name: key,
-                    span,
-                    removal: Some(removal),
-                });
-            }
-        }
-        Ok(Value::Object(object))
-    }
-
-    fn parse_integer(&self) -> Result<Value, ParseError> {
-        let TokenKind::Int(literal) = &self.peek().kind else {
-            return Err(self.unexpected(self.peek()));
-        };
-        // Preserve the integer range for field-level type checking during conversion.
-        let number = literal
-            .parse::<i64>()
-            .map(Number::from)
-            .or_else(|_| literal.parse::<u64>().map(Number::from))
-            .map_err(|_| ParseError::IntegerOutOfRange {
-                literal: literal.clone(),
-                loc: self.peek().span.loc.clone(),
-            })?;
-        self.skip();
-        Ok(Value::Number(number))
-    }
-
-    fn parse_expr(&self) -> Result<Value, ParseError> {
-        match &self.peek().kind {
-            TokenKind::LBracket => self.parse_array(),
-            TokenKind::LBrace => Self::unique_object(self.parse_map_entries()?, None),
-            TokenKind::True => {
-                self.skip();
-                Ok(json!(true))
-            }
-            TokenKind::False => {
-                self.skip();
-                Ok(json!(false))
-            }
-            TokenKind::String(s) => {
-                self.skip();
-                Ok(json!(s))
-            }
-            TokenKind::Int(_) => self.parse_integer(),
-            _ => Err(self.unexpected(self.peek())),
-        }
-    }
-
-    fn parse_arguments(&self) -> Result<Vec<ObjectEntry>, ParseError> {
-        self.surround_series(
-            TokenKind::LParen,
-            TokenKind::RParen,
-            TokenKind::Comma,
-            |s| {
-                let token = s.peek();
-                match (&token.kind, &s.peek_nth(1).kind) {
-                    (TokenKind::Ident(key) | TokenKind::String(key), TokenKind::Colon) => {
-                        s.skip(); // label
-                        s.skip(); // colon
-                        Ok(s.object_entry(key.clone(), s.parse_expr()?, token.span.clone()))
-                    }
-                    _ => Err(s.unexpected(token)),
-                }
-            },
-        )
-    }
-
-    /// Evaluate a target-only cfg expression to its exact set of backends.
-    fn parse_cfg_expr(&self) -> Result<Vec<TargetBackend>, ParseError> {
-        let token = self.peek();
-        match &token.kind {
-            TokenKind::True => {
-                self.skip();
-                Ok(TargetBackend::all().to_vec())
-            }
-            TokenKind::False => {
-                self.skip();
-                Ok(Vec::new())
-            }
-            TokenKind::Ident(name) if name == "target" => {
-                self.skip();
-                if self.peek().kind != TokenKind::Equal {
-                    return Err(self.unexpected(self.peek()));
-                }
-                self.skip();
-                let token = self.peek();
-                let name = self.parse_string()?;
-                let target =
-                    TargetBackend::str_to_backend(&name).map_err(|err| ParseError::InvalidCfg {
-                        message: err.to_string(),
-                        loc: token.span.loc.clone(),
-                    })?;
-                // Expand native to include LLVM before evaluating boolean conditions,
-                // matching source-file selection and the compiler's #cfg semantics.
-                Ok(TargetBackend::all()
-                    .iter()
-                    .copied()
-                    .filter(|backend| backend.matches_file_target(target))
-                    .collect())
-            }
-            TokenKind::Ident(op) if matches!(op.as_str(), "all" | "any" | "not") => {
-                self.skip();
-                let args = self.surround_series(
-                    TokenKind::LParen,
-                    TokenKind::RParen,
-                    TokenKind::Comma,
-                    Self::parse_cfg_expr,
-                )?;
-                if op == "not" && args.len() != 1 {
-                    return Err(ParseError::InvalidCfg {
-                        message: "`not` requires exactly one cfg expression".to_owned(),
-                        loc: token.span.loc.clone(),
-                    });
-                }
-                Ok(TargetBackend::all()
-                    .iter()
-                    .copied()
-                    .filter(|backend| match op.as_str() {
-                        "all" => args.iter().all(|targets| targets.contains(backend)),
-                        "any" => args.iter().any(|targets| targets.contains(backend)),
-                        "not" => !args[0].contains(backend),
-                        _ => unreachable!(),
-                    })
-                    .collect())
-            }
-            TokenKind::Cfg => Err(self.unexpected(token)),
-            _ => Err(ParseError::InvalidCfg {
-                message: format!(
-                    "unsupported `#cfg` condition `{}`; expected `target = \"...\"`, \
-                     `all(...)`, `any(...)`, `not(...)`, `true`, or `false`",
-                    self.spelling(token)
-                ),
-                loc: token.span.loc.clone(),
-            }),
-        }
-    }
-
-    fn parse_import_conditions(&self) -> Result<Vec<TargetBackend>, ParseError> {
-        let cfg_token = self.peek();
-        let mut targets = TargetBackend::all().to_vec();
-        while self.peek().kind == TokenKind::Cfg {
-            let token = self.peek();
-            self.skip();
-            let args = self.surround_series(
-                TokenKind::LParen,
-                TokenKind::RParen,
-                TokenKind::Comma,
-                Self::parse_cfg_expr,
-            )?;
-            let [condition] = args.as_slice() else {
-                return Err(ParseError::InvalidCfg {
-                    message: "`#cfg` requires exactly one cfg expression".to_owned(),
-                    loc: token.span.loc.clone(),
-                });
-            };
-            targets.retain(|backend| condition.contains(backend));
-        }
-        if self.peek().kind != TokenKind::Import {
-            return Err(self.unexpected(cfg_token));
-        }
-        Ok(targets)
-    }
-
-    fn parse_import_statement(
-        &self,
-        targets: Option<&[TargetBackend]>,
-    ) -> Result<(String, Value), ParseError> {
-        self.skip(); // skip 'import'
-        let legacy_kind = match &self.peek().kind {
-            // Legacy syntax: import "test" { ... } / import "wbtest" { ... }.
-            TokenKind::String(s) if s == "test" => {
-                self.skip();
-                Some("test-import")
-            }
-            TokenKind::String(s) if s == "wbtest" => {
-                self.skip();
-                Some("wbtest-import")
-            }
-            TokenKind::String(_) => {
-                return Err(self.unexpected(self.peek()));
-            }
-            _ => None,
-        };
-        let import_items = self.surround_series(
-            TokenKind::LBrace,
-            TokenKind::RBrace,
-            TokenKind::Comma,
-            |s| {
-                let path = s.parse_string()?;
-                match &s.peek().kind {
-                    TokenKind::As => {
-                        // deprecated syntax: "path/to/pkg" as @alias
-                        s.skip();
-                        let TokenKind::PackageName(alias) = &s.peek().kind else {
-                            return Err(s.unexpected(s.peek()));
-                        };
-                        let alias = alias.clone();
-                        s.skip();
-                        Ok(s.parse_import_object(path.clone(), Some(alias), targets))
-                    }
-                    TokenKind::PackageName(alias) => {
-                        let alias = alias.clone();
-                        s.skip();
-                        Ok(s.parse_import_object(path.clone(), Some(alias), targets))
-                    }
-                    TokenKind::Star => {
-                        s.skip();
-                        Ok(s.import_object(path.clone(), None, true, targets))
-                    }
-                    _ => Ok(s.import_object(path.clone(), None, false, targets)),
-                }
-            },
-        )?;
-        let import_kind = if let Some(kind) = legacy_kind {
-            kind
-        } else if let TokenKind::For = &self.peek().kind {
-            self.skip();
-            let kind = match &self.peek().kind {
-                TokenKind::String(s) if s == "test" => "test-import",
-                TokenKind::String(s) if s == "wbtest" => "wbtest-import",
-                _ => {
-                    return Err(self.unexpected(self.peek()));
-                }
-            };
-            self.skip();
-            kind
+        let name = if key.rule == Rule::string {
+            string(key)?
         } else {
-            "import"
+            key.text.to_owned()
         };
-        Ok((String::from(import_kind), Value::Array(import_items)))
+        if map.insert(name.clone(), value(expr)?).is_some() && duplicate.is_none() {
+            duplicate = Some(key.error(format_args!("duplicate key `{name}`")));
+        }
     }
+    // All values in the object are read before its duplicate keys are rejected.
+    duplicate.map_or(Ok(map), Err)
+}
 
-    fn parse_import_object(
-        &self,
-        path: String,
-        alias: Option<String>,
-        targets: Option<&[TargetBackend]>,
-    ) -> Value {
-        let import_all = if matches!(self.peek().kind, TokenKind::Star) {
-            self.skip();
-            true
-        } else {
-            false
-        };
-        self.import_object(path, alias, import_all, targets)
+fn condition(node: &SyntaxNode<'_>) -> Result<Vec<TargetBackend>> {
+    match node.rule {
+        Rule::true_kw => return Ok(TargetBackend::all().to_vec()),
+        Rule::false_kw => return Ok(Vec::new()),
+        Rule::predicate => {}
+        _ => unreachable!("unexpected condition rule {:?}", node.rule),
     }
-
-    fn import_object(
-        &self,
-        path: String,
-        alias: Option<String>,
-        import_all: bool,
-        targets: Option<&[TargetBackend]>,
-    ) -> Value {
-        if alias.is_none() && !import_all && targets.is_none() {
-            return json!(path);
+    let name = &node.children[0];
+    let arg = node.children.get(1);
+    match (name.text, arg) {
+        ("target", Some(target)) if target.rule == Rule::string => {
+            let target_backend =
+                TargetBackend::str_to_backend(&string(target)?).map_err(|err| target.error(err))?;
+            Ok(TargetBackend::all()
+                .iter()
+                .copied()
+                .filter(|backend| backend.matches_file_target(target_backend))
+                .collect())
         }
-        let mut object = Map::new();
-        object.insert("path".to_string(), json!(path));
-        if let Some(alias) = alias {
-            object.insert("alias".to_string(), json!(alias));
-        }
-        if import_all {
-            object.insert("import-all".to_string(), json!(true));
-        }
-        if let Some(targets) = targets {
-            object.insert("targets".to_string(), json!(targets));
-        }
-        Value::Object(object)
-    }
-
-    fn parse_statement(&self, dsl: &mut Dsl) -> Result<(String, Value), ParseError> {
-        let name = self.peek();
-        match &name.kind {
-            TokenKind::Import | TokenKind::Cfg => {
-                let targets = if name.kind == TokenKind::Cfg {
-                    Some(self.parse_import_conditions()?)
-                } else {
-                    None
-                };
-                let span = self.peek().span.clone();
-                let (kind, items) = self.parse_import_statement(targets.as_deref())?;
-                dsl.field_keys.push(FieldKey {
-                    name: kind.clone(),
-                    span,
-                    removal: None,
-                });
-                Ok((kind, items))
+        (op @ ("any" | "all" | "not"), Some(args)) if args.rule == Rule::conditions => {
+            let sets: Vec<_> = args.children.iter().map(condition).collect::<Result<_>>()?;
+            if op == "not" && sets.len() != 1 {
+                return Err(name.error("`not` requires exactly one cfg expression"));
             }
-            TokenKind::Ident(key) => {
-                self.skip();
-                dsl.field_keys.push(FieldKey {
-                    name: key.clone(),
-                    span: name.span.clone(),
-                    removal: None,
-                });
-                let mut entries = match self.peek().kind {
-                    TokenKind::LParen => self.parse_arguments()?,
-                    TokenKind::Equal => {
-                        self.skip();
-                        if self.peek().kind != TokenKind::LBrace {
-                            return Ok((key.clone(), self.parse_expr()?));
+            Ok(TargetBackend::all()
+                .iter()
+                .copied()
+                .filter(|b| match op {
+                    "all" => sets.iter().all(|s| s.contains(b)),
+                    "any" => sets.iter().any(|s| s.contains(b)),
+                    "not" => !sets[0].contains(b),
+                    _ => unreachable!(),
+                })
+                .collect())
+        }
+        ("target", _) => Err(name.error("`target` requires `= \"...\"`")),
+        ("all" | "any" | "not", _) => Err(name.error(format_args!(
+            "`{}` requires parenthesized cfg conditions",
+            name.text
+        ))),
+        _ => Err(name.error(format_args!(
+            "unsupported `#cfg` condition `{}`; expected `target = \"...\"`, \
+             `all(...)`, `any(...)`, `not(...)`, `true`, or `false`",
+            name.text
+        ))),
+    }
+}
+
+fn import(node: &SyntaxNode<'_>, targets: Option<&[TargetBackend]>) -> Result<(String, Value)> {
+    let (mut kind, mut items) = ("import", Vec::new());
+    for part in &node.children {
+        match part.rule {
+            Rule::import_kw | Rule::for_kw => {}
+            Rule::string => {
+                kind = match string(part)?.as_str() {
+                    "test" => "test-import",
+                    "wbtest" => "wbtest-import",
+                    _ => return Err(part.unexpected()),
+                }
+            }
+            Rule::import_block => {
+                for item in &part.children {
+                    let (path, suffix) = item
+                        .children
+                        .split_first()
+                        .expect("each import item has a path");
+                    let path = string(path)?;
+                    if suffix.is_empty() && targets.is_none() {
+                        items.push(Value::String(path));
+                        continue;
+                    }
+                    let mut object = Map::new();
+                    object.insert("path".into(), Value::String(path));
+                    for part in suffix {
+                        match part.rule {
+                            Rule::alias => {
+                                object.insert("alias".into(), Value::String(part.text[1..].into()));
+                            }
+                            Rule::star => {
+                                object.insert("import-all".into(), Value::Bool(true));
+                            }
+                            Rule::as_kw => {}
+                            _ => unreachable!("unexpected import suffix {:?}", part.rule),
                         }
-                        self.parse_map_entries()?
                     }
-                    _ => return Err(self.unexpected(name)),
-                };
-                if key == "options"
-                    && let [entry] = entries.as_mut_slice()
-                {
-                    let close = &self.tokens[self.index.get() - 1].span;
-                    let end = if self.peek().kind == TokenKind::Semi {
-                        &self.peek().span
-                    } else {
-                        close
-                    };
-                    if name.span.loc.start.line == end.loc.end.line {
-                        entry.removal = Span {
-                            bytes: name.span.bytes.start..end.bytes.end,
-                            loc: name.span.loc.start..end.loc.end,
-                        };
+                    if let Some(targets) = targets {
+                        object.insert("targets".into(), json!(targets));
                     }
+                    items.push(Value::Object(object));
                 }
-                let option_keys = (key == "options").then_some(dsl);
-                Ok((key.clone(), Self::unique_object(entries, option_keys)?))
             }
-            _ => Err(self.unexpected(name)),
+            _ => unreachable!("unexpected import rule {:?}", part.rule),
         }
     }
+    Ok((kind.into(), Value::Array(items)))
+}
 
-    fn parse_statements(&self) -> Result<Dsl, ParseError> {
-        let mut dsl = Dsl::default();
-        while self.peek().kind != TokenKind::Eof {
-            let stmt = self.parse_statement(&mut dsl)?;
-            if self.peek().kind == TokenKind::Semi {
-                self.skip();
-            }
-            dsl.entries.push(stmt);
+impl Dsl {
+    fn from_syntax(document: &SyntaxNode<'_>) -> Result<Self> {
+        let mut dsl = Self::default();
+        for statement in &document.children {
+            let decl = &statement.children[0];
+            let (key, name, value) = match decl.rule {
+                Rule::assignment | Rule::call => {
+                    let [key, expr] = decl.children.as_slice() else {
+                        unreachable!("a declaration has a key and value")
+                    };
+                    let decoded = value(expr)?;
+                    dsl.field_keys.push(FieldKey {
+                        name: key.text.into(),
+                        span: key.span.clone(),
+                        removal: None,
+                    });
+                    if key.text == "options" && matches!(expr.rule, Rule::object | Rule::arguments)
+                    {
+                        dsl.retain_option_keys(document.text, statement, expr)?;
+                    }
+                    dsl.entries.push((key.text.into(), decoded));
+                    continue;
+                }
+                Rule::import_decl => {
+                    let (name, value) = import(decl, None)?;
+                    (&decl.children[0], name, value)
+                }
+                Rule::conditional_import => {
+                    let (block, attrs) = decl
+                        .children
+                        .split_last()
+                        .expect("a conditional import ends with a block");
+                    let mut targets = TargetBackend::all().to_vec();
+                    for attr in attrs {
+                        let args = &attr.children[1];
+                        let [expr] = args.children.as_slice() else {
+                            return Err(attr.error("`#cfg` requires exactly one cfg expression"));
+                        };
+                        let enabled = condition(expr)?;
+                        targets.retain(|b| enabled.contains(b));
+                    }
+                    let (name, value) = import(block, Some(&targets))?;
+                    (&block.children[0], name, value)
+                }
+                _ => unreachable!("unexpected declaration {:?}", decl.rule),
+            };
+            dsl.field_keys.push(FieldKey {
+                name: name.clone(),
+                span: key.span.clone(),
+                removal: None,
+            });
+            dsl.entries.push((name, value));
         }
         Ok(dsl)
     }
+
+    /// Removing an option includes its following comma and horizontal space.
+    /// A lone option on one line can be replaced as a whole declaration.
+    fn retain_option_keys(
+        &mut self,
+        source: &str,
+        statement: &SyntaxNode<'_>,
+        object: &SyntaxNode<'_>,
+    ) -> Result<()> {
+        let entries = &object.children;
+        let single_line_entry =
+            entries.len() <= 2 && statement.span.loc.start.line == statement.span.loc.end.line;
+        for (i, entry) in entries
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.rule != Rule::comma)
+        {
+            let key = &entry.children[0];
+            let name = if key.rule == Rule::string {
+                string(key)?
+            } else {
+                key.text.to_owned()
+            };
+            let removal = if single_line_entry {
+                statement.span.clone()
+            } else if let Some(comma) = entries.get(i + 1).filter(|n| n.rule == Rule::comma) {
+                let blanks = source[comma.span.bytes.end..]
+                    .bytes()
+                    .take_while(|b| matches!(b, b' ' | b'\t'))
+                    .count();
+                let mut end = comma.span.loc.end;
+                end.column += blanks;
+                Span {
+                    bytes: key.span.bytes.start..comma.span.bytes.end + blanks,
+                    loc: key.span.loc.start..end,
+                }
+            } else {
+                entry.span.clone()
+            };
+            self.field_keys.push(FieldKey {
+                name,
+                span: key.span.clone(),
+                removal: Some(removal),
+            });
+        }
+        Ok(())
+    }
 }
 
-/// Parse MoonPkg DSL input into ordered entries with JSON-shaped values.
-/// Manifest conversion validates these entries and decodes their fields.
-pub fn parse(input: &str) -> anyhow::Result<Dsl> {
-    let parser = Parser {
-        source: input,
-        tokens: lexer::tokenize(input)?,
-        index: Cell::new(0),
-    };
-    parser
-        .parse_statements()
-        .map_err(|e| anyhow!("Parsing error: {e}"))
+/// Read a manifest for the existing field decoders. Consumers that need the
+/// original spelling and positions throughout the tree can use `parse_syntax`.
+pub fn parse(source: &str) -> Result<Dsl> {
+    let tree = parse_syntax(source)?;
+    Dsl::from_syntax(&tree).or_else(|error| {
+        // A later bad escape takes precedence over a field or grammar error.
+        tokenize(source)?;
+        Err(error)
+    })
 }
 
 #[test]
@@ -1010,6 +694,15 @@ import "wbtest" {
             ]
     "#]]
     .assert_debug_eq(&ast.entries);
+}
+
+#[test]
+fn missing_array_separator_points_at_the_second_value() {
+    let error = parse("a = [1 2]").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Parsing error: unexpected token 2 at line 1, column 8"
+    );
 }
 
 #[test]

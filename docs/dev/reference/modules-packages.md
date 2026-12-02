@@ -21,8 +21,10 @@ Manifest DSL lexer and parser diagnostics use one-based lines and columns. Colum
 count Unicode scalar values. The lexer records both endpoints of each token in
 UTF-8 bytes and in line/column coordinates. Both ranges include the quotes and
 escape spelling of a string literal. EOF follows trailing whitespace and comments.
-The parsed manifest retains these spans for top-level declaration keys and direct
-keys inside `options`, including repeated declarations in source order.
+The shared pest grammar produces a source-ordered syntax tree. Its nodes retain
+their original spelling and both coordinates, including nested values and keys.
+When converting the tree into package fields, Moon keeps the declaration keys
+and direct `options` keys used by diagnostics and fixes.
 When `is-main` (also spelled `is_main`) disagrees with `pkgtype`, Moon reports
 the compiler's invalid package configuration code (`E4192`).
 The terminal report labels both declaration keys in `moon.pkg`, even
