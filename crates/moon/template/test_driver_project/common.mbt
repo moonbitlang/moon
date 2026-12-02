@@ -55,6 +55,14 @@ const MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE = true
 const MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE = false
 
 ///|
+#cfg(target="wasm-gc")
+const MOONBIT_TEST_DRIVER_INTERNAL_SUPPORTS_ASYNC = false
+
+///|
+#cfg(not(target="wasm-gc"))
+const MOONBIT_TEST_DRIVER_INTERNAL_SUPPORTS_ASYNC = true
+
+///|
 #cfg(all(target="native", platform="windows"))
 priv struct MoonBitTestDriverInternalOsString(String)
 

@@ -936,17 +936,18 @@ fn parse_test_results(
     };
 
     let mut test_name_map = HashMap::new();
-    for (is_async, files) in [
-        (false, meta.no_args_tests),
-        (false, meta.with_args_tests),
-        (false, meta.with_bench_args_tests),
-        (true, meta.async_tests),
-        (true, meta.async_tests_with_args),
-    ] {
-        for (file, tests) in files {
-            let file_map = test_name_map.entry(file).or_insert_with(HashMap::new);
-            file_map.extend(tests.into_iter().map(|test| (test.index, (test, is_async))));
-        }
+    for (file, tests) in [
+        meta.no_args_tests,
+        meta.with_args_tests,
+        meta.with_bench_args_tests,
+        meta.async_tests,
+        meta.async_tests_with_args,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let file_map = test_name_map.entry(file).or_insert_with(HashMap::new);
+        file_map.extend(tests.into_iter().map(|test| (test.index, test)));
     }
     trace!(files = test_name_map.len(), "constructed test metadata map");
 
@@ -990,7 +991,7 @@ fn parse_test_results(
         };
 
         let meta = test_name_map.get_mut(&file).and_then(|v| v.remove(&index));
-        let Some((meta, is_async)) = meta else {
+        let Some(meta) = meta else {
             warn!("Failed to find test metadata for {file} index {index}");
             continue;
         };
@@ -1003,7 +1004,7 @@ fn parse_test_results(
         };
         let result_kind = match outcome {
             None => TestResultKind::Unsupported,
-            Some(outcome) => parse_one_test_result(&stat, outcome, is_async, pkg_src)?,
+            Some(outcome) => parse_one_test_result(&stat, outcome, pkg_src)?,
         };
         trace!(file = %stat.filename, index, kind = ?result_kind, "parsed test case");
         let stat = Arc::new(stat);
@@ -1023,17 +1024,12 @@ fn parse_test_results(
 fn parse_one_test_result(
     result: &TestStatistics,
     outcome: DriverResultOutcome,
-    is_async: bool,
     pkg_src: &DiscoverResult,
 ) -> anyhow::Result<TestResultKind> {
     use TestResultKind::*;
 
     let res = if result.test_name.starts_with("panic") {
         match outcome {
-            // TODO: Use typed outcomes here once the scheduler can attribute a panic
-            // to the async body that caused it.
-            _ if is_async && result.message.is_empty() => ExpectPanic,
-            _ if is_async => Passed,
             DriverResultOutcome::Panic => Passed,
             DriverResultOutcome::Return => ExpectPanic,
             DriverResultOutcome::Error | DriverResultOutcome::Unspecified => Failed,

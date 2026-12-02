@@ -88,16 +88,14 @@ pub fn moonbit_test_driver_internal_execute(
 }
 
 ///|
-/// Executes one selected WebAssembly GC test and drains async work immediately.
+/// Executes one selected WebAssembly GC test. Async cases report unsupported.
 #cfg(target="wasm-gc")
 pub fn moonbit_test_driver_internal_execute(
   filename : MoonbitTestDriverInternalExternString,
   index : Int32,
 ) -> Unit {
   let filename = moonbit_test_driver_internal_get_file_name(filename)
-  let async_tests = []
-  moonbit_test_driver_internal_do_execute(async_tests, filename, index)
-  MoonBit_Async_Test_Driver_Impl::run_async_tests(async_tests)
+  moonbit_test_driver_internal_do_execute([], filename, index)
 }
 
 ///|

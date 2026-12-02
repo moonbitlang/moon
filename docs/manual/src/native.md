@@ -22,8 +22,9 @@ to generated C.
 tests whose names start with `panic` as `unsupported` in both debug and
 release builds. Use `--verbose` to list them individually. A matching panic
 test marked `#skip` counts as `skipped` by default and as `unsupported`
-with `--include-skipped` or an explicit test index. Run the tests on Wasm,
-WasmGC, or JavaScript to check that the expected panic occurs.
+with `--include-skipped` or an explicit test index. Run synchronous panic
+tests on Wasm, WasmGC, or JavaScript to check that the expected panic occurs.
+All backends report selected async panic tests as `unsupported`.
 
 On these three backends, a synchronous panic test passes when its body panics
 or a synchronous JS exception or Wasm trap escapes it. This includes
