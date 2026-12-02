@@ -23,7 +23,7 @@ mod mbtx;
 use super::{ProjectPreparationConfig, ProjectPreparationError};
 use anyhow::Context;
 use indexmap::IndexMap;
-use mbtx::parse_mbtx_imports;
+use mbtx::read_mbtx_config;
 use moonbuild_rupes_recta::{DiscoveredProject, DiscoveryConfig, discover::SingleFileSourceKind};
 use mooncake::{pkg::sync::sync_roots, registry::path as registry_path};
 use moonutil::{
@@ -68,12 +68,8 @@ pub fn discover_single_file_project(
         );
     }
     let (header, front_matter_config) = if source_kind == SingleFileSourceKind::Mbtx {
-        let imports = parse_mbtx_imports(source_file, user_log)
+        let config = read_mbtx_config(source_file, user_log)
             .map_err(ProjectPreparationError::SingleFileParseError)?;
-        let config = FrontMatterConfig {
-            deps_to_sync: Some(imports.deps),
-            package_imports: imports.imports,
-        };
         (None, config)
     } else {
         let header = parse_front_matter_config(source_file)
@@ -83,7 +79,7 @@ pub fn discover_single_file_project(
         (header, config)
     };
 
-    for import in &front_matter_config.package_imports {
+    for import in &front_matter_config.imports {
         import.warn_deprecated_import_all(user_log);
     }
 
@@ -102,7 +98,7 @@ pub fn discover_single_file_project(
     let module = Arc::new(MoonMod {
         name: SINGLE_FILE_TEST_MODULE.to_string(),
         version: Some(Version::new(0, 0, 1)),
-        deps: front_matter_config.deps_to_sync.unwrap_or_default(),
+        deps: front_matter_config.deps,
         ..Default::default()
     });
     let source = ModuleSource::single_file(&module, &dirs.source_dir)
@@ -126,52 +122,40 @@ pub fn discover_single_file_project(
         source_file,
         source_kind,
         run_mode,
-        front_matter_config.package_imports,
+        front_matter_config.imports,
+        front_matter_config.warn_list,
         user_log,
         reporter,
     )?;
     Ok((discovered, backend))
 }
 
-struct FrontMatterImports {
-    deps: IndexMap<String, SourceDependencyInfo>,
-    imports: Vec<Import>,
-}
-
 #[derive(Default)]
 struct FrontMatterConfig {
-    deps_to_sync: Option<IndexMap<String, SourceDependencyInfo>>,
-    package_imports: Vec<Import>,
+    deps: IndexMap<String, SourceDependencyInfo>,
+    imports: Vec<Import>,
+    warn_list: Option<String>,
 }
 
 fn extract_front_matter_config(header: Option<&MbtMdHeader>) -> anyhow::Result<FrontMatterConfig> {
-    let mut config = FrontMatterConfig::default();
-
     let Some(moonbit) = header.and_then(|h| h.moonbit.as_ref()) else {
-        return Ok(config);
+        return Ok(FrontMatterConfig::default());
     };
 
     match (moonbit.deps.as_ref(), moonbit.import.as_ref()) {
         (Some(_), Some(_)) => {
             anyhow::bail!("moonbit.deps and moonbit.import are mutually exclusive");
         }
-        (Some(deps), None) => {
-            config.deps_to_sync = Some(deps.clone());
-        }
-        (None, Some(_)) => {
-            let imports = parse_front_matter_imports(moonbit.import.clone())?;
-            config.deps_to_sync = Some(imports.deps);
-            config.package_imports = imports.imports;
-        }
-        (None, None) => {}
+        (Some(deps), None) => Ok(FrontMatterConfig {
+            deps: deps.clone(),
+            ..Default::default()
+        }),
+        (None, Some(_)) => parse_front_matter_imports(moonbit.import.clone()),
+        (None, None) => Ok(FrontMatterConfig::default()),
     }
-
-    Ok(config)
 }
 
-fn parse_front_matter_imports(
-    imports: Option<PkgJSONImport>,
-) -> anyhow::Result<FrontMatterImports> {
+fn parse_front_matter_imports(imports: Option<PkgJSONImport>) -> anyhow::Result<FrontMatterConfig> {
     let imports = pkg_json_imports_to_imports(imports);
     let mut deps = IndexMap::new();
     let mut module_versions: IndexMap<String, Option<String>> = IndexMap::new();
@@ -234,9 +218,10 @@ fn parse_front_matter_imports(
         deps.insert(module, version);
     }
 
-    Ok(FrontMatterImports {
+    Ok(FrontMatterConfig {
         deps,
         imports: normalized_imports,
+        warn_list: None,
     })
 }
 

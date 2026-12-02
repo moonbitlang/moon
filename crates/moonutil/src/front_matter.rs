@@ -62,6 +62,7 @@ pub fn parse_front_matter_config(single_file_path: &Path) -> anyhow::Result<Opti
 #[derive(Debug, Default)]
 pub struct MbtxFrontMatter {
     pub imports: Vec<Import>,
+    pub warn_list: Option<String>,
     pub permission: Option<serde_json_lenient::Value>,
 }
 
@@ -76,9 +77,11 @@ impl MbtxFrontMatter {
     pub fn parse(content: &str) -> anyhow::Result<Self> {
         let (front_matter, body) = extract_mbtx_front_matter(content)?;
         let mut header = Self::default();
+        let mut warnings = None;
         // TODO: Remove the legacy prelude parser when imports outside front matter
         // are retired. It also supports old imports following a permission header.
-        for source in [front_matter, extract_mbtx_import_source(body).unwrap_or("")] {
+        let legacy_import = extract_mbtx_import_source(body).unwrap_or("");
+        for (source, is_front_matter) in [(front_matter, true), (legacy_import, false)] {
             let parsed = crate::moon_pkg::parse(source)?;
             for (key, value) in parsed.iter() {
                 match key {
@@ -94,6 +97,12 @@ impl MbtxFrontMatter {
                                 value.clone(),
                             )?);
                     }
+                    "warnings" if is_front_matter => {
+                        anyhow::ensure!(
+                            warnings.replace(value.clone()).is_none(),
+                            "Duplicate `warnings` declaration in .mbtx front matter."
+                        );
+                    }
                     "permission" => {
                         anyhow::ensure!(
                             header.permission.is_none(),
@@ -107,6 +116,9 @@ impl MbtxFrontMatter {
                     _ => anyhow::bail!("Unexpected key `{key}` in .mbtx front matter."),
                 }
             }
+        }
+        if let Some(warnings) = warnings {
+            header.warn_list = crate::manifest::decode_warnings(warnings, ".mbtx front matter")?;
         }
         Ok(header)
     }
@@ -162,11 +174,12 @@ mod tests {
     use super::{MbtxFrontMatter, extract_mbtx_front_matter, extract_mbtx_import_source};
 
     #[test]
-    fn parses_imports_and_permission_using_moon_pkg_grammar() {
+    fn parses_script_declarations_using_moon_pkg_grammar() {
         let header = MbtxFrontMatter::parse(
             r#"---
-// Script dependencies and runtime permissions.
+// Import a package and configure its use in the script.
 import { "moonbitlang/core/env" @env }
+warnings = "+missing_doc-unused_value"
 permission(
   env: { "set": { "MODE": "embedded" } },
   fs: { "read": ["."], "write": [] },
@@ -179,6 +192,10 @@ fn main {}
         .unwrap();
         assert_eq!(header.imports.len(), 1);
         assert_eq!(header.imports[0].get_path(), "moonbitlang/core/env");
+        assert_eq!(
+            header.warn_list.as_deref(),
+            Some("+missing_doc-unused_value")
+        );
         assert_eq!(
             header.permission.unwrap(),
             serde_json_lenient::json!({
@@ -291,6 +308,15 @@ fn main {}
             ),
             ("---\npolicy()\n---", "Unexpected key `policy`"),
             ("---\noptions()\n---", "Unexpected key `options`"),
+            ("import {} warnings = \"-2\"\n", "Unexpected key `warnings`"),
+            (
+                "---\nwarnings = 123\n---",
+                "`warnings` in .mbtx front matter must be a string",
+            ),
+            (
+                "---\nwarnings = \"\"\nwarnings = \"-2\"\n---",
+                "Duplicate `warnings`",
+            ),
             (
                 "---\nimport {} for \"test\"\n---",
                 "`test-import` and `wbtest-import`",
@@ -304,6 +330,12 @@ fn main {}
             assert!(error.to_string().contains(message), "{error}");
         }
         assert!(MbtxFrontMatter::parse("---\npermission(env: [)\n---").is_err());
+    }
+
+    #[test]
+    fn empty_warning_list_uses_package_defaults() {
+        let header = MbtxFrontMatter::parse("---\nwarnings = \"\"\n---").unwrap();
+        assert_eq!(header.warn_list, None);
     }
 
     #[test]

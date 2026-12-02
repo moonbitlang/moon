@@ -124,16 +124,16 @@ Program arguments are forwarded to the final
 `moonrun`, and `--experimental-policy` has the same meaning as for a registry
 Wasm artifact.
 
-A script may declare imports and an embedded Moonrun Policy in front matter
-between two lines containing at least three hyphens, such as `----`. The front
-matter uses the `moon.pkg` grammar, with `import { ... }` blocks and a single
-`permission(...)` declaration:
+A script may declare imports, compiler warnings, and an embedded Moonrun Policy
+in front matter between two lines containing at least three hyphens, such as
+`----`. The declarations use the `moon.pkg` grammar.
 
 ```moonbit
 ----
 import {
   "moonbitlang/core/env",
 }
+warnings = "-unused_value"
 permission(
   env: { "from_host": ["PATH"] },
   fs: { "read": ["."] },
@@ -155,7 +155,8 @@ The `*` import-all syntax is deprecated. Multiple import blocks are
 combined in source order. The old `import { ... }` prelude outside front matter
 remains supported, including after a permission header; these imports follow
 any front matter imports. Conditional and test-only imports remain unsupported.
-Unknown declarations and duplicate `permission` declarations are errors.
+As in `moon.pkg`, `warnings` takes a string. An empty string uses the defaults.
+Unknown declarations and repeated `warnings` or `permission` declarations are errors.
 Embedded policies use `permission(...)` in front matter. The former
 `// policy:` YAML format is no longer interpreted; those lines are ordinary
 comments and do not select a policy.

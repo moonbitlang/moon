@@ -46,6 +46,7 @@ pub(crate) fn build_synth_single_file_package(
     discovered: &mut DiscoverResult,
     run_mode: bool,
     imports: Vec<Import>,
+    warn_list: Option<String>,
 ) -> Result<PackageId, DiscoverError> {
     // Expect exactly one local module for single-file synth
     let &[mid] = env.input_module_ids() else {
@@ -90,7 +91,7 @@ pub(crate) fn build_synth_single_file_package(
             ignore: Default::default(),
         },
         link: None,
-        warn_list: None,
+        warn_list,
         proof_enabled: false,
         targets: None,
         pre_build: None,

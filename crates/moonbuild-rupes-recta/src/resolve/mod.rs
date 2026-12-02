@@ -208,6 +208,7 @@ pub fn discover_single_file_project(
     source_kind: SingleFileSourceKind,
     run_mode: bool,
     imports: Vec<Import>,
+    warn_list: Option<String>,
     user_log: &UserLog,
     reporter: &dyn DiagnosticReporter,
 ) -> Result<DiscoveredProject, ProjectResolutionError> {
@@ -228,6 +229,7 @@ pub fn discover_single_file_project(
         &mut discover_result,
         run_mode,
         imports,
+        warn_list,
     )?;
 
     let discovered = DiscoveredProject {

@@ -206,6 +206,32 @@ fn test_single_file_mbtx_front_matter_compiles_and_runs() {
 }
 
 #[test]
+fn mbtx_warnings_follow_package_and_command_line_precedence() {
+    let dir = TestDir::new_empty();
+    fs::write(
+        dir.join("script.mbtx"),
+        "---\nwarnings = \"-unused_value\"\n---\nfn main {\n  let unused = 42\n}\n",
+    )
+    .unwrap();
+
+    // The script disables the warning, so even a strict check succeeds.
+    let _ = get_stderr(&dir, ["check", "script.mbtx", "--deny-warn"]);
+
+    // Re-enabling the same warning on the command line makes that check fail.
+    let stderr = get_err_stderr(
+        &dir,
+        [
+            "check",
+            "script.mbtx",
+            "--warn-list",
+            "+unused_value",
+            "--deny-warn",
+        ],
+    );
+    assert!(stderr.contains("Unused variable 'unused'"), "{stderr}");
+}
+
+#[test]
 fn test_single_file_mbtx_dry_run_reads_front_matter() {
     let dir = TestDir::new("moon_test_single_file.in");
     for command in ["build", "check", "test", "run"] {
