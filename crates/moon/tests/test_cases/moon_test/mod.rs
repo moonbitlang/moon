@@ -500,6 +500,49 @@ fn test_async_test_inline() {
 }
 
 #[test]
+fn unsupported_async_tests_are_counted_before_scheduling() {
+    let dir = Fixture::readonly("moon_test/async_test");
+    let args = ["test", "async_support_test.mbt"];
+    // Including the marked panic case exercises both async test signatures.
+    // If either panic body runs, it aborts the executable.
+    for target in [
+        "js",
+        "wasm",
+        "wasm-gc",
+        "native",
+        #[cfg(not(windows))]
+        "llvm",
+    ] {
+        let output = moon_cmd(&dir)
+            .args(args)
+            .args(["--target", target, "--include-skipped"])
+            .assert()
+            .success();
+        let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+        let expected = if target == "wasm-gc" {
+            "Total tests: 5, passed: 1, failed: 0, unsupported: 4.\n"
+        } else {
+            "ran async test\nTotal tests: 5, passed: 3, failed: 0, unsupported: 2.\n"
+        };
+        assert_eq!(stdout.replace("\r\n", "\n"), expected, "{target}");
+    }
+
+    // The same marked case counts exactly once under each selection.
+    moon_cmd(&dir)
+        .args(args)
+        .args(["--target", "wasm-gc", "--filter", "panic after suspension"])
+        .assert()
+        .success()
+        .stdout_eq("Total tests: 1, passed: 0, failed: 0, skipped: 1.\n");
+    moon_cmd(&dir)
+        .args(args)
+        .args(["--target", "wasm-gc", "--index", "1"])
+        .assert()
+        .success()
+        .stdout_eq("Total tests: 1, passed: 0, failed: 0, unsupported: 1.\n");
+}
+
+#[test]
 fn test_async_test() {
     let dir = Fixture::readonly("moon_test");
     let out1 = get_stdout(
