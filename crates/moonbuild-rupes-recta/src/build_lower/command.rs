@@ -274,7 +274,16 @@ mod tests {
                 args.last().expect("archive member"),
                 "object directory/档案 member 0999.o"
             );
-            assert!(file.content.contains("档案 member 0999.o"));
+            assert!(!file.content.contains('\n'));
+            let rsp_args = match kind {
+                ARKind::MsvcLib => moonutil::shlex::split_windows_args(
+                    file.content
+                        .strip_prefix('\u{feff}')
+                        .expect("UTF-8 BOM for lib.exe"),
+                ),
+                _ => moonutil::shlex::split_unix(&file.content),
+            };
+            assert_eq!(rsp_args, args[tool_index + 1..]);
         }
     }
 

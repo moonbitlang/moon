@@ -207,12 +207,7 @@ pub(in crate::build_lower) fn lower_link_response_file(
     command: LoweredCommand,
     output: &Path,
 ) -> LoweredCommand {
-    let prepare = if cc.uses_msvc_cli() {
-        msvc::link_response_file
-    } else {
-        native_response_file::gnu_response_file
-    };
-    native_response_file::lower(command, 1, output, prepare)
+    native_response_file::lower(command, 1, output, cc.uses_msvc_cli())
 }
 
 pub(in crate::build_lower) fn make_linker_command<S, P>(
