@@ -8,7 +8,7 @@ Each example is an independent setting.
 | `experimental = true` | Mark the package as experimental and warn its direct importers. Defaults to `false`. |
 | `proof_enabled = true` | Enable proof workflows for the package. Defaults to `false`. |
 | `max_concurrent_tests = 4` | Set test concurrency using an unsigned 32-bit integer. |
-| `regex_backend = "table"` | Select `auto`, `block`, `table`, or `runtime` for regex compilation. |
+| `regex_backend = "table"` | Select `auto`, `direct` (also spelled `block`), `table`, or `runtime` for regex compilation in this package. |
 | `virtual(has_default: true)` | Declare a virtual package with a default implementation; use `false` when it has no default. |
 | `virtual(implement: "user/module/interface")` | Implement the given virtual package. |
 
@@ -62,6 +62,21 @@ recognize them report `Invalid configuration` (`E4192`); use the legacy
 are provided by the toolchain's `moonfmt`. Older formatter versions may rewrite
 direct declarations into their equivalent `options(...)` form.
 
+Setting `regex_backend` requires a compiler that accepts `-regex-backend`,
+including when using the legacy manifest spelling.
+
+The following Wasm GC link configuration enables JS string builtins and imports
+string constants from the module named `strings`.
+
+```moonbit
+options(link: {"wasm-gc": {
+  "use-js-builtin-string": true,
+  "imported-string-constants": "strings",
+}})
+```
+
+Set these options independently in the package being linked.
+
 ## Configuration diagnostics
 
 Unknown keys in `options(...)`, JSON manifests, and nested settings produce
@@ -90,8 +105,12 @@ empty, or both spellings occur in `options(...)`.
 
 Known fields with incorrect types are errors, including in dependencies and
 with `--quiet`. For example, `warnings = 123` is invalid: `warnings` requires a
-string. Compiler-consumed settings such as `options("alert-list": "+all")`
-are also recognized and type-checked by Moon.
+string.
+
+Moon warns about the removed package field `alert-list`. Move each category
+into the package's `warnings` string with the prefix `alert_`. For example,
+replace `options("alert-list": "-foo")` with `warnings = "-alert_foo"`.
+If the package already declares `warnings`, append `-alert_foo` to that value.
 
 Deprecated package settings also warn in the current project and workspace
 members, with dependency warnings suppressed. Replace `is-main: true` with

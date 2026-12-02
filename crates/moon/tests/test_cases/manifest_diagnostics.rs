@@ -285,10 +285,10 @@ fn manifest_diagnostics_reach_build_commands() {
     std::fs::write(dir.join("main.mbt"), "fn main {}\n").unwrap();
     std::fs::write(
         dir.join("moon.pkg"),
-        r#"regex_backend = "table"
+        r#"warnings = "-alert_foo"
 options(
   "is-main": true,
-  "alert-list": "+all",
+  "alert-list": "-foo",
   "bin-name": "obsolete-name",
   link: {
     "native": { "cc_link_flags": "-lm" },
@@ -298,7 +298,14 @@ options(
 "#,
     )
     .unwrap();
-    // A real build also checks that compiler-consumed options remain usable.
+    let dry_run = get_stdout(&dir, ["build", "--target", "wasm-gc", "--dry-run"]);
+    let compile = dry_run
+        .lines()
+        .find(|line| line.contains("build-package"))
+        .unwrap();
+    let argv = moonutil::shlex::split_native(compile);
+    assert!(argv.windows(2).any(|pair| pair == ["-w", "-alert_foo"]));
+    assert!(!argv.iter().any(|arg| arg == "-alert"));
     moon_cmd(&dir)
         .args(["build", "--target", "wasm-gc"])
         .assert()
@@ -307,6 +314,7 @@ options(
 Warning: Unknown configuration key `checksum` in `[..]/moon.mod`.
 Warning: Unknown configuration key `scripts.prebuild` in `[..]/moon.mod`.
 Warning: Legacy stdin JSON for prebuild script `build.js` in module `test/diagnostics` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead.
+Warning: `alert-list` in `[..]/moon.pkg` is no longer supported by Moon. Use `warnings` in `moon.pkg`, for example `warnings = "-alert_foo"` for `-foo`.
 Warning: Unknown configuration key `bin-name` in `[..]/moon.pkg`.
 Warning: [0027]
    ╭─[ [..]/moon.pkg:3:3 ]

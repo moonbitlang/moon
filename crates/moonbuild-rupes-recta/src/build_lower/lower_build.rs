@@ -229,6 +229,7 @@ impl<'a> LoweringContext<'a> {
             no_mi,
             workspace_root,
             pkgtype,
+            regex_backend: pkg.raw.regex_backend,
 
             check_mi,
             virtual_implementation,
@@ -805,31 +806,26 @@ impl<'a> LoweringContext<'a> {
             && let Some(cfg) = pkg.raw.link.as_ref().and_then(|x| x.wasm.as_ref())
         {
             WasmConfig {
-                module_name: None,
                 export_memory_name: cfg.export_memory_name.as_deref().map(|x| x.into()),
                 import_memory: cfg.import_memory.as_ref(),
                 memory_limits: cfg.memory_limits.as_ref(),
                 shared_memory: cfg.shared_memory,
                 heap_start_address: cfg.heap_start_address,
                 link_flags: cfg.flags.as_deref(),
-                wasi: false,
-                new_allocator: false,
-                collect_ref_cycle: false,
+                ..Default::default()
             }
         } else if self.opt.configuration().backend == TargetBackend::WasmGC
             && let Some(cfg) = pkg.raw.link.as_ref().and_then(|x| x.wasm_gc.as_ref())
         {
             WasmConfig {
-                module_name: None,
                 export_memory_name: cfg.export_memory_name.as_deref().map(|x| x.into()),
                 import_memory: cfg.import_memory.as_ref(),
                 memory_limits: cfg.memory_limits.as_ref(),
                 shared_memory: cfg.shared_memory,
-                heap_start_address: None,
+                use_js_builtin_string: cfg.use_js_builtin_string.unwrap_or(false),
+                imported_string_constants: cfg.imported_string_constants.as_deref(),
                 link_flags: cfg.flags.as_deref(),
-                wasi: false,
-                new_allocator: false,
-                collect_ref_cycle: false,
+                ..Default::default()
             }
         } else {
             WasmConfig::default()

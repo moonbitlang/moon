@@ -99,6 +99,8 @@ pub(crate) struct WasmConfig<'a> {
     pub module_name: Option<Cow<'a, str>>,
     /// Whether to enable WASI-oriented linking.
     pub wasi: bool,
+    pub use_js_builtin_string: bool,
+    pub imported_string_constants: Option<&'a str>,
     /// Whether to select the MoonBit TLSF allocator for linear-memory Wasm.
     pub new_allocator: bool,
     /// Enable trial-deletion cycle collection for the linear-memory Wasm backend.
@@ -256,6 +258,13 @@ impl CmdlineAbstraction for MooncLinkCore<'_> {
             if self.wasm_config.new_allocator {
                 args.push("-allocator".to_string());
                 args.push("tlsf-mbt".to_string());
+            }
+
+            if self.wasm_config.use_js_builtin_string {
+                args.push("-use-js-builtin-string".into());
+            }
+            if let Some(module) = self.wasm_config.imported_string_constants {
+                args.extend(["-imported-string-constants".into(), module.into()]);
             }
 
             // Export memory name

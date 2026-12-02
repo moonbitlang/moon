@@ -51,7 +51,7 @@ impl CmdlineAbstraction for MooncProve<'_> {
         }
         args.push("-emit-only".to_string());
         self.required.add_package_config(args);
-        self.defaults.add_pkgtype(args);
+        self.defaults.add_package_options(args);
         if self.single_file {
             args.push("-single-file".to_string());
         }

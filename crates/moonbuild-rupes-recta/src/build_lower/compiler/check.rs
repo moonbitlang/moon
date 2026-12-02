@@ -90,9 +90,7 @@ impl<'a> CmdlineAbstraction for MooncCheck<'a> {
 
         // Package configuration
         self.required.add_package_config(args);
-
-        // is-main
-        self.defaults.add_pkgtype(args);
+        self.defaults.add_package_options(args);
 
         // Single file mode
         if self.single_file {

@@ -64,3 +64,57 @@ fn test_extra_flags() {
         "#]],
     );
 }
+
+#[test]
+fn regex_backend_follows_the_package_through_check_build_and_prove() {
+    let dir = TestDir::new("moon_prove/indirect.in");
+    // Each package imports the previous one. The last leaves the choice to moonc.
+    for (pkg, backend) in [("base", "table"), ("dep", "direct")] {
+        writeln!(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join(pkg).join("moon.pkg"))
+                .unwrap(),
+            "\nregex_backend = \"{backend}\""
+        )
+        .unwrap();
+    }
+    for (args, action) in [
+        (vec!["check", "--target", "js", "--dry-run"], "check"),
+        (
+            vec!["build", "--target", "wasm-gc", "--dry-run"],
+            "build-package",
+        ),
+        (vec!["prove", "--dry-run"], "-emit-only"),
+    ] {
+        let output = get_stdout(&dir, &args);
+        let mut seen = std::collections::BTreeSet::new();
+        for line in output.lines() {
+            let argv = moonutil::shlex::split_native(line);
+            let value = |flag| {
+                argv.windows(2)
+                    .find(|pair| pair[0] == flag)
+                    .map(|pair| pair[1].as_str())
+            };
+            if !argv.iter().any(|arg| arg == action) {
+                assert_eq!(value("-regex-backend"), None, "{line}");
+                continue;
+            }
+            let pkg = value("-pkg").unwrap().rsplit('/').next().unwrap();
+            let pkg = pkg.strip_suffix("_blackbox_test").unwrap_or(pkg);
+            let expected = match pkg {
+                "base" => Some("table"),
+                "dep" => Some("direct"),
+                "downstream" => None,
+                _ => panic!("unexpected package in {line}"),
+            };
+            assert_eq!(value("-regex-backend"), expected, "{line}");
+            seen.insert(pkg.to_owned());
+        }
+        assert_eq!(
+            seen.into_iter().collect::<Vec<_>>(),
+            ["base", "dep", "downstream"],
+            "{args:?}"
+        );
+    }
+}

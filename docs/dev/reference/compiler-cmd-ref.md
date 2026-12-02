@@ -2,6 +2,18 @@
 
 See doc comments in: [`moonbuild_rupes_recta::build_lower::compiler`](../../../crates/moonbuild-rupes-recta/src/build_lower/compiler/mod.rs).
 
+## Package compiler options
+
+For each package with `regex_backend` set, Moon passes `-regex-backend <value>`
+to `moonc check`, `moonc build-package`, and `moonc-prove -emit-only`. Omitting
+the declaration leaves backend selection to the compiler. The check commands
+recorded in `packages.json` carry the same arguments.
+
+For `moonc link-core` on Wasm GC, Moon reads the linked package's
+`link.wasm-gc` settings. An explicit `imported-string-constants` supplies
+`-imported-string-constants <module>`. Only `use-js-builtin-string: true`
+adds `-use-js-builtin-string`.
+
 ## Wasm allocator
 
 The command adapter captures `MOON_WASM_NEW_ALLOCATOR=1` in `BackendConfig::Wasm`.

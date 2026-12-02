@@ -329,7 +329,6 @@ fn known_option_types_are_checked_even_when_warnings_are_suppressed() {
         r#"options("warn-list": false)"#,
         "options = false",
         r#"options(link: {"native": {"cc-flags": 123}})"#,
-        r#"options("alert-list": false)"#,
         r#"options("pre-build": [{"input": "a", "output": "b", "rule": "generate", "command": 123}])"#,
         r#"options("pre-build": [{"input": "a", "output": "b", "command": "echo", "rule": null}])"#,
     ] {
@@ -362,7 +361,7 @@ fn known_option_types_are_checked_even_when_warnings_are_suppressed() {
 }
 
 #[test]
-fn compiler_owned_options_are_not_unknown_keys() {
+fn package_compiler_options_are_not_unknown_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("moon.pkg");
     std::fs::write(
@@ -371,7 +370,6 @@ fn compiler_owned_options_are_not_unknown_keys() {
 pkgtype(kind: "executable")
 regex_backend = "table"
 options(
-  "alert-list": "+all",
   link: {"wasm-gc": {
     "use-js-builtin-string": true,
     "imported-string-constants": "strings"
@@ -391,12 +389,44 @@ options(
     .unwrap();
     assert!(package.is_main);
     assert!(!package.force_link);
-    assert_eq!(package.alert_list.as_deref(), Some("+all"));
     assert_eq!(
         package.link.unwrap().wasm_gc.unwrap().use_js_builtin_string,
         Some(true)
     );
     assert!(capture.take().is_empty());
+}
+
+#[test]
+fn removed_alert_list_warns_only_for_project_owned_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, source) in [
+        ("moon.pkg", r#"options("alert-list": "-foo")"#),
+        ("moon.pkg.json", r#"{"alert-list": false}"#),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, source).unwrap();
+        for project_owned in [true, false] {
+            let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
+            let (package, _) = read_package_desc_file_from_path_with_supported_targets_decl(
+                &path,
+                &log,
+                true,
+                project_owned,
+                &IgnoreDiagnostics,
+            )
+            .unwrap();
+            assert!(package.warn_list.is_none());
+            let warnings = capture.take();
+            assert_eq!(warnings.len(), usize::from(project_owned));
+            if project_owned {
+                assert!(
+                    warnings[0]
+                        .message
+                        .contains(r#"`warnings = "-alert_foo"` for `-foo`"#)
+                );
+            }
+        }
+    }
 }
 
 #[test]

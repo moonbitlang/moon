@@ -291,3 +291,53 @@ fn test_import_shared_memory() {
         "#]],
     );
 }
+
+#[test]
+fn wasm_gc_string_options_apply_to_the_linked_package() {
+    let dir = TestDir::new("backend_config");
+    // Both packages produce a link. Only the executable opts into builtins.
+    std::fs::write(dir.join("lib/moon.pkg"), r#"pkgtype(kind: "foreign_library")
+options(link: {"wasm-gc": {"use-js-builtin-string": false, "imported-string-constants": "lib strings"}})
+"#).unwrap();
+    let path = dir.join("main/moon.pkg");
+    let manifest = std::fs::read_to_string(&path).unwrap();
+    for configured in [false, true] {
+        if configured {
+            std::fs::write(&path, format!(r#"{manifest}
+options(link: {{"wasm-gc": {{"use-js-builtin-string": true, "imported-string-constants": "app strings"}}}})
+"#)).unwrap();
+        }
+        for backend in ["wasm-gc", "wasm", "js"] {
+            let out = get_stdout(&dir, ["build", "--target", backend, "--dry-run"]);
+            let mut links = 0;
+            for line in out.lines() {
+                let argv = moonutil::shlex::split_native(line);
+                let main = argv
+                    .windows(2)
+                    .find(|pair| pair[0] == "-main")
+                    .map(|pair| pair[1].as_str());
+                links += usize::from(main.is_some());
+                let (builtin, module) = match (backend, main) {
+                    ("wasm-gc", Some("username/hello/main")) if configured => {
+                        (true, Some("app strings"))
+                    }
+                    ("wasm-gc", Some("username/hello/lib")) => (false, Some("lib strings")),
+                    _ => (false, None),
+                };
+                assert_eq!(
+                    argv.iter().any(|arg| arg == "-use-js-builtin-string"),
+                    builtin,
+                    "{line}"
+                );
+                assert_eq!(
+                    argv.windows(2)
+                        .find(|pair| pair[0] == "-imported-string-constants")
+                        .map(|pair| pair[1].as_str()),
+                    module,
+                    "{line}"
+                );
+            }
+            assert_eq!(links, 2, "{out}");
+        }
+    }
+}
