@@ -920,7 +920,7 @@ fn convert_pkgtype_conflicts_with_is_main() {
         .unwrap_err()
         .downcast::<crate::manifest::ManifestFieldError>()
         .unwrap();
-        assert_eq!(error.error_code, 5000);
+        assert_eq!(error.error_code, 4192);
         assert_eq!(error.source_text.as_deref(), Some(source));
         assert_eq!(error.path, Path::new("moon.pkg"));
         assert_eq!(
@@ -938,7 +938,7 @@ fn convert_pkgtype_conflicts_with_is_main() {
         assert_eq!(
             error.to_string(),
             format!(
-                "[E5000] `pkgtype(kind: \"library\")` conflicts with `is-main: true` in moon.pkg.\n{locations}"
+                "[E4192] `pkgtype(kind: \"library\")` conflicts with `is-main: true` in moon.pkg.\n{locations}"
             ),
         );
     }
@@ -953,12 +953,12 @@ fn json_pkgtype_conflicts_with_is_main() {
         .unwrap_err()
         .downcast::<crate::manifest::ManifestFieldError>()
         .unwrap();
-    assert_eq!(error.error_code, 5000);
+    assert_eq!(error.error_code, 4192);
     assert_eq!(error.path, Path::new("moon.pkg.json"));
     assert!(error.declarations.is_empty());
     assert_eq!(
         error.to_string(),
-        "[E5000] `pkgtype(kind: \"executable\")` conflicts with `is-main: false` in moon.pkg.json."
+        "[E4192] `pkgtype(kind: \"executable\")` conflicts with `is-main: false` in moon.pkg.json."
     );
 }
 

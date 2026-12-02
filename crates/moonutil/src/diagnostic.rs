@@ -22,6 +22,8 @@ use crate::moon_pkg::{Loc, Span};
 use std::path::PathBuf;
 
 pub const DEPRECATED_SYNTAX: u32 = 27;
+/// `invalid_moon_pkg_config` in the compiler's diagnostic catalog.
+pub const INVALID_MOON_PKG_CONFIG: u32 = 4192;
 
 #[derive(Debug)]
 pub struct ManifestWarning {

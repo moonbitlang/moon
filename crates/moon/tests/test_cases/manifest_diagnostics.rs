@@ -38,7 +38,7 @@ fn conflicting_package_fields_reach_terminal_and_json() {
     let diagnostics = report["diagnostics"].as_array().unwrap();
     assert_eq!(diagnostics.len(), 1);
     let diagnostic = &diagnostics[0];
-    assert_eq!(diagnostic["error_code"], 5000);
+    assert_eq!(diagnostic["error_code"], 4192);
     assert!(diagnostic.get("fixes").is_none());
     assert_eq!(diagnostic["level"], "error");
     assert_eq!(diagnostic["loc"], "1:1-1:8");
@@ -58,7 +58,7 @@ fn conflicting_package_fields_reach_terminal_and_json() {
         .code(1)
         .stdout_eq("")
         .stderr_eq(snapbox::str![[r#"
-[E5000] Error: `pkgtype(kind: "library")` conflicts with `is-main: true`
+[E4192] Error: `pkgtype(kind: "library")` conflicts with `is-main: true`
    ╭─[ [..]moon.pkg:1:1 ]
    │
  1 │ pkgtype(kind: "library")
