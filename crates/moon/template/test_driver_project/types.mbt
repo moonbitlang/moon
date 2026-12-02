@@ -27,7 +27,7 @@ trait MoonBit_Test_Driver {
     Int32,
     () -> Unit,
     (String) -> Unit,
-    (Error) -> Unit,
+    (MoonBitTestDriverFailure) -> Unit,
   ) -> Bool raise MoonBitTestDriverInternalUnsupported = _
 }
 
@@ -129,6 +129,14 @@ priv struct MoonBitTestDriverInternalTestMap[F](
 
 ///|
 priv suberror MoonBitTestDriverInternalUnsupported
+
+///|
+/// Only the JS driver constructs Panicked. Moonrun reports Wasm traps directly.
+#warnings("-unused_constructor")
+priv enum MoonBitTestDriverFailure {
+  Raised(Error)
+  Panicked(String)
+}
 
 ///|
 /// A missing entry lets dispatch try the next test map. A known native panic

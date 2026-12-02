@@ -25,6 +25,12 @@ test marked `#skip` counts as `skipped` by default and as `unsupported`
 with `--include-skipped` or an explicit test index. Run the tests on Wasm,
 WasmGC, or JavaScript to check that the expected panic occurs.
 
+On these three backends, a synchronous panic test passes when its body panics
+or a synchronous JS exception or Wasm trap escapes it. This includes
+`None.unwrap()`, out-of-bounds `FixedArray` indexing, and exceptions from FFI.
+Returning normally or raising an error that MoonBit's `try/catch` can handle
+fails the panic test. Failed assertions and `inspect` mismatches are such errors.
+
 ## C compiler caching
 
 Set `MOON_CC_WRAPPER` to use a compiler cache such as ccache or sccache:

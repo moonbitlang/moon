@@ -22,6 +22,11 @@ Moon 会回退到生成 C 代码的方式。
 `skipped`，使用 `--include-skipped` 或显式指定测试索引时计为 `unsupported`。
 要验证用例确实触发了预期的 panic，可以在 Wasm、WasmGC 或 JavaScript 后端上运行。
 
+在这三个后端上，同步测试体触发 panic，或有同步 JS 异常或 Wasm trap 逸出测试体，
+都会使 panic 测试通过。例如，`None.unwrap()`、`FixedArray` 下标越界，
+以及 FFI 中的 JS `throw` 都符合条件。测试体正常返回，或抛出 MoonBit `try/catch`
+能捕获的错误，都会使 panic 测试失败。断言失败和 `inspect` 不匹配属于后一种情况。
+
 ## C 编译缓存
 
 通过 `MOON_CC_WRAPPER` 使用 ccache、sccache 等编译缓存工具：

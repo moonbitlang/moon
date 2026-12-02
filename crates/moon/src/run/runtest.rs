@@ -63,7 +63,7 @@ mod promotion;
 mod report;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -95,6 +95,8 @@ enum TestDriverEvent {
     Start {
         file: String,
         index: u32,
+        #[serde(default)]
+        typed_results: bool,
     },
     Unsupported {
         file: String,
@@ -104,7 +106,20 @@ enum TestDriverEvent {
         file: String,
         index: u32,
         message: String,
+        #[serde(default)]
+        outcome: DriverResultOutcome,
     },
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum DriverResultOutcome {
+    // Results from older drivers and Moonrun releases carry only a diagnostic.
+    #[default]
+    Unspecified,
+    Return,
+    Error,
+    Panic,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -491,7 +506,7 @@ fn active_tests_at_exit(test_output: Option<&str>) -> Vec<(String, u32)> {
     let mut active = IndexMap::<(String, u32), ()>::new();
     for line in test_output.lines().filter(|line| !line.is_empty()) {
         match parse_test_driver_record(line) {
-            Ok(TestDriverEvent::Start { file, index }) => {
+            Ok(TestDriverEvent::Start { file, index, .. }) => {
                 active.insert((file, index), ());
             }
             Ok(
@@ -920,60 +935,75 @@ fn parse_test_results(
         return Ok(TargetTestResult::default());
     };
 
-    // Create a map to repopulate test names
-    // map<filename, map<index, test_case_name>>
-    let mut test_name_map: HashMap<String, HashMap<u32, MbtTestInfo>> = HashMap::new();
-    for (file, tests) in [
-        meta.no_args_tests,
-        meta.with_args_tests,
-        meta.with_bench_args_tests,
-        meta.async_tests,
-        meta.async_tests_with_args,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let file_map = test_name_map.entry(file).or_default();
-        for t in tests {
-            file_map.insert(t.index, t);
+    let mut test_name_map = HashMap::new();
+    for (is_async, files) in [
+        (false, meta.no_args_tests),
+        (false, meta.with_args_tests),
+        (false, meta.with_bench_args_tests),
+        (true, meta.async_tests),
+        (true, meta.async_tests_with_args),
+    ] {
+        for (file, tests) in files {
+            let file_map = test_name_map.entry(file).or_insert_with(HashMap::new);
+            file_map.extend(tests.into_iter().map(|test| (test.index, (test, is_async))));
         }
     }
     trace!(files = test_name_map.len(), "constructed test metadata map");
 
     // Actual handling of each test case result
     let mut res = TargetTestResult::default();
+    // TODO: Drop start tracking once all supported Moonrun versions tag guest failures.
+    let mut typed_starts = HashSet::new();
     for line in s.lines() {
         if line.is_empty() {
             continue;
         }
 
-        let (file, index, message) = match parse_test_driver_record(line)? {
-            TestDriverEvent::Start { .. } => continue,
-            TestDriverEvent::Unsupported { file, index } => (file, index, None),
+        let (file, index, message, outcome) = match parse_test_driver_record(line)? {
+            TestDriverEvent::Start {
+                file,
+                index,
+                typed_results,
+            } => {
+                if typed_results {
+                    typed_starts.insert((file, index));
+                }
+                continue;
+            }
+            TestDriverEvent::Unsupported { file, index } => (file, index, String::new(), None),
             TestDriverEvent::Result {
                 file,
                 index,
                 message,
-            } => (file, index, Some(message)),
+                outcome,
+            } => {
+                let case = (file, index);
+                let typed_driver = typed_starts.remove(&case);
+                // This driver tags every result it emits. An untagged result for
+                // its active case can only be a guest failure from an older Moonrun.
+                let outcome = match outcome {
+                    DriverResultOutcome::Unspecified if typed_driver => DriverResultOutcome::Panic,
+                    outcome => outcome,
+                };
+                (case.0, case.1, message, Some(outcome))
+            }
         };
 
         let meta = test_name_map.get_mut(&file).and_then(|v| v.remove(&index));
-        let Some(meta) = meta else {
+        let Some((meta, is_async)) = meta else {
             warn!("Failed to find test metadata for {file} index {index}");
             continue;
         };
-        let unsupported = message.is_none();
         let stat = TestStatistics {
             package: package.to_owned(),
             filename: file,
             index: index.to_string(),
             test_name: meta.name.clone().unwrap_or_default(),
-            message: message.unwrap_or_default(),
+            message,
         };
-        let result_kind = if unsupported {
-            TestResultKind::Unsupported
-        } else {
-            parse_one_test_result(&stat, pkg_src)?
+        let result_kind = match outcome {
+            None => TestResultKind::Unsupported,
+            Some(outcome) => parse_one_test_result(&stat, outcome, is_async, pkg_src)?,
         };
         trace!(file = %stat.filename, index, kind = ?result_kind, "parsed test case");
         let stat = Arc::new(stat);
@@ -992,18 +1022,24 @@ fn parse_test_results(
 
 fn parse_one_test_result(
     result: &TestStatistics,
+    outcome: DriverResultOutcome,
+    is_async: bool,
     pkg_src: &DiscoverResult,
 ) -> anyhow::Result<TestResultKind> {
     use TestResultKind::*;
 
     let res = if result.test_name.starts_with("panic") {
-        // For executed panic tests, the runtime supplies a diagnostic on panic.
-        // An empty result means the test returned normally.
-        if result.message.is_empty() {
-            ExpectPanic
-        } else {
-            Passed
+        match outcome {
+            // TODO: Use typed outcomes here once the scheduler can attribute a panic
+            // to the async body that caused it.
+            _ if is_async && result.message.is_empty() => ExpectPanic,
+            _ if is_async => Passed,
+            DriverResultOutcome::Panic => Passed,
+            DriverResultOutcome::Return => ExpectPanic,
+            DriverResultOutcome::Error | DriverResultOutcome::Unspecified => Failed,
         }
+    } else if matches!(outcome, DriverResultOutcome::Panic) {
+        RuntimeError
     } else if result.message.starts_with(EXPECT_FAILED) {
         ExpectTestFailed
     } else if result.message.starts_with(SNAPSHOT_TESTING) {
@@ -1035,6 +1071,31 @@ mod tests {
         },
         time::Duration,
     };
+
+    #[test]
+    fn untagged_guest_failure_requires_a_matching_typed_start() {
+        use super::TestResultKind::{Failed, Passed};
+        let meta = serde_json::from_value(serde_json::json!({
+            "no_args_tests": {"test.mbt": [
+                {"index": 0, "func": "trap", "name": "panic trap"},
+                {"index": 1, "func": "raise", "name": "panic raised error"}
+            ]},
+            "with_args_tests": {}
+        }))
+        .unwrap();
+        // Both records have the same payload. Only the first case started in a
+        // driver that would have explicitly tagged a raised MoonBit error.
+        let events = r#"{"type":"start","file":"test.mbt","index":0,"typed_results":true}
+{"type":"start","file":"test.mbt","index":1}
+{"type":"result","file":"test.mbt","index":1,"message":"failure"}
+{"type":"result","file":"test.mbt","index":0,"message":"failure"}"#;
+        let results =
+            super::parse_test_results(meta, Some(events.into()), "pkg", &Default::default())
+                .unwrap();
+        let cases = &results.map["test.mbt"];
+        assert!(matches!(cases[&0].kind, Passed));
+        assert!(matches!(cases[&1].kind, Failed));
+    }
 
     async fn assert_started_before_release(parallelism: usize, expected_started: usize) {
         let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
