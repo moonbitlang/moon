@@ -39,7 +39,7 @@ pub(super) fn resolve<'a>(
     let (message, fix) = match kind {
         Some(kind) if flag != executable => {
             return Err(ManifestFieldError {
-                error_code: 5000,
+                error_code: crate::diagnostic::INVALID_MOON_PKG_CONFIG,
                 source_text: None,
                 message: format!(
                     "`pkgtype(kind: \"{}\")` conflicts with `is-main: {flag}`",

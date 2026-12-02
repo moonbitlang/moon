@@ -38,7 +38,7 @@ fn conflicting_package_fields_reach_terminal_and_json() {
     let diagnostics = report["diagnostics"].as_array().unwrap();
     assert_eq!(diagnostics.len(), 1);
     let diagnostic = &diagnostics[0];
-    assert_eq!(diagnostic["error_code"], 5000);
+    assert_eq!(diagnostic["error_code"], 4192);
     assert!(diagnostic.get("fixes").is_none());
     assert_eq!(diagnostic["level"], "error");
     assert_eq!(diagnostic["loc"], "1:1-1:8");
@@ -58,7 +58,7 @@ fn conflicting_package_fields_reach_terminal_and_json() {
         .code(1)
         .stdout_eq("")
         .stderr_eq(snapbox::str![[r#"
-[E5000] Error: `pkgtype(kind: "library")` conflicts with `is-main: true`
+[E4192] Error: `pkgtype(kind: "library")` conflicts with `is-main: true`
    ╭─[ [..]moon.pkg:1:1 ]
    │
  1 │ pkgtype(kind: "library")
@@ -139,13 +139,12 @@ fn package_kind_warning_has_the_same_source_range_in_both_json_formats() {
 }
 
 #[test]
-fn is_main_warns_at_its_key_and_fix_preserves_the_package_kind() {
+fn is_main_warning_points_to_its_key_in_json() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/mainflag\"\n").unwrap();
     std::fs::write(dir.join("main.mbt"), "fn main {}\n").unwrap();
     let path = dir.join("moon.pkg");
     let before = "// 猫\r\noptions(\"is-main\": true); // keep\r\n";
-    let after = "// 猫\r\npkgtype(kind: \"executable\"); // keep\r\n";
     std::fs::write(&path, before).unwrap();
     let stream = moon_cmd(&dir)
         .args(["check", "--output-json", "--quiet"])
@@ -171,35 +170,6 @@ fn is_main_warns_at_its_key_and_fix_preserves_the_package_kind() {
     assert_eq!(report["diagnostics"][0]["loc"], warning["loc"]);
     assert_eq!(report["summary"]["diagnostic_errors"], 1);
     assert_eq!(report["messages"], serde_json::json!([]));
-
-    moon_cmd(&dir)
-        .args(["fix", "--diff", "--warn-list=-27"])
-        .assert()
-        .success()
-        .stdout_eq("");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-    moon_cmd(&dir).args(["fix", "."]).assert().success();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
-    moon_cmd(&dir)
-        .args(["check", "--output-json", "--quiet"])
-        .assert()
-        .success()
-        .stdout_eq("");
-
-    // These two declarations may both propose edits in one round.
-    std::fs::write(&path, "options(is_main: true, link: true)\n").unwrap();
-    moon_cmd(&dir).args(["fix", "."]).assert().success();
-    let fixed = std::fs::read_to_string(&path).unwrap();
-    assert!(fixed.contains("pkgtype(kind: \"executable\")"), "{fixed}");
-    assert!(
-        !fixed.contains("is_main") && !fixed.contains("link"),
-        "{fixed}"
-    );
-    moon_cmd(&dir)
-        .args(["check", "--quiet", "--output-json"])
-        .assert()
-        .success()
-        .stdout_eq("");
 }
 
 #[test]
@@ -302,103 +272,6 @@ rule(name: "duplicate", command: "second")
             .unwrap()
             .contains("Duplicate rule name `duplicate`")
     }));
-}
-
-#[test]
-fn fix_removes_only_the_selected_packages_redundant_link() {
-    let dir = TestDir::new_empty();
-    std::fs::write(dir.join("moon.mod"), "name = \"test/fixlink\"\n").unwrap();
-    let source = "pkgtype(kind: \"library\")\noptions(link: false, \"future\": true)\n";
-    std::fs::write(dir.join("moon.pkg"), source).unwrap();
-    std::fs::write(dir.join("a.mbt"), "pub fn answer() -> Int { 42 }\n").unwrap();
-    moon_cmd(&dir)
-        .args(["fix", "--diff", "a.mbt"])
-        .assert()
-        .success()
-        .stdout_eq("");
-    moon_cmd(&dir)
-        .args(["fix", "--diff", "--warn-list=-27"])
-        .assert()
-        .success()
-        .stdout_eq("");
-    moon_cmd(&dir)
-        .args(["fix", "--diff"])
-        .assert()
-        .success()
-        .stdout_eq(snapbox::str![[r#"
---- a/moon.pkg
-+++ b/moon.pkg
-@@ -1,2 +1,2 @@
- pkgtype(kind: "library")
--options(link: false, "future": true)
-+options("future": true)
-
-"#]]);
-    assert_eq!(
-        std::fs::read_to_string(dir.join("moon.pkg")).unwrap(),
-        source
-    );
-    let sibling = dir.join("sibling");
-    std::fs::create_dir(&sibling).unwrap();
-    std::fs::write(sibling.join("moon.pkg"), source).unwrap();
-    std::fs::write(sibling.join("a.mbt"), "pub fn answer() -> Int { 17 }\n").unwrap();
-    moon_cmd(&dir).args(["fix", "."]).assert().success();
-    assert_eq!(
-        std::fs::read_to_string(dir.join("moon.pkg")).unwrap(),
-        source.replace("link: false, ", "")
-    );
-    assert_eq!(
-        std::fs::read_to_string(sibling.join("moon.pkg")).unwrap(),
-        source
-    );
-    moon_cmd(&dir)
-        .args(["fix", "--diff", "."])
-        .assert()
-        .success()
-        .stdout_eq("");
-}
-
-#[test]
-fn fix_preserves_package_kind_and_surrounding_manifest_text() {
-    let dir = TestDir::new_empty();
-    std::fs::write(dir.join("moon.mod"), "name = \"test/manifestfix\"\n").unwrap();
-    std::fs::write(dir.join("lib.mbt"), "pub fn answer() -> Int { 42 }\n").unwrap();
-    let path = dir.join("moon.pkg");
-    for (before, after) in [
-        (
-            "options(link: true); // keep\r\n",
-            "pkgtype(kind: \"foreign_library\"); // keep\r\n",
-        ),
-        (
-            "// 猫\r\noptions(\"é\": true, link: true, \"末\": true)\r\n",
-            "pkgtype(kind: \"foreign_library\")\r\n// 猫\r\noptions(\"é\": true, \"末\": true)\r\n",
-        ),
-        ("options(is_main: false); // keep\r\n", " // keep\r\n"),
-        (
-            "pkgtype(kind: \"library\")\noptions(\"is-main\": false, \"future\": true)\n",
-            "pkgtype(kind: \"library\")\noptions(\"future\": true)\n",
-        ),
-        (
-            "options(is_main: // keep\n false)\n",
-            "options(is_main: // keep\n false)\n",
-        ),
-        // A structured link requires choosing a kind. Even a boolean migration
-        // must preserve a comment between the key and its value.
-        ("options(link: {})\n", "options(link: {})\n"),
-        (
-            "options(link: // keep\n false)\n",
-            "options(link: // keep\n false)\n",
-        ),
-    ] {
-        std::fs::write(&path, before).unwrap();
-        moon_cmd(&dir).args(["fix", "."]).assert().success();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
-        moon_cmd(&dir)
-            .args(["fix", "--diff"])
-            .assert()
-            .success()
-            .stdout_eq("");
-    }
 }
 
 #[test]

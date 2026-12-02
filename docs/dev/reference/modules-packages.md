@@ -24,7 +24,8 @@ escape spelling of a string literal. EOF follows trailing whitespace and comment
 The parsed manifest retains these spans for top-level declaration keys and direct
 keys inside `options`, including repeated declarations in source order.
 When `is-main` (also spelled `is_main`) disagrees with `pkgtype`, Moon reports
-`E5000`. The terminal report labels both declaration keys in `moon.pkg`, even
+the compiler's invalid package configuration code (`E4192`).
+The terminal report labels both declaration keys in `moon.pkg`, even
 with `--quiet`. `moon check --output-json` emits one error with the first key's
 location and a child pointing to the second. `moon check --json` includes the
 same diagnostic and counts it once. Legacy `moon.pkg.json` field checks retain
