@@ -133,6 +133,23 @@ pub(crate) struct RuntimeConfig {
     pub(crate) preserved_child_signal_mask: Option<libc::sigset_t>,
 }
 
+/// Create a Run-owned directory under the embedder's root or the system default.
+pub(crate) fn private_temp_dir(
+    root: Option<&std::path::Path>,
+) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("moonrun-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    match root {
+        Some(root) => builder.tempdir_in(root),
+        None => builder.tempdir(),
+    }
+}
+
 impl RuntimeConfig {
     /// Resolve the effective policy before provisioning the Run's environment.
     pub(crate) fn realize_policy(&self, source: Env) -> anyhow::Result<(Option<Policy>, Env)> {
@@ -224,6 +241,7 @@ impl Runtime {
                 crate::ipc::server::IpcServer::start(
                     engine,
                     policy.clone(),
+                    config.host_temp_dir.clone(),
                     #[cfg(unix)]
                     child_signal_mask,
                 )
@@ -235,9 +253,9 @@ impl Runtime {
             Arc::clone(&stdio),
             config.process_context,
             Arc::clone(&environment),
-        );
-        let process =
-            process.with_ipc_endpoint(ipc_server.as_ref().map(|server| server.endpoint()));
+        )
+        .with_host_temp_dir(config.host_temp_dir)
+        .with_ipc_endpoint(ipc_server.as_ref().map(|server| server.endpoint()));
         let async_host = AsyncHost::new(
             Arc::clone(&environment),
             &stdio,

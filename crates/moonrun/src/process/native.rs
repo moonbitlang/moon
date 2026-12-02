@@ -42,6 +42,7 @@ use std::os::fd::IntoRawFd;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, AsRawSocket, IntoRawHandle};
+use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -54,6 +55,7 @@ pub(super) struct NativeSpawn {
     stdio_owner: Arc<Stdio>,
     executable: Executable,
     policy_inheritance: Option<Policy>,
+    host_temp_dir: Option<Arc<Path>>,
 }
 
 impl NativeSpawn {
@@ -62,12 +64,14 @@ impl NativeSpawn {
         stdio_owner: Arc<Stdio>,
         executable: Executable,
         policy_inheritance: Option<Policy>,
+        host_temp_dir: Option<Arc<Path>>,
     ) -> Self {
         Self {
             request,
             stdio_owner,
             executable,
             policy_inheritance,
+            host_temp_dir,
         }
     }
 }
@@ -82,6 +86,7 @@ ported_fns! {
                 stdio_owner: _stdio_owner,
                 executable,
                 policy_inheritance,
+                host_temp_dir,
             } = self;
             let SpawnRequest {
                 args,
@@ -94,7 +99,7 @@ ported_fns! {
             // Transfer creation belongs to worker execution: its temporary-storage
             // errors must be reported before creating an OS child.
             let transfer = policy_inheritance
-                .map(|policy| policy.open_transfer())
+                .map(|policy| policy.open_transfer(host_temp_dir.as_deref()))
                 .transpose()
                 .map_err(policy_transfer_error)?;
             let transfer_fd = transfer.as_ref().map(|file| {
@@ -145,6 +150,7 @@ ported_fns! {
                 stdio_owner: _stdio_owner,
                 executable,
                 policy_inheritance,
+                host_temp_dir,
             } = self;
             let SpawnRequest {
                 command_line,
@@ -154,7 +160,7 @@ ported_fns! {
                 options,
             } = request;
             let transfer = policy_inheritance
-                .map(|policy| policy.open_transfer())
+                .map(|policy| policy.open_transfer(host_temp_dir.as_deref()))
                 .transpose()
                 .map_err(policy_transfer_error)?;
             let inherited = transfer
@@ -397,6 +403,7 @@ mod tests {
             Arc::new(Stdio::Ambient),
             executable,
             None,
+            None,
         )
         .run(&mut None)
     }
@@ -612,6 +619,7 @@ mod windows_tests {
                 },
                 Arc::new(Stdio::Ambient),
                 Executable::Ambient,
+                None,
                 None,
             )
             .run(&mut result)

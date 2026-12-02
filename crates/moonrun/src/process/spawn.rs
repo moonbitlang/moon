@@ -160,6 +160,7 @@ impl HostProcess {
                 } else {
                     None
                 },
+                self.host_temp_dir.clone(),
             ))));
         }
 
@@ -254,6 +255,7 @@ impl HostProcess {
                 #[cfg(windows)]
                 arguments,
                 self.policy_inheritance.clone(),
+                self.host_temp_dir.clone(),
             )?;
             return Ok(PreparedSpawn::Moon(Box::new(spawn)));
         }
@@ -276,6 +278,7 @@ impl HostProcess {
             } else {
                 None
             },
+            self.host_temp_dir.clone(),
         ))))
     }
 }

@@ -46,8 +46,10 @@ impl Wake {
     }
 }
 impl Listener {
-    pub(crate) fn bind() -> io::Result<(Self, Wake, PathBuf)> {
-        let directory = tempfile::Builder::new().prefix("moonrun-").tempdir()?;
+    pub(crate) fn bind(
+        host_temp_dir: Option<&std::path::Path>,
+    ) -> io::Result<(Self, Wake, PathBuf)> {
+        let directory = crate::runtime::private_temp_dir(host_temp_dir)?;
         let endpoint = directory.path().join("ipc");
         let listener = UnixListener::bind(&endpoint)?;
         let (wake, interrupted) = UnixStream::pair()?;
