@@ -221,24 +221,20 @@ pub(crate) async fn run_tests(
         bench,
         PanicTestSupport::for_test_run(build_meta.target_backend(), bench),
     )?;
-    debug!(count = invocations.len(), "collected test invocations");
 
-    // Benchmarks are timed, so they must not share a process; see
-    // [`isolate_invocations`].
+    let mut panic_invocations = Vec::new();
     let invocations = if bench {
+        // Timed benchmarks each need a fresh process.
         let invocations = isolate_invocations(invocations);
         debug!(
             count = invocations.len(),
             "isolated each benchmark into its own run"
         );
         invocations
-    } else if matches!(
-        super::ExecutionMode::from(build_meta.target_backend()),
-        super::ExecutionMode::Native
-    ) {
+    } else if build_meta.target_backend().is_native() {
         invocations
             .into_iter()
-            .flat_map(TestInvocation::isolate_native_panics)
+            .filter_map(|invocation| invocation.extract_native_panics(&mut panic_invocations))
             .collect()
     } else {
         invocations
@@ -246,14 +242,12 @@ pub(crate) async fn run_tests(
 
     let parallelism = resolve_test_parallelism(no_parallelize, parallelism, bench);
 
-    if parallelism > 1 && invocations.len() > 1 {
-        debug!(
-            parallelism = parallelism.min(invocations.len()),
-            invocations = invocations.len(),
-            "running test invocations in parallel"
-        );
-    }
-
+    debug!(
+        ordinary_invocations = invocations.len(),
+        isolated_panics = panic_invocations.len(),
+        parallelism,
+        "scheduling test invocations"
+    );
     let ctx = Arc::new(TestRunCtx {
         build_meta,
         source_dir: source_dir.to_owned(),
@@ -261,8 +255,10 @@ pub(crate) async fn run_tests(
         moonrun_policy: moonrun_policy.map(Path::to_owned),
         user_log: user_log.clone(),
     });
-    let results = run_with_parallelism(
-        invocations.into_iter().map(|invocation| {
+    // Wait for every ordinary child before launching any isolated panic, even
+    // when another package would have a free concurrency slot.
+    for batch in [invocations, panic_invocations] {
+        let runs = batch.into_iter().map(|invocation| {
             let ctx = Arc::clone(&ctx);
             async move {
                 debug!(
@@ -274,15 +270,12 @@ pub(crate) async fn run_tests(
                     .await
                     .map(|result| (invocation.target, result))
             }
-        }),
-        parallelism,
-    )
-    .await?;
-
-    for (target, result) in results {
-        let cases_for_target = result.map.values().map(IndexMap::len).sum::<usize>();
-        trace!(?target, cases = cases_for_target, "merging test results");
-        stats.merge_with_target(target, result);
+        });
+        for (target, result) in run_with_parallelism(runs, parallelism).await? {
+            let cases_for_target = result.map.values().map(IndexMap::len).sum::<usize>();
+            trace!(?target, cases = cases_for_target, "merging test results");
+            stats.merge_with_target(target, result);
+        }
     }
     let summary = stats.summary(skipped);
     info!(
@@ -815,8 +808,7 @@ impl TestInvocation {
     /// Give each selected synchronous panic its own process. All other cases
     /// keep sharing the original driver, including across gaps in a file.
     #[allow(clippy::single_range_in_vec_init)]
-    fn isolate_native_panics(mut self) -> Vec<Self> {
-        let mut isolated = Vec::new();
+    fn extract_native_panics(mut self, isolated: &mut Vec<Self>) -> Option<Self> {
         for (file, ranges) in &mut self.args.file_and_index {
             let tests = &self.meta[file.as_str()];
             let mut ordinary = Vec::new();
@@ -849,10 +841,7 @@ impl TestInvocation {
         self.args
             .file_and_index
             .retain(|(_, ranges)| !ranges.is_empty());
-        if !self.args.file_and_index.is_empty() {
-            isolated.insert(0, self);
-        }
-        isolated
+        (!self.args.file_and_index.is_empty()).then_some(self)
     }
 }
 

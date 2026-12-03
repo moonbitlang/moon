@@ -76,7 +76,9 @@ needs the generated driver, which a separate action renders from the same JSON.
    process with another. Cases that share a process share a runtime that the earlier
    ones have already warmed, grown and specialized, which makes a reported time depend
    on how many cases ran before it — around 10% on wasm-gc. `moon test` keeps one
-   invocation per test binary.
+   invocation per test binary for ordinary cases. For native and LLVM, the runner waits
+   for every ordinary invocation on the selected backend to finish, then runs
+   each synchronous panic case in its own process using the same job limit.
 5. Every invocation is launched through `run_one_test_executable`, which therefore
    starts a bench executable once per case. The runner:
    - Builds a backend-specific command (see below) and optionally prints it when
@@ -115,8 +117,8 @@ invocation fails, and stops launching queued invocations after shutdown is obser
 
 Collected test results are reported in invocation order, regardless of completion
 order. Output printed directly by test programs may interleave. Selected Target
-Backends still execute one after another, and this scheduling does not split
-individual test cases into separate processes or change async-test concurrency.
+Backends execute one after another. The phase boundary for isolated native panics
+applies across all packages within one backend run.
 
 The private `runtest::report` module owns per-test text and JSON output, including
 benchmark summary decoding and formatting. The runner owns test result data;

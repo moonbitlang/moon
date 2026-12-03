@@ -16,7 +16,7 @@ Moon 会回退到生成 C 代码的方式。
 
 ## Panic 测试
 
-`moon test --target native` 和 `moon test --target llvm` 会用独立进程运行每个选中的同步 panic 测试（名称以 `panic` 开头）。测试体执行期间，进程因 panic、信号或 FFI 显式退出而终止，用例就通过，退出码可以为零。测试体正常返回、抛出 MoonBit 错误或断言失败，用例都失败。模块初始化期间退出会使测试命令失败。预期的进程终止不会中断其他测试。
+`moon test --target native` 和 `moon test --target llvm` 先跑完该后端的所有普通测试，再用独立进程运行每个选中的同步 panic 测试（名称以 `panic` 开头）。测试体执行期间，进程因 panic、信号或 FFI 显式退出而终止，用例就通过，退出码可以为零。测试体正常返回、抛出 MoonBit 错误或断言失败，用例都失败。模块初始化期间退出会使测试命令失败。预期的进程终止不会中断其他测试。
 
 带有 `#skip` 的 panic 测试默认计为 `skipped`，使用 `--include-skipped` 或显式指定索引时才会运行。所有后端都将异步 panic 测试计为 `unsupported`。
 

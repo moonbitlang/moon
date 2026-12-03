@@ -18,8 +18,9 @@ to generated C.
 
 ## Panic tests
 
-`moon test --target native` and `moon test --target llvm` run each selected
-synchronous test whose name starts with `panic` in its own process. The case
+`moon test --target native` and `moon test --target llvm` finish running the
+ordinary tests for that backend first. They then run each selected synchronous
+test whose name starts with `panic` in its own process. The case
 passes if that process terminates during the test body, including a panic,
 a signal, or an explicit exit from FFI with any status. A normal return, a
 raised MoonBit error, or a failed assertion fails the test. An exit during
