@@ -84,8 +84,8 @@ use tracing::{debug, info, instrument, trace, warn};
 
 use super::{run_with_parallelism, runtime::TestArgs, section_capture::SectionCapture};
 use expect::{ERROR, EXPECT_FAILED, RUNTIME_ERROR, SNAPSHOT_TESTING};
-use filter::apply_filter;
 pub(crate) use filter::{PackageFilter, TestFilter, TestIndex, TestIndexRange};
+use filter::{PanicTestSupport, apply_filter};
 pub(crate) use promotion::perform_promotion;
 use report::{BATCHBENCH, print_test_result};
 
@@ -129,6 +129,18 @@ struct TestStatistics {
     index: String,
     test_name: String,
     message: String,
+}
+
+impl TestStatistics {
+    fn new(package: &str, file: &str, info: &MbtTestInfo, message: String) -> Self {
+        Self {
+            package: package.to_owned(),
+            filename: file.to_owned(),
+            index: info.index.to_string(),
+            test_name: info.name.clone().unwrap_or_default(),
+            message,
+        }
+    }
 }
 
 impl std::fmt::Display for TestStatistics {
@@ -198,8 +210,11 @@ pub(crate) async fn run_tests(
     moonrun_policy: Option<&Path>,
     user_log: &moonutil::user_log::UserLog,
 ) -> anyhow::Result<(ReplaceableTestResults, usize)> {
-    let (invocations, skipped) =
-        collect_test_invocations(&build_meta, filter, include_skipped, bench)?;
+    let TestInvocations {
+        runnable: invocations,
+        skipped,
+        unsupported: mut stats,
+    } = collect_test_invocations(&build_meta, filter, include_skipped, bench)?;
     debug!(count = invocations.len(), "collected test invocations");
 
     // Benchmarks are timed, so they must not share a process; see
@@ -250,16 +265,11 @@ pub(crate) async fn run_tests(
     )
     .await?;
 
-    let mut stats = ReplaceableTestResults::default();
-    let mut total_cases = 0usize;
-
     for (target, result) in results {
         let cases_for_target = result.map.values().map(IndexMap::len).sum::<usize>();
         trace!(?target, cases = cases_for_target, "merging test results");
-        total_cases += cases_for_target;
         stats.merge_with_target(target, result);
     }
-    debug!(total_cases, "finished aggregating test cases");
     let summary = stats.summary(skipped);
     info!(
         total = summary.total(),
@@ -596,18 +606,17 @@ pub(crate) fn collect_test_outline(
 
         let meta = MooncGenTestInfo::read(path)?;
 
-        let mut file_ranges = vec![];
-        apply_filter(
+        let selection = apply_filter(
             file_filt,
             &meta,
-            &mut file_ranges,
             include_skipped,
             bench,
             filter.name_filter.as_deref(),
+            PanicTestSupport::All,
         );
 
         let mut allowed_indices: IndexMap<String, std::collections::HashSet<u32>> = IndexMap::new();
-        for (file, ranges) in file_ranges {
+        for (file, ranges) in selection.file_and_index {
             let entry = allowed_indices.entry(file).or_default();
             for range in ranges {
                 entry.extend(range);
@@ -714,14 +723,25 @@ fn gather_tests(build_meta: &BuildMeta) -> Vec<TestExecutableToRun<'_>> {
     results
 }
 
+#[derive(Default)]
+pub(crate) struct TestInvocations {
+    pub(crate) runnable: Vec<TestInvocation>,
+    skipped: usize,
+    unsupported: ReplaceableTestResults,
+}
+
 pub(crate) fn collect_test_invocations(
     build_meta: &BuildMeta,
     filter: &TestFilter,
     include_skipped: bool,
     bench: bool,
-) -> anyhow::Result<(Vec<TestInvocation>, usize)> {
-    let mut invocations = Vec::new();
-    let mut skipped = 0;
+) -> anyhow::Result<TestInvocations> {
+    let mut invocations = TestInvocations::default();
+    let panic_support = if build_meta.target_backend().is_native() {
+        PanicTestSupport::Unsupported
+    } else {
+        PanicTestSupport::Synchronous
+    };
     for test in gather_tests(build_meta) {
         let (included, file_filter) = filter.check_package(test.target);
         if !included {
@@ -731,36 +751,48 @@ pub(crate) fn collect_test_invocations(
         let meta = MooncGenTestInfo::read(test.meta)?;
         trace!(path = %test.meta.display(), "loaded test metadata");
 
-        let mut file_and_index = Vec::new();
-        skipped += apply_filter(
+        let selection = apply_filter(
             file_filter,
             &meta,
-            &mut file_and_index,
             include_skipped,
             bench,
             filter.name_filter.as_deref(),
+            panic_support,
         );
-        if file_and_index.is_empty() {
-            debug!(target = ?test.target, "skipping test executable with no selected cases");
+        invocations.skipped += selection.skipped;
+        let package = build_meta
+            .resolved_project
+            .pkg_dirs
+            .fqn(test.target.package)
+            .to_string();
+        for (file, info) in selection.unsupported {
+            let index = info.index;
+            let result = TestCaseResult {
+                kind: TestResultKind::Unsupported,
+                raw: Arc::new(TestStatistics::new(&package, &file, &info, String::new())),
+                meta: info,
+            };
+            invocations
+                .unsupported
+                .map
+                .entry(test.target)
+                .or_default()
+                .add(&file, index, result);
+        }
+        if selection.file_and_index.is_empty() {
             continue;
         }
-        trace!(filter_entries = file_and_index.len(), "applied test filter");
-
-        invocations.push(TestInvocation {
+        invocations.runnable.push(TestInvocation {
             target: test.target,
             executable: test.executable.to_path_buf(),
             args: TestArgs {
-                package: build_meta
-                    .resolved_project
-                    .pkg_dirs
-                    .fqn(test.target.package)
-                    .to_string(),
-                file_and_index,
+                package,
+                file_and_index: selection.file_and_index,
             },
             meta,
         });
     }
-    Ok((invocations, skipped))
+    Ok(invocations)
 }
 
 /// Split each invocation into one invocation per selected case, so that every
@@ -995,16 +1027,10 @@ fn parse_test_results(
             warn!("Failed to find test metadata for {file} index {index}");
             continue;
         };
-        let stat = TestStatistics {
-            package: package.to_owned(),
-            filename: file,
-            index: index.to_string(),
-            test_name: meta.name.clone().unwrap_or_default(),
-            message,
-        };
+        let stat = TestStatistics::new(package, &file, &meta, message);
         let result_kind = match outcome {
             None => TestResultKind::Unsupported,
-            Some(outcome) => parse_one_test_result(&stat, outcome, pkg_src)?,
+            Some(outcome) => parse_one_test_result(&stat, meta.expects_panic(), outcome, pkg_src)?,
         };
         trace!(file = %stat.filename, index, kind = ?result_kind, "parsed test case");
         let stat = Arc::new(stat);
@@ -1023,12 +1049,13 @@ fn parse_test_results(
 
 fn parse_one_test_result(
     result: &TestStatistics,
+    expects_panic: bool,
     outcome: DriverResultOutcome,
     pkg_src: &DiscoverResult,
 ) -> anyhow::Result<TestResultKind> {
     use TestResultKind::*;
 
-    let res = if result.test_name.starts_with("panic") {
+    let res = if expects_panic {
         match outcome {
             DriverResultOutcome::Panic => Passed,
             DriverResultOutcome::Return => ExpectPanic,

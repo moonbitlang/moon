@@ -67,8 +67,10 @@ needs the generated driver, which a separate action renders from the same JSON.
    including empty metadata groups and files excluded by name, index, or skip
    filtering. Explicit index selections coalesce consecutive indices without
    changing execution order. Matching cases withheld by `#skip` contribute to
-   the summary even when their binary has no runnable cases. Build-only output
-   uses the same runnable ranges.
+   the summary even when their binary has no runnable cases. Moon records unsupported
+   panic tests after this selection and omits them from the executable arguments.
+   Build-only output and profiling use the same runnable ranges. Outlines include
+   matching unsupported cases.
 4. Benchmarks are then isolated. When `bench` is true, `isolate_invocations` splits
    every invocation into one invocation per selected case, so no benchmark shares a
    process with another. Cases that share a process share a runtime that the earlier
@@ -201,8 +203,8 @@ The transport payload is intentionally minimal:
 ```
 
 - `start` marks the beginning of a test body. A completed test produces a
-  `result`. When the selected backend cannot run a case, the driver emits
-  a single `unsupported` event for that case. The test body never starts.
+  `result`. The WasmGC driver emits a single `unsupported` event when asked to run
+  an async case because it has no scheduler.
 - `file` and `index` identify the selected test case. The runner uses generated
   metadata to recover package, display name, and source location when those are
   needed.
@@ -223,9 +225,9 @@ mismatch fails the panic test. A process exit or a failure during module
 initialization or finalization produces no per-case panic outcome. Ordinary
 tests report backend failures with their diagnostics.
 
-Every backend reports a selected async test whose name starts with `panic`
-as `unsupported` before scheduling it. The async scheduler cannot attribute
-a panic to an individual test. WasmGC has no async test scheduler and reports
+Moon records a selected async test whose name starts with `panic`
+as `unsupported` before launching the driver on any backend. The async
+scheduler cannot attribute a panic to an individual test. WasmGC has no async test scheduler and reports
 every selected async test as `unsupported`, including unnamed tests.
 Unsupported cases count toward the total and appear individually with `--verbose`.
 A selection containing only unsupported cases exits successfully.
@@ -329,9 +331,9 @@ drivers additionally expand ranges into individual test entries, as before.
 ### Native and LLVM
 
 - The compiled executable is run directly.
-- Native and LLVM cannot catch panics. The driver reports tests whose names
-  start with `panic` as `unsupported` without calling the test body or queuing
-  async work.
+- Moon counts tests whose names start with `panic` as `unsupported` on Native
+  and LLVM. Direct callers of the test executable select cases by file and index.
+  A panic in a selected case can terminate that process.
 - The generated driver accepts the common compact selection format. The previous
   `/`-separated `filename:start-end` format remains valid as its single-range case.
 
@@ -380,9 +382,9 @@ Filtering is handled by `TestFilter` (`runtest/filter.rs`). It stores allowed
   count toward both `skipped` and the total. The CLI counts them during
   selection, so they produce no driver events. Snapshot promotion preserves
   the skip count from the original selection.
-- `--include-skipped` or an explicit index lets a marked test reach the
-  driver. Its outcome then counts once. For example, a marked native panic
-  test counts as `skipped` by default and `unsupported` when explicitly run.
+- `--include-skipped` or an explicit index selects the marked test. Moon then
+  checks backend support and counts the outcome once. A marked native panic test
+  counts as `skipped` by default and `unsupported` when explicitly run.
 - The summary omits each of `skipped` and `unsupported` when its count is zero.
 
 By understanding the stages above you can reason about how a specific CLI invocation

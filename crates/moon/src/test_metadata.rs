@@ -66,6 +66,12 @@ impl MooncGenTestInfo {
 }
 
 impl MbtTestInfo {
+    pub(crate) fn expects_panic(&self) -> bool {
+        self.name
+            .as_deref()
+            .is_some_and(|name| name.starts_with("panic"))
+    }
+
     pub(crate) fn has_skip(&self) -> bool {
         self.attrs.iter().any(|attr| attr.starts_with("#skip"))
     }
