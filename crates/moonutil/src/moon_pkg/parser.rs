@@ -734,6 +734,7 @@ fn report_misplaced_import_cfg() {
         ("#cfg(true)\nsupported_targets = \"native\"", 1, 1),
         ("#cfg(true)", 1, 1),
         ("#cfg(true)\n#cfg(false)\noptions()", 1, 1),
+        ("name = \"猫\";\n  #cfg(true)\n// no import\n", 2, 3),
         ("import {\n  #cfg(true) \"a/b\"\n}", 2, 3),
         ("options(\n  \"is-main\": #cfg(true)\n)", 2, 14),
         ("#cfg(#cfg(true)) import {}", 1, 6),
@@ -755,6 +756,7 @@ fn report_unsupported_import_cfg_condition() {
         (r#"#cfg(arch = "aarch64") import {}"#, "arch", 1, 6),
         ("#cfg(debug) import {}", "debug", 1, 6),
         ("#cfg(custom(true)) import {}", "custom", 1, 6),
+        ("#cfg(true)\n#cfg(os = \"linux\") import {}", "os", 2, 6),
         (
             "#cfg(all(target = \"native\",\n  os = \"linux\")) import {}",
             "os",
@@ -1061,11 +1063,13 @@ fn declaration_keys_keep_their_token_spans_in_source_order() {
 
 #[test]
 fn unexpected_string_shows_its_source_spelling() {
-    let error = parse(r#"import {} for "x\u0041""#).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        r#"Parsing error: unexpected token "x\u0041" at line 1, column 15"#
-    );
+    for (prefix, line) in [("", 1), ("#cfg(true)\n", 2)] {
+        let source = format!(r#"{prefix}import {{}} for "x\u0041""#);
+        assert_eq!(
+            parse(&source).unwrap_err().to_string(),
+            format!(r#"Parsing error: unexpected token "x\u0041" at line {line}, column 15"#)
+        );
+    }
 }
 
 #[test]
@@ -1078,5 +1082,46 @@ fn duplicate_keys_report_the_repeated_key_after_unicode() {
             parse(source).unwrap_err().to_string(),
             "Parsing error: duplicate key `猫` at line 2, column 13",
         );
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_snapshots {
+    use super::parse;
+    use expect_test::expect;
+
+    #[test]
+    fn bare_declaration_name() {
+        let error = parse("name").unwrap_err();
+        expect!["Parsing error: unexpected token name at line 1, column 1"]
+            .assert_eq(&error.to_string());
+    }
+
+    #[test]
+    fn missing_colon_after_a_quoted_key() {
+        let error = parse(r#"options("猫" true)"#).unwrap_err();
+        expect![[r#"Parsing error: unexpected token "猫" at line 1, column 9"#]]
+            .assert_eq(&error.to_string());
+    }
+
+    #[test]
+    fn unclosed_array_after_a_trailing_comment() {
+        let error = parse("targets = [\"js\", // more targets\r\n").unwrap_err();
+        expect!["Parsing error: unexpected token <EOF> at line 2, column 1"]
+            .assert_eq(&error.to_string());
+    }
+
+    #[test]
+    fn missing_import_alias_after_as() {
+        let error = parse("#cfg(true)\nimport { \"dep\" as }").unwrap_err();
+        expect!["Parsing error: unexpected token } at line 2, column 19"]
+            .assert_eq(&error.to_string());
+    }
+
+    #[test]
+    fn duplicate_option_followed_by_an_incomplete_assignment() {
+        let error = parse("options(link: true, link: false)\nwarnings =").unwrap_err();
+        expect!["Parsing error: duplicate key `link` at line 1, column 21"]
+            .assert_eq(&error.to_string());
     }
 }
