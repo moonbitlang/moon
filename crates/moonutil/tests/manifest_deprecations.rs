@@ -175,7 +175,7 @@ fn backend_exports_warn_including_empty_lists() {
 }
 
 #[test]
-fn prebuild_stdin_warning_describes_the_protocol_without_running_the_script() {
+fn declaring_a_prebuild_script_is_warning_free() {
     let dir = tempfile::tempdir().unwrap();
     for (filename, source) in [
         (
@@ -191,22 +191,8 @@ fn prebuild_stdin_warning_describes_the_protocol_without_running_the_script() {
         std::fs::write(&path, source).unwrap();
         let (format, module) = read_module_manifest(dir.path(), true).unwrap();
         std::fs::remove_file(path).unwrap();
-        for level in [log::LevelFilter::Warn, log::LevelFilter::Error] {
-            let (log, capture) = UserLog::captured(level);
-            warn_module_manifest(dir.path(), format, &module, &log);
-            let actual: Vec<_> = capture
-                .take()
-                .into_iter()
-                .map(|entry| entry.message)
-                .collect();
-            let expected = if level == log::LevelFilter::Warn {
-                vec![
-                    "Legacy stdin JSON for prebuild script `build.js` in module `test/prebuild` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead.",
-                ]
-            } else {
-                vec![]
-            };
-            assert_eq!(actual, expected);
-        }
+        let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
+        warn_module_manifest(dir.path(), format, &module, &log);
+        assert!(capture.take().is_empty());
     }
 }

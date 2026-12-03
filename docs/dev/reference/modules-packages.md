@@ -144,12 +144,6 @@ without `pkgtype` warns at the declaring manifest and retains the legacy
 artifact selection. Source-level `#export_name` attributes replace manifest
 exports. These compatibility fields are scheduled for removal.
 
-Declaring a module prebuild script also warns that its legacy stdin JSON input
-will be removed in favor of the `MOON_*` environment variables. This is a protocol
-migration notice, emitted when reading an input module's manifest even if the
-current command or backend skips the script. It does not detect stdin reads.
-Dependency declarations do not emit these notices. See [prebuild](prebuild.md).
-
 Package `name` is an unknown field, including `name: "main"`; it neither names a
 package nor selects an executable. Declare `pkgtype(kind: "executable")` for an
 executable package. Module `scripts` only recognizes `postadd`, which is invoked

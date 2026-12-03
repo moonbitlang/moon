@@ -313,7 +313,6 @@ options(
         .stderr_eq(snapbox::str![[r#"
 Warning: Unknown configuration key `checksum` in `[..]/moon.mod`.
 Warning: Unknown configuration key `scripts.prebuild` in `[..]/moon.mod`.
-Warning: Legacy stdin JSON for prebuild script `build.js` in module `test/diagnostics` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead.
 Warning: `alert-list` in `[..]/moon.pkg` is no longer supported by Moon. Use `warnings` in `moon.pkg`, for example `warnings = "-alert_foo"` for `-foo`.
 Warning: Unknown configuration key `bin-name` in `[..]/moon.pkg`.
 Warning: [0027]
