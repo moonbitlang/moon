@@ -24,6 +24,7 @@ use moonbuild_rupes_recta::{
     cond_comp::FileTestKind,
     model::{BuildTarget, PackageId, TargetKind},
 };
+use moonutil::target::TargetBackend;
 
 #[derive(Debug, Clone, Copy, Hash)]
 pub(crate) struct TestIndexRange {
@@ -405,6 +406,16 @@ pub(crate) enum PanicTestSupport {
     All,
     Synchronous,
     Unsupported,
+}
+
+impl PanicTestSupport {
+    pub(crate) fn for_test_run(backend: TargetBackend, bench: bool) -> Self {
+        if backend.is_native() && bench {
+            Self::Unsupported
+        } else {
+            Self::Synchronous
+        }
+    }
 }
 
 #[derive(Default)]

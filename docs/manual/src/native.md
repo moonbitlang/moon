@@ -18,19 +18,10 @@ to generated C.
 
 ## Panic tests
 
-`moon test --target native` and `moon test --target llvm` report selected
-tests whose names start with `panic` as `unsupported` in both debug and
-release builds. Use `--verbose` to list them individually. A matching panic
-test marked `#skip` counts as `skipped` by default and as `unsupported`
-with `--include-skipped` or an explicit test index. Run synchronous panic
-tests on Wasm, WasmGC, or JavaScript to check that the expected panic occurs.
-All backends report selected async panic tests as `unsupported`.
-
-On these three backends, a synchronous panic test passes when its body panics
-or a synchronous JS exception or Wasm trap escapes it. This includes
-`None.unwrap()`, out-of-bounds `FixedArray` indexing, and exceptions from FFI.
-Returning normally or raising an error that MoonBit's `try/catch` can handle
-fails the panic test. Failed assertions and `inspect` mismatches are such errors.
+On native and LLVM, a synchronous test whose name starts with `panic` passes
+if its body terminates the process. A normal return or a raised MoonBit error
+(including a failed assertion) fails the test. Moon reports async panic tests
+as `unsupported`.
 
 ## C compiler caching
 

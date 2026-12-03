@@ -1717,9 +1717,14 @@ fn print_test_artifacts(
     let mut test_filter_args = vec![];
 
     for (build_meta, filter) in builds {
-        let invocations =
-            crate::run::collect_test_invocations(build_meta, filter, include_skipped, bench)?
-                .runnable;
+        let invocations = crate::run::collect_test_invocations(
+            build_meta,
+            filter,
+            include_skipped,
+            bench,
+            crate::run::PanicTestSupport::for_test_run(build_meta.target_backend(), bench),
+        )?
+        .runnable;
         for invocation in invocations {
             // JS build-only output carries the same argument used by `moon test`.
             if matches!(build_meta.target_backend(), TargetBackend::Js) {

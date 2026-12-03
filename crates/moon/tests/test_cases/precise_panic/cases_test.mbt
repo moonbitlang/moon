@@ -61,3 +61,24 @@ test "ordinary foreign failure" {
 }
 
 test "sibling still runs" {}
+
+#cfg(target="native")
+extern "C" fn exit_immediately(code : Int) -> Unit = "_exit"
+
+#cfg(target="native")
+test "panic exit zero" {
+  exit_immediately(0)
+}
+
+#cfg(target="native")
+test "panic exit nonzero" (_t : @test.Test) {
+  exit_immediately(7)
+}
+
+#cfg(target="native")
+extern "C" fn foreign_abort() -> Unit = "abort"
+
+#cfg(target="native")
+test "panic foreign abort" {
+  foreign_abort()
+}

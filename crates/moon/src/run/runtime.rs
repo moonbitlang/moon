@@ -135,13 +135,14 @@ impl TestCommand {
         self,
         coverage: &mut SectionCapture<'a>,
         events: &mut SectionCapture<'a>,
+        stderr: impl tokio::io::AsyncWrite + Unpin,
     ) -> anyhow::Result<ExitStatus> {
         match self.mode {
             ExecutionMode::MoonRun => {
-                super::run(self.command, &mut [coverage, events], &mut []).await
+                super::run(self.command, &mut [coverage, events], &mut [], stderr).await
             }
             ExecutionMode::Node | ExecutionMode::Native => {
-                super::run(self.command, &mut [coverage], &mut [events]).await
+                super::run(self.command, &mut [coverage], &mut [events], stderr).await
             }
         }
     }

@@ -110,6 +110,7 @@ pub(crate) async fn run(
     cmd: Command,
     stdout_sections: &mut [&mut SectionCapture<'_>],
     stderr_sections: &mut [&mut SectionCapture<'_>],
+    stderr_output: impl tokio::io::AsyncWrite + Unpin,
 ) -> anyhow::Result<ExitStatus> {
     let capture = !stdout_sections.is_empty() || !stderr_sections.is_empty();
     let mut cmd = tokio::process::Command::from(cmd);
@@ -151,7 +152,7 @@ pub(crate) async fn run(
         let stdout = tokio::io::BufReader::new(child.stdout.take().expect("piped stdout"));
         let stderr = tokio::io::BufReader::new(child.stderr.take().expect("piped stderr"));
         let drain_stdout = handle_output_async(stdout, stdout_sections, tokio::io::stdout());
-        let drain_stderr = handle_output_async(stderr, stderr_sections, tokio::io::stderr());
+        let drain_stderr = handle_output_async(stderr, stderr_sections, stderr_output);
         tokio::select! {
             result = async { tokio::try_join!(drain_stdout, drain_stderr) } => { result?; }
             _ = shutdown.cancelled() => {}

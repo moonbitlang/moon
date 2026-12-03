@@ -16,17 +16,8 @@ Moon 会回退到生成 C 代码的方式。
 
 ## Panic 测试
 
-`moon test --target native` 和 `moon test --target llvm` 在 debug 和 release
-模式下都会将选中的、名称以 `panic` 开头的测试计为 `unsupported`。
-`--verbose` 会逐条列出这些用例。匹配的 panic 测试如果带有 `#skip`，默认计为
-`skipped`，使用 `--include-skipped` 或显式指定测试索引时计为 `unsupported`。
-可以在 Wasm、WasmGC 或 JavaScript 后端运行同步 panic 测试，验证预期的 panic。
-所有后端都会将选中的异步 panic 测试计为 `unsupported`。
-
-在这三个后端上，同步测试体触发 panic，或有同步 JS 异常或 Wasm trap 逸出测试体，
-都会使 panic 测试通过。例如，`None.unwrap()`、`FixedArray` 下标越界，
-以及 FFI 中的 JS `throw` 都符合条件。测试体正常返回，或抛出 MoonBit `try/catch`
-能捕获的错误，都会使 panic 测试失败。断言失败和 `inspect` 不匹配属于后一种情况。
+在 native 和 LLVM 后端，名称以 `panic` 开头的同步测试在测试体终止进程时通过。
+如果测试正常返回或抛出 MoonBit 错误（包括断言失败），用例就会失败。异步 panic 测试计为 `unsupported`。
 
 ## C 编译缓存
 

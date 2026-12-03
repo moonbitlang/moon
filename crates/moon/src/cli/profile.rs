@@ -552,8 +552,14 @@ fn profile_test_invocations(
         bail!("{MOON_TEST_PROFILE_COMMAND} currently supports only the native backend");
     }
 
-    let invocations =
-        crate::run::collect_test_invocations(build_meta, filter, include_skipped, false)?.runnable;
+    let invocations = crate::run::collect_test_invocations(
+        build_meta,
+        filter,
+        include_skipped,
+        false,
+        crate::run::PanicTestSupport::Unsupported,
+    )?
+    .runnable;
     if invocations.is_empty() {
         println!("No test executables matched the profile filters.");
         return Ok(0);
