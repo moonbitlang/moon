@@ -501,6 +501,11 @@ const WARNING_ENTRIES: &[WarningEntry] = &[
         description: "Mixed `$|` and `#|` prefixes in a multiline string.",
         id: 100,
     },
+    WarningEntry {
+        mnemonic: "unsafe_operation",
+        description: "usage of an API marked `#unsafe`",
+        id: 101,
+    },
 ];
 
 pub(super) fn get_warning_entry(id: u16) -> Option<&'static WarningEntry> {
