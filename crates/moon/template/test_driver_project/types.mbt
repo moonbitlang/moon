@@ -134,14 +134,15 @@ priv enum MoonBitTestDriverFailure {
 ///|
 /// A missing entry lets dispatch try the next map. An unsupported entry ends
 /// dispatch before the body starts or is queued for async execution.
-#warnings("-unused_value")
+#warnings("-unused_value-unnecessary_annotation")
 fn[F] MoonBitTestDriverInternalTestMap::runnable(
   self : MoonBitTestDriverInternalTestMap[F],
   filename : String,
   index : Int32,
   is_async~ : Bool,
 ) -> (F, String)? raise MoonBitTestDriverInternalUnsupported {
-  if self.0.get(filename) is Some(tests) && tests.get(index) is Some(entry) {
+  if self.0.get(filename) is @moonbitlang/core/builtin.Some(tests) &&
+    tests.get(index) is @moonbitlang/core/builtin.Some(entry) {
     if is_async && !MOONBIT_TEST_DRIVER_INTERNAL_SUPPORTS_ASYNC {
       raise MoonBitTestDriverInternalUnsupported
     }
@@ -149,9 +150,9 @@ fn[F] MoonBitTestDriverInternalTestMap::runnable(
       entry.1.has_prefix("panic") {
       raise MoonBitTestDriverInternalUnsupported
     }
-    Some(entry)
+    @moonbitlang/core/builtin.Some(entry)
   } else {
-    None
+    @moonbitlang/core/builtin.None
   }
 }
 

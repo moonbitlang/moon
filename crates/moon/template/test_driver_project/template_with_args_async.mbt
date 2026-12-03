@@ -23,7 +23,7 @@ impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_Async_With_Args with f
       index,
       is_async=true,
     )
-    is Some((f, name)) {
+    is @moonbitlang/core/builtin.Some((f, name)) {
     async_tests.push(() => {
       handle_start()
       try f(@moonbitlang/core/test.Test(name)) catch {

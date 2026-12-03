@@ -264,6 +264,12 @@ must be available in `builtin`, even though the template qualifies them through
 cannot be used unconditionally. Core blackbox tests receive an injected prelude
 import; that injection does not extend to whitebox or inline tests.
 
+An inline driver for `prelude` compiles in the package itself, where unqualified
+`Some` and `None` do not resolve. The compiler checks the shared driver even
+when the package has no inline tests. The templates qualify the constructors through
+`@moonbitlang/core/builtin`. When generating a driver for `builtin` itself,
+Moon removes this qualifier so the constructors resolve locally.
+
 For async tests, lowering selects the runtime package passed to the private
 test-driver generator from the current test target's active imports for the
 selected backend. A package that imports `moonbitlang/async` (or is that package

@@ -297,7 +297,7 @@ extern "js" fn MoonBitTestDriverInternalTestEntry::index(self : Self) -> Int32 =
 ///|
 /// Maybe unused if there's no tests
 #cfg(target="js")
-#warnings("-unused_value")
+#warnings("-unused_value-unnecessary_annotation")
 fn moonbit_test_driver_internal_catch_error(
   f : () -> Unit raise,
   on_ok~ : () -> Unit,
@@ -308,16 +308,16 @@ fn moonbit_test_driver_internal_catch_error(
   let failure = moonbit_test_driver_internal_js_catch(
     () => {
       try f() catch {
-        err => Some(Raised(err))
+        err => @moonbitlang/core/builtin.Some(Raised(err))
       } noraise {
-        _ => None
+        _ => @moonbitlang/core/builtin.None
       }
     },
-    message => Some(Panicked(message)),
+    message => @moonbitlang/core/builtin.Some(Panicked(message)),
   )
   match failure {
-    Some(err) => on_err(err)
-    None => on_ok()
+    @moonbitlang/core/builtin.Some(err) => on_err(err)
+    @moonbitlang/core/builtin.None => on_ok()
   }
 }
 

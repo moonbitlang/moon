@@ -222,14 +222,16 @@ fn generate_driver(
 
     let has_any_async = has_no_args_async || has_with_args_async;
 
+    // Adapt template code before interpolating filenames and test names.
+    let adapt = |template| adapt_core_references_for_package(template, pkgname);
     let mut template = String::new();
-    template.push_str(TYPES_TEMPLATE);
-    template.push_str(COMMON_TEMPLATE);
+    template.push_str(&adapt(TYPES_TEMPLATE));
+    template.push_str(&adapt(COMMON_TEMPLATE));
 
     if enable_bench {
         if has_bench_args {
             template.push_str(&replace_template_initializer(
-                TEMPLATE_WITH_BENCH_ARGS,
+                &adapt(TEMPLATE_WITH_BENCH_ARGS),
                 "moonbit_test_driver_internal_with_bench_args_tests",
                 &section_to_mbt(&data.with_bench_args_tests),
             ));
@@ -237,21 +239,21 @@ fn generate_driver(
     } else {
         if has_no_args {
             template.push_str(&replace_template_initializer(
-                TEMPLATE_NO_ARGS,
+                &adapt(TEMPLATE_NO_ARGS),
                 "moonbit_test_driver_internal_no_args_tests",
                 &section_to_mbt(&data.no_args_tests),
             ));
         }
         if has_with_args {
             template.push_str(&replace_template_initializer(
-                TEMPLATE_WITH_ARGS,
+                &adapt(TEMPLATE_WITH_ARGS),
                 "moonbit_test_driver_internal_with_args_tests",
                 &section_to_mbt(&data.with_args_tests),
             ));
         }
         if has_any_async {
             let async_runtime_template = adapt_async_runtime_references(
-                TEMPLATE_ASYNC_RUNTIME.to_string(),
+                adapt(TEMPLATE_ASYNC_RUNTIME),
                 async_runtime_package,
             );
             template.push_str(&replace_template_initializer(
@@ -262,21 +264,21 @@ fn generate_driver(
         }
         if has_no_args_async {
             template.push_str(&replace_template_initializer(
-                TEMPLATE_NO_ARGS_ASYNC,
+                &adapt(TEMPLATE_NO_ARGS_ASYNC),
                 "moonbit_test_driver_internal_async_tests",
                 &section_to_mbt(&data.async_tests),
             ));
         }
         if has_with_args_async {
             template.push_str(&replace_template_initializer(
-                TEMPLATE_WITH_ARGS_ASYNC,
+                &adapt(TEMPLATE_WITH_ARGS_ASYNC),
                 "moonbit_test_driver_internal_async_tests_with_args",
                 &section_to_mbt(&data.async_tests_with_args),
             ));
         }
     }
 
-    template.push_str(ENTRY_TEMPLATE);
+    template.push_str(&adapt(ENTRY_TEMPLATE));
 
     let template = template.replace("\r\n", "\n");
 
@@ -296,29 +298,29 @@ fn generate_driver(
         "".into()
     };
 
-    let template = template
+    template
         .replace("{PACKAGE}", pkgname)
         .replace("{BEGIN_MOONTEST}", MOON_TEST_DELIMITER_BEGIN)
         .replace("{END_MOONTEST}", MOON_TEST_DELIMITER_END)
-        .replace("// {COVERAGE_END}", &coverage_end_template);
-
-    adapt_core_references_for_package(template, pkgname)
+        .replace("// {COVERAGE_END}", &coverage_end_template)
 }
 
 fn adapt_async_runtime_references(template: String, async_runtime_package: &str) -> String {
     template.replace("@moonbitlang/async.", &format!("@{async_runtime_package}."))
 }
 
-fn adapt_core_references_for_package(template: String, pkgname: &str) -> String {
+fn adapt_core_references_for_package(template: &str, pkgname: &str) -> String {
     if pkgname == MOONBITLANG_CORE_BUILTIN {
-        template.replace(&format!("@{MOONBITLANG_CORE_PRELUDE}."), "")
+        template
+            .replace(&format!("@{MOONBITLANG_CORE_PRELUDE}."), "")
+            .replace(&format!("@{MOONBITLANG_CORE_BUILTIN}."), "")
     } else if pkgname.starts_with(MOONBITLANG_CORE) {
         template.replace(
             &format!("@{MOONBITLANG_CORE_PRELUDE}."),
             &format!("@{MOONBITLANG_CORE_BUILTIN}."),
         )
     } else {
-        template
+        template.to_owned()
     }
 }
 
@@ -439,15 +441,15 @@ fn test_driver_default_reference_is_adapted_for_core_packages() {
         "MoonBitTestDriverInternalTestMap(@moonbitlang/core/prelude.Default::default())";
 
     assert_eq!(
-        adapt_core_references_for_package(INITIALIZER.into(), "username/test"),
+        adapt_core_references_for_package(INITIALIZER, "username/test"),
         INITIALIZER
     );
     assert_eq!(
-        adapt_core_references_for_package(INITIALIZER.into(), MOONBITLANG_CORE_PRELUDE),
+        adapt_core_references_for_package(INITIALIZER, MOONBITLANG_CORE_PRELUDE),
         "MoonBitTestDriverInternalTestMap(@moonbitlang/core/builtin.Default::default())"
     );
     assert_eq!(
-        adapt_core_references_for_package(INITIALIZER.into(), MOONBITLANG_CORE_BUILTIN),
+        adapt_core_references_for_package(INITIALIZER, MOONBITLANG_CORE_BUILTIN),
         "MoonBitTestDriverInternalTestMap(Default::default())"
     );
 }

@@ -9,6 +9,7 @@ let moonbit_test_driver_internal_async_tests : MoonBitTestDriverInternalTestMap[
 ) // REPLACE ME: moonbit_test_driver_internal_async_tests
 
 ///|
+#warnings("-unnecessary_annotation")
 impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_Async_No_Args with fn run_test(
   async_tests,
   filename,
@@ -22,7 +23,7 @@ impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_Async_No_Args with fn 
       index,
       is_async=true,
     )
-    is Some((f, _)) {
+    is @moonbitlang/core/builtin.Some((f, _)) {
     async_tests.push(() => {
       handle_start()
       try f() catch {
