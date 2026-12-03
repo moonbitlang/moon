@@ -18,25 +18,10 @@ to generated C.
 
 ## Panic tests
 
-`moon test --target native` and `moon test --target llvm` finish running the
-ordinary tests for that backend first. They then run each selected synchronous
-test whose name starts with `panic` in its own process. The case
-passes if that process terminates during the test body, including a panic,
-a signal, or an explicit exit from FFI with any status. A normal return, a
-raised MoonBit error, or a failed assertion fails the test. An exit during
-module initialization fails the run. Other selected tests can still run
-after an expected termination.
-
-A panic test marked `#skip` counts as skipped by default. Use
-`--include-skipped` or an explicit index to run it. Async panic tests count
-as `unsupported` on all backends.
-
-On JavaScript, Wasm and WasmGC, a synchronous panic test passes when a JS
-exception or a Wasm trap escapes the test body. Examples include
-`None.unwrap()`, out-of-bounds `FixedArray` indexing, and exceptions from
-FFI. A failed assertion or `inspect` mismatch fails the test. Calling
-`process.exit(0)` in a Node test ends the process. Moon fails the run if a
-selected test has yet to report its result.
+On native and LLVM, a synchronous test whose name starts with `panic` passes
+if its body terminates the process. A normal return or a raised MoonBit error
+(including a failed assertion) fails the test. Moon reports async panic tests
+as `unsupported`.
 
 ## C compiler caching
 

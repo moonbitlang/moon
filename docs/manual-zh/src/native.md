@@ -16,11 +16,8 @@ Moon 会回退到生成 C 代码的方式。
 
 ## Panic 测试
 
-`moon test --target native` 和 `moon test --target llvm` 先跑完该后端的所有普通测试，再用独立进程运行每个选中的同步 panic 测试（名称以 `panic` 开头）。测试体执行期间，进程因 panic、信号或 FFI 显式退出而终止，用例就通过，退出码可以为零。测试体正常返回、抛出 MoonBit 错误或断言失败，用例都失败。模块初始化期间退出会使测试命令失败。预期的进程终止不会中断其他测试。
-
-带有 `#skip` 的 panic 测试默认计为 `skipped`，使用 `--include-skipped` 或显式指定索引时才会运行。所有后端都将异步 panic 测试计为 `unsupported`。
-
-在 JavaScript、Wasm 和 WasmGC 上，同步 JS 异常或 Wasm trap 逸出测试体时，panic 测试通过。例如 `None.unwrap()`、`FixedArray` 越界和 FFI 中的 JS `throw`。断言失败或 `inspect` 不匹配会使用例失败。Node 测试调用 `process.exit(0)` 会终止进程。只要还有选中的用例没有报告结果，Moon 就会报错。
+在 native 和 LLVM 后端，名称以 `panic` 开头的同步测试在测试体终止进程时通过。
+如果测试正常返回或抛出 MoonBit 错误（包括断言失败），用例就会失败。异步 panic 测试计为 `unsupported`。
 
 ## C 编译缓存
 
