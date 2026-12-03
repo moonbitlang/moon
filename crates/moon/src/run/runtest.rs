@@ -84,8 +84,8 @@ use tracing::{debug, info, instrument, trace, warn};
 
 use super::{run_with_parallelism, runtime::TestArgs, section_capture::SectionCapture};
 use expect::{ERROR, EXPECT_FAILED, RUNTIME_ERROR, SNAPSHOT_TESTING};
-pub(crate) use filter::{PackageFilter, TestFilter, TestIndex, TestIndexRange};
-use filter::{PanicTestSupport, apply_filter};
+use filter::apply_filter;
+pub(crate) use filter::{PackageFilter, PanicTestSupport, TestFilter, TestIndex, TestIndexRange};
 pub(crate) use promotion::perform_promotion;
 use report::{BATCHBENCH, print_test_result};
 
@@ -214,7 +214,13 @@ pub(crate) async fn run_tests(
         runnable: invocations,
         skipped,
         unsupported: mut stats,
-    } = collect_test_invocations(&build_meta, filter, include_skipped, bench)?;
+    } = collect_test_invocations(
+        &build_meta,
+        filter,
+        include_skipped,
+        bench,
+        PanicTestSupport::for_test_run(build_meta.target_backend(), bench),
+    )?;
     debug!(count = invocations.len(), "collected test invocations");
 
     // Benchmarks are timed, so they must not share a process; see
@@ -226,6 +232,14 @@ pub(crate) async fn run_tests(
             "isolated each benchmark into its own run"
         );
         invocations
+    } else if matches!(
+        super::ExecutionMode::from(build_meta.target_backend()),
+        super::ExecutionMode::Native
+    ) {
+        invocations
+            .into_iter()
+            .flat_map(TestInvocation::isolate_native_panics)
+            .collect()
     } else {
         invocations
     };
@@ -295,7 +309,8 @@ pub(crate) struct TestInvocation {
     pub(crate) target: BuildTarget,
     pub(crate) executable: PathBuf,
     pub(crate) args: TestArgs,
-    meta: MooncGenTestInfo,
+    meta: Arc<TestsByFile>,
+    isolated_panic: Option<(String, u32)>,
 }
 
 /// Context for running a single compiled test executable. This is for reducing
@@ -429,11 +444,10 @@ impl TargetTestResult {
     }
 }
 
-fn collect_tests_by_file(
-    meta: &MooncGenTestInfo,
-    bench: bool,
-) -> IndexMap<String, IndexMap<u32, MbtTestInfo>> {
-    let mut out: IndexMap<String, IndexMap<u32, MbtTestInfo>> = IndexMap::new();
+type TestsByFile = IndexMap<String, IndexMap<u32, MbtTestInfo>>;
+
+fn collect_tests_by_file(meta: &MooncGenTestInfo, bench: bool) -> TestsByFile {
+    let mut out = TestsByFile::new();
     let lists: Vec<&IndexMap<String, Vec<MbtTestInfo>>> = if bench {
         vec![&meta.with_bench_args_tests]
     } else {
@@ -462,28 +476,6 @@ fn parse_test_driver_record(line: &str) -> anyhow::Result<TestDriverEvent> {
         .with_context(|| format!("Failed to parse test driver event: {line}"))
 }
 
-fn find_test_info<'a>(
-    meta: &'a MooncGenTestInfo,
-    file: &str,
-    index: u32,
-) -> Option<&'a MbtTestInfo> {
-    for tests_by_file in [
-        &meta.no_args_tests,
-        &meta.with_args_tests,
-        &meta.with_bench_args_tests,
-        &meta.async_tests,
-        &meta.async_tests_with_args,
-    ] {
-        let Some(tests) = tests_by_file.get(file) else {
-            continue;
-        };
-        if let Some(test) = tests.iter().find(|test| test.index == index) {
-            return Some(test);
-        }
-    }
-    None
-}
-
 fn format_test_identity(
     test: &TestInvocation,
     file: &str,
@@ -495,7 +487,7 @@ fn format_test_identity(
         .expect("test package must exist");
     let path = pkg_src.get_package(package).root_path.join(file);
     let location = path.display().to_string();
-    let Some(info) = find_test_info(&test.meta, file, index) else {
+    let Some(info) = test.meta.get(file).and_then(|tests| tests.get(&index)) else {
         return location;
     };
     let location = info
@@ -649,7 +641,7 @@ pub(crate) fn collect_test_outline(
                     package: pkgname.clone(),
                     file: file.clone(),
                     index,
-                    name: test.name.clone(),
+                    name: test.name,
                     line_number: test.line_number,
                 });
             }
@@ -735,13 +727,9 @@ pub(crate) fn collect_test_invocations(
     filter: &TestFilter,
     include_skipped: bool,
     bench: bool,
+    panic_support: PanicTestSupport,
 ) -> anyhow::Result<TestInvocations> {
     let mut invocations = TestInvocations::default();
-    let panic_support = if build_meta.target_backend().is_native() {
-        PanicTestSupport::Unsupported
-    } else {
-        PanicTestSupport::Synchronous
-    };
     for test in gather_tests(build_meta) {
         let (included, file_filter) = filter.check_package(test.target);
         if !included {
@@ -789,7 +777,8 @@ pub(crate) fn collect_test_invocations(
                 package,
                 file_and_index: selection.file_and_index,
             },
-            meta,
+            meta: Arc::new(collect_tests_by_file(&meta, bench)),
+            isolated_panic: None,
         });
     }
     Ok(invocations)
@@ -814,11 +803,57 @@ fn isolate_invocations(invocations: Vec<TestInvocation>) -> Vec<TestInvocation> 
                     package: invocation.args.package.clone(),
                     file_and_index: vec![case],
                 },
-                meta: invocation.meta.clone(),
+                meta: Arc::clone(&invocation.meta),
+                isolated_panic: None,
             });
         }
     }
     isolated
+}
+
+impl TestInvocation {
+    /// Give each selected synchronous panic its own process. All other cases
+    /// keep sharing the original driver, including across gaps in a file.
+    #[allow(clippy::single_range_in_vec_init)]
+    fn isolate_native_panics(mut self) -> Vec<Self> {
+        let mut isolated = Vec::new();
+        for (file, ranges) in &mut self.args.file_and_index {
+            let tests = &self.meta[file.as_str()];
+            let mut ordinary = Vec::new();
+            for range in ranges.drain(..) {
+                let mut start = range.start;
+                for index in range.clone() {
+                    if tests[&index].expects_panic() {
+                        if start < index {
+                            ordinary.push(start..index);
+                        }
+                        start = index + 1;
+                        isolated.push(Self {
+                            target: self.target,
+                            executable: self.executable.clone(),
+                            args: TestArgs {
+                                package: self.args.package.clone(),
+                                file_and_index: vec![(file.clone(), vec![index..index + 1])],
+                            },
+                            meta: Arc::clone(&self.meta),
+                            isolated_panic: Some((file.clone(), index)),
+                        });
+                    }
+                }
+                if start < range.end {
+                    ordinary.push(start..range.end);
+                }
+            }
+            *ranges = ordinary;
+        }
+        self.args
+            .file_and_index
+            .retain(|(_, ranges)| !ranges.is_empty());
+        if !self.args.file_and_index.is_empty() {
+            isolated.insert(0, self);
+        }
+        isolated
+    }
 }
 
 /// Expand a case filter into one single-case filter per selected case. Files
@@ -868,20 +903,57 @@ async fn run_one_test_executable(
     let cmd = prepared.command_mut().current_dir(module_root);
     let mut cov_cap = mk_coverage_capture();
     let mut test_cap = make_test_capture();
+    let mut diagnostics = if test.isolated_panic.is_some() {
+        // An expected native panic may print a full backtrace. Spool arbitrary
+        // child stderr until we know whether to show it, without holding it in RAM.
+        Some(tokio::fs::File::from_std(tempfile::tempfile()?))
+    } else {
+        None
+    };
     if ctx.user_log.is_enabled(log::Level::Info) {
         ctx.user_log
             .info(crate::dry_run::format_dry_run_command(cmd, &ctx.source_dir));
     }
     info!(package = %test.args.package, executable = %test.executable.display(), "launching test executable");
 
+    let mut stderr = tokio::io::stderr();
+    let output: &mut (dyn tokio::io::AsyncWrite + Unpin + Send) = match &mut diagnostics {
+        Some(file) => file,
+        None => &mut stderr,
+    };
     let exit_status = prepared
-        .run(&mut cov_cap, &mut test_cap)
+        .run(&mut cov_cap, &mut test_cap, output)
         .await
         .with_context(|| format!("Failed to run test for {fqn} {:?}", test.target.kind))?;
     debug!(?exit_status, "test process finished");
     let test_output = test_cap.finish();
 
-    if !exit_status.success() {
+    anyhow::ensure!(!super::shutdown_requested(), "Test execution interrupted");
+    // Only the isolated child's matching start, with no terminal event, can
+    // attribute process termination to a test. Feed it through normal grading.
+    let process_panic = test.isolated_panic.as_ref().and_then(|(file, index)| {
+        match parse_test_driver_record(test_output.as_deref()?.trim()).ok()? {
+            TestDriverEvent::Start {
+                file: started,
+                index: i,
+                ..
+            } if &started == file && i == *index => Some(TestDriverEvent::Result {
+                file: started,
+                index: i,
+                outcome: DriverResultOutcome::Panic,
+                message: String::new(),
+            }),
+            _ => None,
+        }
+    });
+    if let Some(mut stderr) = diagnostics
+        && (process_panic.is_none() || ctx.user_log.is_enabled(log::Level::Info))
+    {
+        use tokio::io::AsyncSeekExt;
+        stderr.rewind().await?;
+        tokio::io::copy(&mut stderr, &mut tokio::io::stderr()).await?;
+    }
+    if !exit_status.success() && process_panic.is_none() {
         #[cfg(windows)]
         if is_windows_app_control_block(&exit_status) {
             anyhow::bail!(
@@ -904,9 +976,16 @@ async fn run_one_test_executable(
 
     handle_finished_coverage(&ctx.target_dir, cov_cap)?;
 
-    parse_test_results(
-        test.meta.clone(),
-        test_output,
+    let events = test_output
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(parse_test_driver_record)
+        .chain(process_panic.map(Ok));
+    let result = parse_test_results(
+        &test.meta,
+        events,
         &test.args.package,
         &ctx.build_meta.resolved_project.pkg_dirs,
     )
@@ -915,7 +994,31 @@ async fn run_one_test_executable(
             "Failed to parse test results for {fqn} {:?}",
             test.target.kind
         )
-    })
+    })?;
+    // Exit status zero also covers process.exit(0) and native startup exits.
+    // Every selected case owes a result, including unsupported cases.
+    for (file, ranges) in &test.args.file_and_index {
+        for index in ranges.iter().cloned().flatten() {
+            if !result
+                .map
+                .get(file)
+                .is_some_and(|cases| cases.contains_key(&index))
+            {
+                let packages = &ctx.build_meta.resolved_project.pkg_dirs;
+                anyhow::bail!(
+                    "{}\nThe test executable exited without reporting a result for {}",
+                    format_test_executable_failure(
+                        test,
+                        exit_status,
+                        test_output.as_deref(),
+                        packages
+                    ),
+                    format_test_identity(test, file, index, packages)
+                );
+            }
+        }
+    }
+    Ok(result)
 }
 
 fn mk_coverage_capture() -> SectionCapture<'static> {
@@ -955,44 +1058,19 @@ fn handle_finished_coverage(target_dir: &Path, cap: SectionCapture) -> anyhow::R
     Ok(())
 }
 
-#[instrument(level = "debug", skip(meta, cap, pkg_src))]
+#[instrument(level = "debug", skip(meta, events, pkg_src))]
 fn parse_test_results(
-    meta: MooncGenTestInfo,
-    cap: Option<String>,
+    meta: &TestsByFile,
+    events: impl IntoIterator<Item = anyhow::Result<TestDriverEvent>>,
     package: &str,
     pkg_src: &DiscoverResult,
 ) -> anyhow::Result<TargetTestResult> {
-    let Some(s) = cap else {
-        debug!("no test output captured");
-        return Ok(TargetTestResult::default());
-    };
-
-    let mut test_name_map = HashMap::new();
-    for (file, tests) in [
-        meta.no_args_tests,
-        meta.with_args_tests,
-        meta.with_bench_args_tests,
-        meta.async_tests,
-        meta.async_tests_with_args,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let file_map = test_name_map.entry(file).or_insert_with(HashMap::new);
-        file_map.extend(tests.into_iter().map(|test| (test.index, test)));
-    }
-    trace!(files = test_name_map.len(), "constructed test metadata map");
-
     // Actual handling of each test case result
     let mut res = TargetTestResult::default();
     // TODO: Drop start tracking once all supported Moonrun versions tag guest failures.
     let mut typed_starts = HashSet::new();
-    for line in s.lines() {
-        if line.is_empty() {
-            continue;
-        }
-
-        let (file, index, message, outcome) = match parse_test_driver_record(line)? {
+    for event in events {
+        let (file, index, message, outcome) = match event? {
             TestDriverEvent::Start {
                 file,
                 index,
@@ -1022,12 +1100,20 @@ fn parse_test_results(
             }
         };
 
-        let meta = test_name_map.get_mut(&file).and_then(|v| v.remove(&index));
+        if res
+            .map
+            .get(&file)
+            .is_some_and(|cases| cases.contains_key(&index))
+        {
+            warn!(%file, index, "ignoring duplicate test result");
+            continue;
+        }
+        let meta = meta.get(&file).and_then(|v| v.get(&index));
         let Some(meta) = meta else {
             warn!("Failed to find test metadata for {file} index {index}");
             continue;
         };
-        let stat = TestStatistics::new(package, &file, &meta, message);
+        let stat = TestStatistics::new(package, &file, meta, message);
         let result_kind = match outcome {
             None => TestResultKind::Unsupported,
             Some(outcome) => parse_one_test_result(&stat, meta.expects_panic(), outcome, pkg_src)?,
@@ -1037,7 +1123,7 @@ fn parse_test_results(
         let case_result = TestCaseResult {
             kind: result_kind,
             raw: Arc::clone(&stat),
-            meta,
+            meta: meta.clone(),
         };
         res.add(&stat.filename, index, case_result);
     }
@@ -1112,9 +1198,13 @@ mod tests {
 {"type":"start","file":"test.mbt","index":1}
 {"type":"result","file":"test.mbt","index":1,"message":"failure"}
 {"type":"result","file":"test.mbt","index":0,"message":"failure"}"#;
-        let results =
-            super::parse_test_results(meta, Some(events.into()), "pkg", &Default::default())
-                .unwrap();
+        let results = super::parse_test_results(
+            &super::collect_tests_by_file(&meta, false),
+            events.lines().map(super::parse_test_driver_record),
+            "pkg",
+            &Default::default(),
+        )
+        .unwrap();
         let cases = &results.map["test.mbt"];
         assert!(matches!(cases[&0].kind, Passed));
         assert!(matches!(cases[&1].kind, Failed));

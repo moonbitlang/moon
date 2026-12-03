@@ -69,7 +69,7 @@ needs the generated driver, which a separate action renders from the same JSON.
    changing execution order. Matching cases withheld by `#skip` contribute to
    the summary even when their binary has no runnable cases. Moon records unsupported
    panic tests after this selection and omits them from the executable arguments.
-   Build-only output and profiling use the same runnable ranges. Outlines include
+   Build-only output uses the same runnable ranges. Outlines include
    matching unsupported cases.
 4. Benchmarks are then isolated. When `bench` is true, `isolate_invocations` splits
    every invocation into one invocation per selected case, so no benchmark shares a
@@ -221,8 +221,11 @@ On JS, Wasm and WasmGC, a synchronous test whose name starts with `panic`
 passes only on a `panic` outcome. Examples include `None.unwrap()`,
 out-of-bounds `FixedArray` indexing, and a synchronous JS throw or Wasm trap
 from FFI. A normal return, `raise`, a failed assertion, or an `inspect`
-mismatch fails the panic test. A process exit or a failure during module
-initialization or finalization produces no per-case panic outcome. Ordinary
+mismatch fails the panic test. A Node process exit or an explicit Wasm guest
+exit ends the invocation. On every backend Moon checks that all selected cases
+have terminal results, even when the executable exits with status zero.
+A failure during module initialization
+or finalization produces no per-case panic outcome. Ordinary
 tests report backend failures with their diagnostics.
 
 Moon records a selected async test whose name starts with `panic`
@@ -331,9 +334,14 @@ drivers additionally expand ranges into individual test entries, as before.
 ### Native and LLVM
 
 - The compiled executable is run directly.
-- Moon counts tests whose names start with `panic` as `unsupported` on Native
-  and LLVM. Direct callers of the test executable select cases by file and index.
-  A panic in a selected case can terminate that process.
+- Moon runs each selected synchronous test whose name starts with `panic` in a
+  fresh process. A matching start event followed by process termination counts
+  as a panic, including status zero or termination inside FFI. A normal return
+  or a raised error fails the expectation. Moon shows diagnostics from an
+  expected termination under `--verbose`.
+- Direct callers of the executable select cases by file and index. A panic
+  can terminate that process. Native profiling and benchmarks omit panic cases
+  because their process exits are not graded by the test runner.
 - The generated driver accepts the common compact selection format. The previous
   `/`-separated `filename:start-end` format remains valid as its single-range case.
 
@@ -383,8 +391,8 @@ Filtering is handled by `TestFilter` (`runtest/filter.rs`). It stores allowed
   selection, so they produce no driver events. Snapshot promotion preserves
   the skip count from the original selection.
 - `--include-skipped` or an explicit index selects the marked test. Moon then
-  checks backend support and counts the outcome once. A marked native panic test
-  counts as `skipped` by default and `unsupported` when explicitly run.
+  checks backend support and counts the outcome once. A marked synchronous
+  native panic test runs in isolation when explicitly selected.
 - The summary omits each of `skipped` and `unsupported` when its count is zero.
 
 By understanding the stages above you can reason about how a specific CLI invocation
