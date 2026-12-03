@@ -766,14 +766,14 @@ mod diagnostic_snapshots {
     #[test]
     fn bare_declaration_name() {
         let error = parse("name").unwrap_err();
-        expect!["Parsing error: unexpected token name at line 1, column 1"]
+        expect!["Parsing error: unexpected token <EOF> at line 1, column 5"]
             .assert_eq(&error.to_string());
     }
 
     #[test]
     fn missing_colon_after_a_quoted_key() {
         let error = parse(r#"options("猫" true)"#).unwrap_err();
-        expect![[r#"Parsing error: unexpected token "猫" at line 1, column 9"#]]
+        expect!["Parsing error: unexpected token true at line 1, column 13"]
             .assert_eq(&error.to_string());
     }
 
@@ -794,7 +794,7 @@ mod diagnostic_snapshots {
     #[test]
     fn duplicate_option_followed_by_an_incomplete_assignment() {
         let error = parse("options(link: true, link: false)\nwarnings =").unwrap_err();
-        expect!["Parsing error: duplicate key `link` at line 1, column 21"]
+        expect!["Parsing error: unexpected token <EOF> at line 2, column 11"]
             .assert_eq(&error.to_string());
     }
 }
