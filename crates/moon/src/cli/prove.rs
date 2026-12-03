@@ -739,7 +739,7 @@ async fn execute_proof(prover: &Path, proof: ProofInvocation) -> PackageProofSum
                 )
             })?;
         }
-        let status = crate::run::run(&mut [], false, command).await?;
+        let status = crate::run::run(command, &mut [], &mut []).await?;
         let content = std::fs::read_to_string(&proof.path)
             .with_context(|| format!("failed to read proof report for `{}`", proof.package))?;
         let report: ProofReport = serde_json::from_str(&content)

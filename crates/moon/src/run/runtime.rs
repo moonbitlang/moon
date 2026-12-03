@@ -88,6 +88,7 @@ pub(crate) fn command_for(mode: ExecutionMode, mbt_executable: &Path) -> Command
 
 /// A prepared test invocation owns its response file throughout execution.
 pub(super) struct TestCommand {
+    mode: ExecutionMode,
     command: Command,
     _response_file: Option<TempPath>,
 }
@@ -109,6 +110,7 @@ impl TestCommand {
                 let mut command = Command::new(program);
                 command.args(args);
                 Ok(Self {
+                    mode,
                     command,
                     _response_file: file,
                 })
@@ -117,6 +119,7 @@ impl TestCommand {
                 let mut command = command_for(mode, mbt_executable);
                 command.arg(test.to_cli_args());
                 Ok(Self {
+                    mode,
                     command,
                     _response_file: None,
                 })
@@ -128,11 +131,19 @@ impl TestCommand {
         &mut self.command
     }
 
-    pub(super) async fn run(
+    pub(super) async fn run<'a>(
         self,
-        captures: &mut [&mut SectionCapture<'_>],
+        coverage: &mut SectionCapture<'a>,
+        events: &mut SectionCapture<'a>,
     ) -> anyhow::Result<ExitStatus> {
-        super::run(captures, true, self.command).await
+        match self.mode {
+            ExecutionMode::MoonRun => {
+                super::run(self.command, &mut [coverage, events], &mut []).await
+            }
+            ExecutionMode::Node | ExecutionMode::Native => {
+                super::run(self.command, &mut [coverage], &mut [events]).await
+            }
+        }
     }
 }
 

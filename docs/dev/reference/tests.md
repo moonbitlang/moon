@@ -241,9 +241,13 @@ source location, backend, timestamp, duration, or tracing subscriber details.
 Those are either known by the runner, recoverable from metadata, or belong in
 Rust `tracing` rather than the driver-to-runner protocol.
 
-During stdout draining, `moon` only reads lines, captures delimited protocol
-sections, and forwards all other stdout unchanged. The runner parses and
-interprets the captured event payloads only after the test executable exits.
+The native, LLVM and JS drivers emit test events on stderr. Wasm and WasmGC
+drivers emit them on stdout, alongside the trap results written by Moonrun.
+Coverage sections use stdout on all backends. Moon captures framed sections
+and forwards other bytes to their original stream as output from the test
+executable. Concurrent async cases share that output and their writes can
+interleave. An abrupt exit can discard buffered stdout from earlier cases.
+The runner grades cases using the test identities in the captured events.
 
 ### Core dependencies
 

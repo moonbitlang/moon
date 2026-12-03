@@ -843,7 +843,7 @@ async fn run_one_test_executable(
     info!(package = %test.args.package, executable = %test.executable.display(), "launching test executable");
 
     let exit_status = prepared
-        .run(&mut [&mut cov_cap, &mut test_cap])
+        .run(&mut cov_cap, &mut test_cap)
         .await
         .with_context(|| format!("Failed to run test for {fqn} {:?}", test.target.kind))?;
     debug!(?exit_status, "test process finished");
