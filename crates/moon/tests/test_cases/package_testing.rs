@@ -90,56 +90,182 @@ fn synchronous_panic_tests_distinguish_raised_errors_from_backend_failures() {
 }
 
 #[test]
-fn native_reports_panic_tests_as_unsupported() {
+fn native_panic_tests_run_in_isolation() {
+    let dir = Fixture::readonly("precise_panic");
+    for target in [
+        "native",
+        #[cfg(not(windows))]
+        "llvm",
+    ] {
+        for profile in ["--debug", "--release"] {
+            let output = moon_cmd(&dir)
+                .args(["test", "--target", target, profile, "--test-failure-json"])
+                .assert()
+                .code(2);
+            let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+            let mut lines = stdout.lines();
+            // The process dies in unwrap, bounds checks and both FFI exits. Each
+            // counts once, and the ordinary sibling still runs.
+            assert_eq!(
+                lines.next_back(),
+                Some("Total tests: 15, passed: 9, failed: 6."),
+                "{target} {profile}: {stdout}"
+            );
+            let failures: Vec<serde_json::Value> = lines
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let expected = [
+                ("panic normal return", "panic is expected"),
+                ("panic raised error", "ordinary error"),
+                ("panic empty error", ""),
+                ("panic failed assertion", "1 != 2"),
+                ("panic inspect mismatch", "@EXPECT_FAILED"),
+                ("panic handled raise", "panic is expected"),
+            ];
+            assert_eq!(failures.len(), expected.len());
+            for (failure, (name, message)) in failures.iter().zip(expected) {
+                assert_eq!(failure["test_name"], name);
+                let actual = failure["message"].as_str().unwrap();
+                assert!(
+                    if message.is_empty() {
+                        actual.is_empty()
+                    } else {
+                        actual.contains(message)
+                    },
+                    "{failure}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn native_panic_tests_respect_skip_selection() {
     let dir = TestDir::new("panic.in");
-    // One panic test would return normally, the other would abort the process.
-    // Only the ordinary test should execute, even though its name contains "panic".
-    check(
-        get_stdout(&dir, ["test", "--target", "native", "--verbose"]),
-        expect![[r#"
-            ordinary test ran
-            [username/hello] test lib/hello_wbtest.mbt:3 ("panic") unsupported
-            [username/hello] test lib/hello_wbtest.mbt:7 ("panic_xxx") unsupported
-            [username/hello] test lib/hello_wbtest.mbt:11 ("ordinary test mentioning panic") ok
-            Total tests: 5, passed: 1, failed: 0, skipped: 2, unsupported: 2.
-        "#]],
-    );
-    check(
-        get_stdout(
-            &dir,
-            [
+    for (options, summary) in [
+        (
+            vec![],
+            "Total tests: 1, passed: 0, failed: 0, skipped: 1.\n",
+        ),
+        (
+            vec!["--include-skipped"],
+            "Total tests: 1, passed: 1, failed: 0.\n",
+        ),
+    ] {
+        moon_cmd(&dir)
+            .args([
                 "test",
                 "--target",
                 "native",
-                "--release",
                 "--filter",
-                "panic*",
-                "--test-failure-json",
-            ],
-        ),
-        expect![[r#"
-            Total tests: 3, passed: 0, failed: 0, skipped: 1, unsupported: 2.
-        "#]],
-    );
+                "panic with skip attribute",
+            ])
+            .args(options)
+            .assert()
+            .success()
+            .stdout_eq(summary);
+    }
+}
 
-    // Including #skip selects two more cases. The ordinary test fails and
-    // the additional panic test is unsupported, just like the other two.
-    moon_cmd(&dir)
-        .args([
-            "test",
-            "--target",
-            "native",
-            "--include-skipped",
-            "--test-failure-json",
-        ])
+#[test]
+fn guest_exit_cannot_silently_drop_selected_tests() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/exit\"").unwrap();
+    std::fs::write(dir.join("moon.pkg"), "").unwrap();
+    for status in [0, 1] {
+        std::fs::write(
+            dir.join("exit_test.mbt"),
+            format!(
+                r#"
+#cfg(target="js")
+extern "js" fn stop(code : Int) -> Unit = "(code) => process.exit(code)"
+#cfg(target="wasm")
+fn stop(code : Int) -> Unit = "wasi_snapshot_preview1" "proc_exit"
+#cfg(target="wasm-gc")
+fn stop(code : Int) -> Unit = "__moonbit_sys_unstable" "exit"
+test "before" {{ println("before exit") }}
+test "panic exit" {{ stop({status}) }}
+test "after" {{ println("after exit") }}
+"#
+            ),
+        )
+        .unwrap();
+        for target in ["js", "wasm", "wasm-gc"] {
+            let output = moon_cmd(&dir)
+                .args(["test", "--target", target])
+                .assert()
+                .failure();
+            let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+            let stderr = std::str::from_utf8(&output.get_output().stderr).unwrap();
+            assert_eq!(stdout.trim(), "before exit", "{target}");
+            assert!(
+                stderr.contains("Active test at executable exit:")
+                    && stderr.contains("\"panic exit\""),
+                "{target}: {stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn exit_before_any_selected_case_fails_even_with_status_zero() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/startup_exit\"").unwrap();
+    std::fs::write(dir.join("moon.pkg"), "").unwrap();
+    std::fs::write(
+        dir.join("exit_test.mbt"),
+        r#"
+#cfg(target="native")
+extern "C" fn stop(code : Int) -> Unit = "_exit"
+#cfg(target="js")
+extern "js" fn stop(code : Int) -> Unit = "(code) => process.exit(code)"
+fn init { stop(0) }
+test "panic never started" { panic() }
+"#,
+    )
+    .unwrap();
+    for target in ["native", "js"] {
+        let output = moon_cmd(&dir)
+            .args(["test", "--target", target])
+            .assert()
+            .failure();
+        let stderr = std::str::from_utf8(&output.get_output().stderr).unwrap();
+        assert!(
+            stderr.contains("without reporting a result") && stderr.contains("panic never started"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn native_exit_after_return_does_not_satisfy_a_panic_test() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/cleanup_exit\"").unwrap();
+    std::fs::write(dir.join("moon.pkg"), "").unwrap();
+    std::fs::write(
+        dir.join("exit_test.mbt"),
+        r#"
+extern "C" fn on_exit(callback : FuncRef[() -> Unit]) -> Int = "atexit"
+extern "C" fn exit_immediately(code : Int) -> Unit = "_exit"
+test "panic during cleanup" {
+  ignore(on_exit(fn () { exit_immediately(17) }))
+}
+"#,
+    )
+    .unwrap();
+    let output = moon_cmd(&dir)
+        .args(["test", "--target", "native"])
         .assert()
-        .code(2)
-        .stdout_eq(snapbox::str![[r#"
-ordinary test ran
-{"package":"username/hello/lib","filename":"hello_wbtest.mbt","index":"3","test_name":"ordinary failure","message":"skipped test"}
-Total tests: 5, passed: 1, failed: 1, unsupported: 3.
-
-"#]].raw());
+        .failure();
+    let stderr = std::str::from_utf8(&output.get_output().stderr).unwrap();
+    assert!(
+        stderr.contains("test executable exited with") && stderr.contains("17"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("Active test at executable exit:"),
+        "{stderr}"
+    );
 }
 
 #[test]
