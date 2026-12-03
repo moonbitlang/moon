@@ -21,7 +21,7 @@
 //! Like Wasmtime's `func_wrap`, Rust parameter and result types determine the
 //! signature. Reference handles use the engine's roots and borrow the invocation;
 //! they are never encoded as integers or retained in a second handle table.
-#[cfg(all(not(feature = "v8"), any(feature = "wee8", feature = "wasmtime")))]
+#[cfg(all(feature = "wasmtime", not(feature = "v8")))]
 pub(crate) mod payload;
 pub(crate) mod values;
 pub(crate) use values::{ExternRef, Values};
@@ -60,8 +60,7 @@ pub(crate) struct MemoryCaller<'a, T> {
     pub(crate) termination: &'a crate::run_termination::TerminationRequest,
 }
 
-/// Adapter implementation of one invocation. Scoped callbacks accommodate wee8's
-/// checked store borrows without exposing a RefCell guard or changing Runtime ownership.
+/// The adapter scopes each borrow of host state or guest memory to one callback.
 pub(crate) trait CallContext<'call, T>: Values<'call> {
     fn with_data(&self, operation: &mut dyn FnMut(&T));
     fn with_memory(&mut self, operation: &mut dyn FnMut(MemoryCaller<'_, T>));
@@ -178,11 +177,8 @@ impl WasmParam for Option<ExternRef<'static>> {
 
 pub(crate) trait WasmResult: 'static {
     type Value<'call>;
-    // V8 wraps JS callbacks; the other adapters declare a native Wasm signature.
-    #[cfg_attr(
-        not(any(feature = "wee8", all(feature = "wasmtime", not(feature = "v8")))),
-        allow(dead_code)
-    )]
+    // Wasmtime uses the result type to declare a native Wasm signature.
+    #[cfg_attr(feature = "v8", allow(dead_code))]
     const TYPE: Option<WasmType>;
     fn encode<'call>(value: Self::Value<'call>) -> Option<Value<'call>>;
 }

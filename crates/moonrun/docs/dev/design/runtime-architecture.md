@@ -239,7 +239,7 @@ Shared ABI definitions are part of adaptation, not a fourth semantic layer.
 Their main homes are [wasm_imports](../../../src/wasm_imports),
 [async_api](../../../src/async_api), [core_api.rs](../../../src/core_api.rs),
 [unstable_api.rs](../../../src/unstable_api.rs),
-and domain-specific import registrations. The V8, Wasmtime, and wee8 adapters
+and domain-specific import registrations. The V8 and Wasmtime adapters
 provide engine conversion and memory access. Pure value conversions need no
 artificial Host Domain or permission check.
 

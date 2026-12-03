@@ -24,8 +24,6 @@ use super::ImportError;
 pub(crate) enum ExternRef<'call> {
     #[cfg(feature = "v8")]
     V8(v8::Local<'call, v8::Value>),
-    #[cfg(feature = "wee8")]
-    Wee8(wee8::ExternRef<'call>),
     #[cfg(all(feature = "wasmtime", not(feature = "v8")))]
     Wasmtime(
         wasmtime::Rooted<wasmtime::ExternRef>,

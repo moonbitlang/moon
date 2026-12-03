@@ -32,7 +32,6 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 n2 = { git = "https://github.com/moonbitlang/n2.git", rev = "26b15b3ac9c859d544bbfd9b4c66fe8fe289eaf3" }
-wee8 = { git = "https://github.com/moonbitlang/v8-custom-builds.git", rev = "4c2ed0621ee47ff36b3a1be373d28d397dfe3019" }
 arcstr = "1.2"
 moonbuild = { path = "./crates/moonbuild", version = "*" }
 moonbuild-rupes-recta = { path = "./crates/moonbuild-rupes-recta", version = "*" }
@@ -130,7 +129,8 @@ globset = "0.4"
 # Share vergen's date/time dependency when generating build versions.
 time = { version = "0.3.47", features = ["formatting"] }
 vergen = { version = "8.0.0", features = ["build", "git", "gitcl"] }
-v8 = "137.3.0"
+# Both V8 distributions must publish matching archives before this version advances.
+v8 = "=137.3.0"
 wasmtime = { version = "48.0.7", default-features = false, features = [
     "anyhow",
     "runtime",

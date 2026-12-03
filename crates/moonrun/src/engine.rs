@@ -22,10 +22,8 @@ use crate::runtime::{Executable, Runtime, RuntimeConfig, Stdio, WorkingDirectory
 use crate::source_map;
 #[cfg(feature = "v8")]
 use crate::v8 as backend;
-#[cfg(all(not(feature = "v8"), not(feature = "wee8"), feature = "wasmtime"))]
+#[cfg(all(feature = "wasmtime", not(feature = "v8")))]
 use crate::wasmtime as backend;
-#[cfg(all(feature = "wee8", not(feature = "v8")))]
-use crate::wee8 as backend;
 use anyhow::Context;
 use clap::Parser;
 use std::ffi::OsString;
@@ -70,7 +68,6 @@ impl EngineConfig {
 /// Existing compile/run entry points still initialize lazily when necessary,
 /// but multi-threaded embedders must arrange initialization explicitly.
 ///
-/// wee8 initializes its global backend here; its stack size remains per Engine.
 /// Wasmtime has no process-wide initialization here and configures each Engine
 /// separately. Initialization lasts for the lifetime of the process.
 pub fn initialize(config: EngineConfig) -> anyhow::Result<()> {
@@ -78,12 +75,7 @@ pub fn initialize(config: EngineConfig) -> anyhow::Result<()> {
     {
         backend::initialize(&config)
     }
-    #[cfg(all(feature = "wee8", not(feature = "v8")))]
-    {
-        let _ = config;
-        ::wee8::initialize().map_err(Into::into)
-    }
-    #[cfg(all(feature = "wasmtime", not(any(feature = "v8", feature = "wee8"))))]
+    #[cfg(all(feature = "wasmtime", not(feature = "v8")))]
     {
         let _ = config;
         Ok(())

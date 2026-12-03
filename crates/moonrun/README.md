@@ -2,8 +2,8 @@
 
 # moonrun
 
-Moonrun is the WebAssembly runtime for MoonBit. Shipping builds use V8, while a
-Wasmtime 48 backend is available as a compile-time development feature.
+Moonrun is the WebAssembly runtime for MoonBit. Shipping builds use upstream V8.
+Trimmed V8 and Wasmtime 48 are available for development.
 
 ## Platform Support
 
@@ -14,19 +14,30 @@ not supported.
 
 ## Building
 
-To build the project, ensure that Rust and Cargo are installed. Then execute:
-```
-cargo build
-```
+Moonrun has three build options. Run the command for the desired implementation
+from the workspace root.
 
-The default `moonrun` build selects V8. To build the Wasmtime backend:
+| Implementation | Command |
+| --- | --- |
+| Upstream V8 (default) | `cargo build --locked -p moonrun` |
+| Trimmed V8 | `cargo build --locked --config .cargo/v8-trimmed.toml -p moonrun` |
+| Wasmtime | `cargo build --locked -p moonrun --no-default-features --features wasmtime` |
 
-```sh
-cargo build -p moonrun --no-default-features --features wasmtime
-```
+Both V8 builds use the same rusty_v8 adapter. The opt-in Cargo configuration
+selects the trimmed archive and Rust bindings from the [Moonrun V8 release](https://github.com/moonbitlang/v8-custom-builds/releases/tag/v137.3.0).
+It supports Linux GNU x86_64 and arm64, macOS arm64, and Windows x86_64 MSVC.
+The trimmed binary is built under `target/v8-trimmed/`, so both V8 builds
+can coexist in one checkout. If you override `CARGO_TARGET_DIR` or `--target-dir`,
+give each distribution its own directory. rusty_v8 stages both libraries under the same name.
+Pass the same `--config` option to `cargo test` to test that build.
+Trimmed V8 takes the place of the retired `wee8` feature.
 
-V8 remains selected when both engine features are enabled; select Wasmtime by
-disabling default features as shown above. Both engines use the same Moonrun
+For an offline trimmed build, download the target's compressed archive and
+matching `src_binding_release_<target>.rs`, verify both against the release's
+`SHA256SUMS`, and set `RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH` to
+their absolute paths when running the trimmed build command.
+
+Enabling both engine features selects V8. Both engines use the same Moonrun
 Host Domains for async operations, filesystem and environment access, SQLite,
 memory-sanitizer state, policy, and termination. Wasmtime supports both `wasm`
 and `wasm-gc`, including JS-string builtins with `_` imported string constants,
@@ -122,134 +133,6 @@ without a preparation helper.
 Ordinary native children, internal moonrun execution, helper-tree cancellation,
 and blocking host-I/O cancellation remain follow-up work.
 Preparation cancellation still waits for the helper to exit.
-
-## Experimental wee8 backend
-
-The opt-in `wee8` backend uses V8's Wasm C entry points and the same public
-Rust `Engine`, `Module`, and `RunOptions` interface. Wasmtime continues to use its
-native Rust interface. Moonrun depends on the upstream `wee8` Rust crate at a
-pinned Git revision, like `n2`. That crate owns the safe native handles, private C
-declarations, artifact acquisition, and linking. Moonrun owns the engine adapter
-and shared host services.
-
-Build it directly with Cargo:
-
-```sh
-cargo build -p moonrun --no-default-features --features wee8
-```
-
-The upstream crate's build script downloads the target's archive and paired headers from the
-pinned [V8 release](https://github.com/moonbitlang/v8-custom-builds/releases/tag/v0.106.0-moonbit.7),
-checks SHA-256 before extraction, and caches the downloads in Cargo's build
-output directory. It uses Cargo's target, including for cross-compilation.
-Automatic downloads support Linux x86_64/ARM64, macOS ARM64 and Windows x86_64.
-The `.7` release temporarily omits macOS x86_64.
-Set `WEE8_MIRROR` to an alternate release-download base URL if needed; the
-script appends the pinned release tag and asset names.
-
-CI exercises this download path and tests wee8 separately on Linux, macOS and
-Windows. The existing V8 backend and default build continue using upstream
-rusty_v8. Building wee8 requires libclang for generating its C declarations.
-
-For a source or offline build, use the [pinned recipe](https://github.com/moonbitlang/v8-custom-builds)
-and provide both its decompressed archive and matching header explicitly to
-bypass downloading:
-
-```sh
-WEE8_ARCHIVE=/path/to/libwee8.a WEE8_HEADER=/path/to/wee8.h \
-  cargo build -p moonrun --no-default-features --features wee8
-```
-
-Decompress the target's archive first (`wee8.lib` on Windows). Place its
-`wasm.h` alongside `wee8.h`; both headers are checked against the supported revision; stock V8's older same-named functions
-have an incompatible ABI. The supplied archive must come from the matching
-recipe. This backend cannot be linked alongside rusty_v8 in the same binary.
-Enabling both `wee8` and `wasmtime` is allowed and selects wee8; Wasmtime uses
-its native Rust API and does not introduce another V8 archive.
-
-This is a working integration MVP, not a replacement for either full backend:
-
-- The core Wasm proposals enabled in the released V8: Wasm 2.0, tail calls,
-  extended constants, relaxed SIMD, multiple memories, internal shared-memory
-  atomics, GC, typed function references, and standardized exceptions.
-  Guest-defined memory/globals/tables and `_start` are supported.
-  The upstream Rust crate supports rooted host `externref` values;
-  Moonrun's shared host registrations support numeric and externref
-  arguments/results. The adapter preserves the guest's nullable/non-null
-  signature and rejects null results at a non-null boundary.
-- Legacy `spectest.print_char` output uses the same per-run UTF-16 writer as V8
-  and Wasmtime, including surrogate pairs. This supports ordinary compiler-produced
-  `wasm-gc` programs that keep their GC values inside the guest.
-- The same 18 WASIp1 imports registered by V8 and Wasmtime: arguments,
-  environment, randomness, stdio, descriptor closing and preopens, file opening,
-  directory enumeration, path operations, and process exit. Registrations and
-  Host Domain implementations are shared across all three engines. This is
-  Moonrun's existing capability surface, not the complete WASIp1 standard;
-  unsupported imports and signatures fail explicitly.
-- The existing numeric async and SQLite imports, including worker jobs,
-  completion pipes, host Handles, database values and filesystem policy; plus
-  the core executable-path imports. All use the same typed registrations and
-  Host Domains as V8 and Wasmtime.
-- The legacy string/byte-array builders and readers, string arrays, arguments,
-  environment lookup/mutation, synchronous filesystem operations, stdio,
-  clocks and process exit. All three engines use the
-  same typed import definitions. wee8 uses native V8 strings so values from
-  host services work directly with V8's JS-string builtins. Wasmtime keeps its
-  UTF-16 string payloads; byte/builders/readers retain shared Rust behavior.
-  Filesystem policy and I/O, environment and stdio use existing Host Domains. Values use rooted native externrefs,
-  with no separate reference table. Filesystem status results belong to one run.
-- Native exception tags and the MoonBit test driver. The adapter supplies the
-  compiler's `exception.tag` and catchable `exception.throw` imports, then uses
-  the shared execute/finish loop and test-result protocol. Guest failures allow
-  later tests to run; host errors and process exits retain their existing semantics.
-- Native V8 JS-string builtins and imported string constants. These are engine
-  operations, not host FFIs. Runtime compatibility imports supply `ffi-bytes`
-  with its imported memory, console output and memory-sanitizer instrumentation.
-- Guest and host failure diagnostics preserve Wasm function names, offsets and
-  source-map positions. `--no-stack-trace` suppresses frames. A custom stack
-  limit must fit the current native thread stack; it cannot enlarge that stack.
-- Reusable modules and fresh state per run. Compiled modules cross stores using
-  V8's `CompiledWasmModule` through wee8's `SharedModule`, preserving lazy
-  compilation and normal hotspot tier-up. Each run obtains its own module object
-  and instance; this is not a persistent, portable AOT artifact.
-- Host state remains in Rust. Guest memory is borrowed only during a synchronous
-  host call, using its current allocation after any guest memory growth.
-
-SIMD values and directly GC-typed references remain internal to guest code.
-Externalized GC references, including i31 values, can cross the host boundary
-through rooted externrefs. V8 validates modules, including GC-typed exports and
-shared memory; unsupported host representations are rejected when the host
-accesses them. Shared Wasm memory and atomics work inside the guest, but shared
-memories cannot be borrowed as exclusive, non-atomic Rust slices by host calls.
-
-Arbitrary host memory/global/table imports, callable funcref values, guest
-re-entry from host callbacks and debugger access remain outside this adapter.
-The runtime supplies `ffi-bytes.memory`, but memory-dependent shared imports
-still cannot look up an instance's exported memory during its Wasm start
-function. V8 still uses JS machinery internally.
-
-CI runs the shared host tests, the full Moonrun integration suite and all 587
-upstream async conformance tests with descriptor-leak checking on three OSes.
-
-Run the focused integration checks:
-
-```sh
-cargo test -p moonrun --no-default-features --features wee8 --test wee8 --test wasi_imports --test numeric_host_imports --test legacy_host_imports
-cargo test -p moonrun --no-default-features --features wee8 --lib
-cargo test -p moonrun --no-default-features --features wee8 --test test
-cargo test -p moonrun --no-default-features --features wee8 --test test test_moonrun_against_upstream_async -- --ignored --exact
-```
-
-The test-driver integration compiles MoonBit tests for `wasm` and `wasm-gc` in
-both debug and release modes and checks the result protocol and continuation
-after a guest failure. The legacy host-import suite runs the same Wasm modules on all three
-backends and checks environment isolation, filesystem policy and results,
-value/reader ownership, stdio, random numbers and time. It also runs compiler-produced
-clock and exit programs in both targets and profiles. The upstream async suite
-checks the actual compiler-generated async test driver and host services; SQLite
-CLI fixtures also check i64/f64 round trips. This requires the MoonBit toolchain, as do the other
-Moonrun compiler integration tests. It does not establish support for all MoonBit host
-imports or every `wasm-gc` configuration.
 
 ## Running
 
@@ -399,7 +282,7 @@ in that same termination scope. Managed executions use Engine-owned control
 through `terminate` and `wait`, and reject an extra termination receiver.
 Termination wakes async event-loop waits without guest signal registration.
 Grace periods belong to the caller; other synchronous host I/O must still
-return before termination can finish. Wasmtime and wee8 currently reject this
+return before termination can finish. Wasmtime currently rejects this
 option.
 
 A Run can make its working-directory selection explicit with

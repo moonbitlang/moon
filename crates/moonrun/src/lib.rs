@@ -21,16 +21,9 @@
 //! The interface is experimental. It separates guest termination from
 //! host-process termination and selects one Engine Backend at compile time.
 
-#[cfg(not(any(feature = "v8", feature = "wasmtime", feature = "wee8")))]
-compile_error!("moonrun requires an engine feature: `v8`, `wasmtime`, or `wee8`");
-#[cfg(all(feature = "wee8", feature = "v8"))]
-compile_error!(
-    "select wee8 with --no-default-features; wee8 and v8 link incompatible copies of V8"
-);
+#[cfg(not(any(feature = "v8", feature = "wasmtime")))]
+compile_error!("moonrun requires an engine feature: `v8` or `wasmtime`");
 
-// Shared host definitions remain available to every backend. The numeric wee8
-// adapter registers only a subset; unused definitions are intentional until its
-// import coverage grows. Its adapter still has unused-code checks enabled.
 mod async_api;
 mod async_host;
 // The binary and internal invocation adapters share this grammar. It is not
@@ -38,32 +31,21 @@ mod async_host;
 #[doc(hidden)]
 pub mod cli_support;
 mod core_api;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod engine;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod filesystem;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod guest_memory;
 pub mod ipc;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod memory_sanitizer;
 mod native_stack;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod network;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod policy;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod poll;
 mod process;
 mod process_tree;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod resource;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod run_signal;
 mod run_termination;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod runtime;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod source_map;
 mod sqlite;
 mod thread_pool;
@@ -74,16 +56,11 @@ mod upstream;
 mod util;
 #[cfg(feature = "v8")]
 mod v8;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod wasi;
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod wasm_diagnostic;
 mod wasm_imports;
 #[cfg(all(feature = "wasmtime", not(feature = "v8")))]
-#[cfg_attr(feature = "wee8", allow(dead_code))]
 mod wasmtime;
-#[cfg(feature = "wee8")]
-mod wee8;
 
 pub use engine::{Engine, EngineConfig, Module, RunOptions, RunOutcome, initialize};
 pub use process_tree::{ProcessError, ProcessInfo, ProcessState, VirtualPid};
