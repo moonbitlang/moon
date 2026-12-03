@@ -64,7 +64,7 @@ fn assert_duplicate(error: anyhow::Error, field: &str, source: &str) {
     for (key, span) in [first, repeated] {
         assert_eq!(
             source[span.bytes.clone()].trim_matches('"'),
-            key.as_str(),
+            key.name(),
             "{source}"
         );
     }
@@ -262,6 +262,21 @@ fn package_warning_list_preserves_empty_spelling_and_decoded_strings() {
         let (pkg, _) = convert_test_pkg_dsl(source, true).unwrap();
         assert_eq!(pkg.warn_list.as_deref(), expected, "{source}");
     }
+}
+
+#[test]
+fn warning_type_error_labels_the_written_value() {
+    let source = "// options\r\noptions = {\"猫\": {\"warn_list\": true}, \"warn_list\": [1, 2]}";
+    let error = convert_test_pkg_dsl(source, false)
+        .unwrap_err()
+        .downcast::<ManifestFieldError>()
+        .unwrap();
+    let [(label, span)] = error.declarations.as_slice() else {
+        panic!("expected the value of the direct option");
+    };
+    assert_eq!(label.to_string(), "value of `warn_list`");
+    assert_eq!(&source[span.bytes.clone()], "[1, 2]");
+    assert_eq!((span.loc.start.line, span.loc.start.column), (2, 51));
 }
 
 #[test]
@@ -926,8 +941,8 @@ fn convert_pkg_dsl_rejects_removed_use_async_io() {
     let [(name, span)] = field.declarations.as_slice() else {
         panic!("expected the unknown declaration");
     };
-    assert_eq!(name, "use_async_io");
-    assert_eq!(&source[span.bytes.clone()], name);
+    assert_eq!(name.name(), "use_async_io");
+    assert_eq!(&source[span.bytes.clone()], name.name());
     assert_eq!((span.loc.start.line, span.loc.start.column), (1, 27));
 }
 
@@ -943,8 +958,8 @@ fn duplicate_package_declaration_points_back_to_the_original() {
         .declarations
         .iter()
         .map(|(name, span)| {
-            assert_eq!(name, "pkgtype");
-            assert_eq!(&source[span.bytes.clone()], name);
+            assert_eq!(name.name(), "pkgtype");
+            assert_eq!(&source[span.bytes.clone()], name.name());
             (
                 span.loc.start.line,
                 span.loc.start.column,

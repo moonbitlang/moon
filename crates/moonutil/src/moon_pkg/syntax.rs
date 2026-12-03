@@ -124,10 +124,13 @@ pub struct ImportItem {
     pub star: Option<Span>,
 }
 
+/// Source ranges for a declaration or a direct member of `options`.
 #[derive(Debug)]
-pub(crate) struct FieldKey {
+pub(crate) struct FieldLocation {
     pub name: String,
-    pub span: Span,
+    pub key: Span,
+    /// The right-hand expression for an assignment or an option member.
+    pub value: Option<Span>,
     /// Removing an option includes its following comma, or its whole single-entry declaration.
     pub removal: Option<Span>,
 }
@@ -136,7 +139,7 @@ pub(crate) struct FieldKey {
 #[derive(Debug, Default)]
 pub struct Dsl {
     pub(super) entries: Vec<(String, serde_json_lenient::Value)>,
-    pub(crate) field_keys: Vec<FieldKey>,
+    pub(crate) field_locations: Vec<FieldLocation>,
 }
 
 impl Dsl {
@@ -144,9 +147,9 @@ impl Dsl {
     /// order. Repeated declarations retain separate spans. Import entries point
     /// to the `import` keyword, including when preceded by `#cfg`.
     pub fn field_keys(&self) -> impl Iterator<Item = (&str, &Span)> {
-        self.field_keys
+        self.field_locations
             .iter()
-            .map(|field| (field.name.as_str(), &field.span))
+            .map(|field| (field.name.as_str(), &field.key))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &serde_json_lenient::Value)> {

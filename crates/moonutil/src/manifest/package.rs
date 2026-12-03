@@ -382,11 +382,6 @@ fn normalize_pkg_dsl(
             }
         }
     }
-    if let Some(warnings) = map.remove("warnings")
-        && let Some(warnings) = super::decode_warnings(warnings, "moon.pkg")?
-    {
-        map.insert(String::from("warn_list"), Value::String(warnings));
-    }
     if is_project_owned && map.contains_key("supported-targets") {
         user_log.warn("`options(\"supported-targets\": ...)` in `moon.pkg` is deprecated. Please use `supported_targets = ...` instead.");
     }
@@ -398,17 +393,46 @@ fn normalize_pkg_dsl(
 
 impl ManifestOptions {
     /// Declaration checking already established which spelling supplied this setting.
-    fn read_package_field<T: serde::de::DeserializeOwned>(
-        &mut self,
-        name: &str,
-    ) -> anyhow::Result<Option<T>> {
-        let spelling = checks::ALIASES
+    fn package_field_spelling<'a>(&self, name: &'a str) -> &'a str {
+        checks::ALIASES
             .iter()
             .find_map(|&(alias, setting)| {
                 (setting == name && self.fields.contains_key(alias)).then_some(alias)
             })
-            .unwrap_or(name);
+            .unwrap_or(name)
+    }
+
+    fn read_package_field<T: serde::de::DeserializeOwned>(
+        &mut self,
+        name: &str,
+    ) -> anyhow::Result<Option<T>> {
+        let spelling = self.package_field_spelling(name);
         self.read(spelling, None)
+    }
+}
+
+impl ManifestFieldError {
+    /// Look up the written spelling after declaration checks have established uniqueness.
+    fn invalid_type(path: &Path, dsl: &moon_pkg::Dsl, spelling: &str, expected: &str) -> Self {
+        use super::ManifestFieldLabel::{Key, Value};
+
+        let declarations = dsl
+            .field_locations
+            .iter()
+            .find(|field| field.name == spelling)
+            .map(|field| match &field.value {
+                Some(span) => (Value(field.name.clone()), span.clone()),
+                None => (Key(field.name.clone()), field.key.clone()),
+            })
+            .into_iter()
+            .collect();
+        Self {
+            error_code: crate::diagnostic::INVALID_MOON_PKG_CONFIG,
+            message: format!("`{spelling}` must be {expected}"),
+            path: path.into(),
+            declarations,
+            source_text: None,
+        }
     }
 }
 
@@ -432,7 +456,11 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let pkgtype: Option<PkgType> = options.read("pkgtype", None)?;
     let link = options.read("link", None)?;
     let formatter: Option<MoonPkgFormatterJSON> = options.read("formatter", None)?;
-    let warn_list: Option<String> = options.read_package_field("warn_list")?;
+    let spelling = options.package_field_spelling("warn_list");
+    let warn_list = options
+        .read::<String>(spelling, None)
+        .map_err(|_| ManifestFieldError::invalid_type(path, &dsl, spelling, "a string"))?
+        .filter(|list| spelling != "warnings" || !list.is_empty());
     // TODO: Remove recognition when moonc stops reading this deprecated option.
     // This does not restore Moon's removed test-import-all behavior.
     let legacy_test_import_all: Option<bool> = options.read("test-import-all", None)?;

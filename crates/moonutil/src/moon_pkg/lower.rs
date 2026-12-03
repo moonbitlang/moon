@@ -19,7 +19,7 @@
 use super::{
     cfg,
     lexer::Span,
-    syntax::{Declaration, Dsl, Expr, Field, FieldKey, Located},
+    syntax::{Declaration, Dsl, Expr, Field, FieldLocation, Located},
 };
 use serde_json_lenient::{Map, Number, Value, json};
 
@@ -103,7 +103,7 @@ fn object(fields: Vec<Field>) -> Result<Value, ParseError> {
     Ok(Value::Object(result))
 }
 
-fn option_keys(source: &str, declaration: &Span, fields: &[Field]) -> Vec<FieldKey> {
+fn option_locations(source: &str, declaration: &Span, fields: &[Field]) -> Vec<FieldLocation> {
     fields
         .iter()
         .map(|field| {
@@ -130,9 +130,10 @@ fn option_keys(source: &str, declaration: &Span, fields: &[Field]) -> Vec<FieldK
                         loc: key.span.loc.start..end,
                     }
                 };
-            FieldKey {
+            FieldLocation {
                 name: key.inner.clone(),
-                span: key.span.clone(),
+                key: key.span.clone(),
+                value: Some(field.value.span.clone()),
                 removal: Some(removal),
             }
         })
@@ -152,6 +153,10 @@ fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl
     let mut dsl = Dsl::default();
     for declaration in declarations {
         let mut options = Vec::new();
+        let value_span = match &declaration.inner {
+            Declaration::Assign { value, .. } => Some(value.span.clone()),
+            Declaration::Call { .. } | Declaration::Import { .. } => None,
+        };
         let (key, val) = match declaration.inner {
             Declaration::Call { key, args: fields }
             | Declaration::Assign {
@@ -163,7 +168,7 @@ fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl
                     },
             } => {
                 if key.inner == "options" {
-                    options = option_keys(source, &declaration.span, &fields);
+                    options = option_locations(source, &declaration.span, &fields);
                 }
                 (key, object(fields)?)
             }
@@ -200,12 +205,13 @@ fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl
                 (Located::new(name, keyword), Value::Array(items))
             }
         };
-        dsl.field_keys.push(FieldKey {
+        dsl.field_locations.push(FieldLocation {
             name: key.inner.clone(),
-            span: key.span,
+            key: key.span,
+            value: value_span,
             removal: None,
         });
-        dsl.field_keys.extend(options);
+        dsl.field_locations.extend(options);
         dsl.entries.push((key.inner, val));
     }
     Ok(dsl)

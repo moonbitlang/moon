@@ -74,7 +74,7 @@ impl SourceReport {
     }
 }
 
-/// Render the declaration keys against the exact manifest text that was parsed.
+/// Render the field labels against the exact manifest text that was parsed.
 pub fn render_manifest_field_error(
     error: &moonutil::manifest::ManifestFieldError,
     color: bool,
@@ -101,7 +101,7 @@ pub fn render_manifest_field_error(
         error
             .declarations
             .iter()
-            .map(|(key, span)| (span.bytes.clone(), format!("`{key}` declared here"))),
+            .map(|(label, span)| (span.bytes.clone(), label.to_string())),
         writer,
     )
 }

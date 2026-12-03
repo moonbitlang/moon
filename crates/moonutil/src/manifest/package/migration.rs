@@ -24,7 +24,7 @@ use anyhow::Context;
 
 use crate::{
     diagnostic::{DEPRECATED_SYNTAX, ManifestEdit, ManifestFix, ManifestWarning},
-    moon_pkg::{Dsl, FieldKey, Pos},
+    moon_pkg::{Dsl, FieldLocation, Pos},
     package::PackageKind,
 };
 
@@ -51,14 +51,14 @@ impl Migration {
         warn_list: Option<&str>,
     ) -> anyhow::Result<ManifestWarning> {
         let field = dsl
-            .field_keys
+            .field_locations
             .iter()
             .find(|field| self.keys.contains(&field.name.as_str()))
             .context("missing option key for package kind migration")?;
         Ok(ManifestWarning {
             code: DEPRECATED_SYNTAX,
             path: path.to_owned(),
-            span: field.span.clone(),
+            span: field.key.clone(),
             message: self.message,
             warn_list: warn_list.unwrap_or_default().to_owned(),
             fix: self.fix.and_then(|fix| fix.for_field(source, field)),
@@ -67,7 +67,7 @@ impl Migration {
 }
 
 impl Fix {
-    fn for_field(self, source: &str, field: &FieldKey) -> Option<ManifestFix> {
+    fn for_field(self, source: &str, field: &FieldLocation) -> Option<ManifestFix> {
         let removal = field.removal.as_ref()?;
         // A multiline removal may discard a comment between the key and its value.
         if removal.loc.start.line != removal.loc.end.line {
@@ -84,7 +84,7 @@ impl Fix {
             Self::DeclareKind { kind, title } => {
                 let declaration = format!("pkgtype(kind: \"{}\")", kind.as_str());
                 // A sole, single-line option includes its enclosing declaration.
-                if removal.bytes.start < field.span.bytes.start {
+                if removal.bytes.start < field.key.bytes.start {
                     edits[0].new_text = if expect.ends_with(';') {
                         format!("{declaration};")
                     } else {
