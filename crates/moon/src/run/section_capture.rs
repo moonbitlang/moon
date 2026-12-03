@@ -55,24 +55,27 @@ impl<'a> SectionCapture<'a> {
     }
 
     /// Feed a line into the capture buffer. The line should contain the newline character.
-    fn feed_line(&mut self, line: &str) -> Option<LineCaptured> {
-        if line.trim_end().ends_with(self.begin_delimiter) {
+    fn feed_line(&mut self, line: &[u8]) -> Option<LineCaptured> {
+        if line
+            .trim_ascii_end()
+            .ends_with(self.begin_delimiter.as_bytes())
+        {
             self.state = SectionCaptureState::Capturing;
             if self.include_delimiters {
-                self.capture_buffer.push_str(line);
+                self.capture_buffer.push_str(&String::from_utf8_lossy(line));
             }
-            let end_index = line.trim_end().len() - self.begin_delimiter.len();
+            let end_index = line.trim_ascii_end().len() - self.begin_delimiter.len();
             return Some(LineCaptured::Suffix(end_index));
         }
         if matches!(self.state, SectionCaptureState::Capturing)
-            && line.starts_with(self.end_delimiter)
+            && line.starts_with(self.end_delimiter.as_bytes())
         {
             self.state = SectionCaptureState::Complete;
             if self.include_delimiters {
-                self.capture_buffer.push_str(line);
+                self.capture_buffer.push_str(&String::from_utf8_lossy(line));
             }
             let start_index = self.end_delimiter.len();
-            if line.trim().len() == self.end_delimiter.len() {
+            if line.trim_ascii().len() == self.end_delimiter.len() {
                 // The whole line is just the end delimiter.
                 return Some(LineCaptured::All);
             } else {
@@ -80,7 +83,7 @@ impl<'a> SectionCapture<'a> {
             }
         }
         if matches!(self.state, SectionCaptureState::Capturing) {
-            self.capture_buffer.push_str(line);
+            self.capture_buffer.push_str(&String::from_utf8_lossy(line));
             return Some(LineCaptured::All);
         }
         None
@@ -116,7 +119,7 @@ fn handle_stdout<P: FnMut(&str)>(
         }
         let capture_status = captures
             .iter_mut()
-            .find_map(|capture| capture.feed_line(&buf));
+            .find_map(|capture| capture.feed_line(buf.as_bytes()));
         match capture_status {
             None => print(&buf),
             Some(LineCaptured::All) => {}
@@ -127,20 +130,23 @@ fn handle_stdout<P: FnMut(&str)>(
     Ok(())
 }
 
-/// Async version of [`handle_stdout`].
-pub(super) async fn handle_stdout_async(
+/// Collect framed sections and forward the other bytes to the original stream.
+pub(super) async fn handle_output_async(
     proc: impl AsyncBufRead,
     captures: &mut [&mut SectionCapture<'_>],
+    mut output: impl tokio::io::AsyncWrite + Unpin,
 ) -> anyhow::Result<()> {
     use tokio::io::AsyncBufReadExt;
-    let mut buf = String::new();
-
     tokio::pin!(proc);
-    let mut stdout = tokio::io::stdout();
+    if captures.is_empty() {
+        tokio::io::copy(&mut proc, &mut output).await?;
+        return Ok(());
+    }
+    let mut buf = Vec::new();
 
     loop {
         buf.clear();
-        let n = proc.read_line(&mut buf).await?;
+        let n = proc.read_until(b'\n', &mut buf).await?;
         if n == 0 {
             break;
         }
@@ -149,17 +155,17 @@ pub(super) async fn handle_stdout_async(
             .find_map(|capture| capture.feed_line(&buf));
         match capture_status {
             None => {
-                stdout.write_all(buf.as_bytes()).await?;
-                stdout.flush().await?;
+                output.write_all(&buf).await?;
+                output.flush().await?;
             }
             Some(LineCaptured::All) => {}
             Some(LineCaptured::Prefix(start_index)) => {
-                stdout.write_all(&buf.as_bytes()[start_index..]).await?;
-                stdout.flush().await?;
+                output.write_all(&buf[start_index..]).await?;
+                output.flush().await?;
             }
             Some(LineCaptured::Suffix(end_index)) => {
-                stdout.write_all(&buf.as_bytes()[..end_index]).await?;
-                stdout.flush().await?;
+                output.write_all(&buf[..end_index]).await?;
+                output.flush().await?;
             }
         }
     }

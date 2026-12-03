@@ -124,9 +124,9 @@ fn moonbit_test_driver_internal_do_execute(
   let file = moonbit_test_driver_internal_escape_json(filename)
 
   fn emit(record : String) {
-    @moonbitlang/core/prelude.println("{BEGIN_MOONTEST}")
-    @moonbitlang/core/prelude.println(record)
-    @moonbitlang/core/prelude.println("{END_MOONTEST}")
+    moonbit_test_driver_internal_write_event(
+      "{BEGIN_MOONTEST}\n\{record}\n{END_MOONTEST}",
+    )
   }
 
   fn handle_start() {
@@ -190,4 +190,16 @@ fn moonbit_test_driver_internal_do_execute(
     MoonBitTestDriverInternalUnsupported =>
       emit("{\"type\":\"unsupported\",\"file\":\{file},\"index\":\{index}}")
   }
+}
+
+///|
+#cfg(any(target="native", target="js"))
+fn moonbit_test_driver_internal_write_event(section : String) -> Unit {
+  @moonbitlang/core/prelude.eprintln(section)
+}
+
+///|
+#cfg(any(target="wasm", target="wasm-gc"))
+fn moonbit_test_driver_internal_write_event(section : String) -> Unit {
+  @moonbitlang/core/prelude.println(section)
 }
