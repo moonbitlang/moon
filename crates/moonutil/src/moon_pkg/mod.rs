@@ -16,9 +16,12 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+mod cfg;
 mod lexer;
+mod lower;
 mod parser;
 mod syntax;
 pub use lexer::*;
+pub use lower::ParseError;
 pub use parser::*;
 pub use syntax::*;

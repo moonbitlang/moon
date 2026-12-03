@@ -1,0 +1,212 @@
+// moon: The build system and package manager for MoonBit.
+// Copyright (C) 2026 International Digital Economy Academy
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
+
+use super::{
+    cfg,
+    lexer::Span,
+    syntax::{Declaration, Dsl, Expr, Field, FieldKey, Located},
+};
+use serde_json_lenient::{Map, Number, Value, json};
+
+#[derive(Debug)]
+pub enum ParseError {
+    UnexpectedToken { spelling: String, loc: super::Loc },
+    IntegerOutOfRange { literal: String, loc: super::Loc },
+    DuplicateKey { key: String, loc: super::Loc },
+    InvalidCfg { message: String, loc: super::Loc },
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ParseError::DuplicateKey { key, loc } => write!(
+                f,
+                "duplicate key `{key}` at line {}, column {}",
+                loc.start.line, loc.start.column
+            ),
+            ParseError::InvalidCfg { message, loc } => write!(
+                f,
+                "{message} at line {}, column {}",
+                loc.start.line, loc.start.column
+            ),
+            ParseError::UnexpectedToken { spelling, loc } => {
+                if spelling == "#cfg" {
+                    f.write_str(cfg::IMPORT_ONLY)?;
+                } else {
+                    write!(f, "unexpected token {spelling}")?;
+                }
+                write!(
+                    f,
+                    " at line {}, column {}",
+                    loc.start.line, loc.start.column
+                )
+            }
+            ParseError::IntegerOutOfRange { literal, loc } => {
+                write!(
+                    f,
+                    "integer literal `{literal}` is out of range at line {}, column {}",
+                    loc.start.line, loc.start.column
+                )
+            }
+        }
+    }
+}
+
+fn value(expr: Located<Expr>) -> Result<Value, ParseError> {
+    Ok(match expr.inner {
+        Expr::String(s) => Value::String(s),
+        Expr::Bool(b) => Value::Bool(b),
+        Expr::Integer(literal) => Value::Number(
+            literal
+                .parse::<i64>()
+                .map(Number::from)
+                .or_else(|_| literal.parse::<u64>().map(Number::from))
+                .map_err(|_| ParseError::IntegerOutOfRange {
+                    literal,
+                    loc: expr.span.loc,
+                })?,
+        ),
+        Expr::Array(items) => Value::Array(items.into_iter().map(value).collect::<Result<_, _>>()?),
+        Expr::Object(fields) => object(fields)?,
+    })
+}
+
+fn object(fields: Vec<Field>) -> Result<Value, ParseError> {
+    let mut result = Map::new();
+    for Field {
+        key, value: expr, ..
+    } in fields
+    {
+        let val = value(expr)?;
+        if result.insert(key.inner.clone(), val).is_some() {
+            return Err(ParseError::DuplicateKey {
+                key: key.inner,
+                loc: key.span.loc,
+            });
+        }
+    }
+    Ok(Value::Object(result))
+}
+
+fn option_keys(source: &str, declaration: &Span, fields: &[Field]) -> Vec<FieldKey> {
+    fields
+        .iter()
+        .map(|field| {
+            let key = &field.key;
+            let removal =
+                if fields.len() == 1 && declaration.loc.start.line == declaration.loc.end.line {
+                    declaration.clone()
+                } else {
+                    // A trailing comma is optional. Remove a following comma and horizontal whitespace,
+                    // preserving comments and the indentation of the next line.
+                    let mut end = field.value.span.loc.end;
+                    let mut byte_end = field.value.span.bytes.end;
+                    if let Some(comma) = &field.comma {
+                        let blanks = source[comma.bytes.end..]
+                            .bytes()
+                            .take_while(|b| matches!(b, b' ' | b'\t'))
+                            .count();
+                        byte_end = comma.bytes.end + blanks;
+                        end = comma.loc.end;
+                        end.column += blanks;
+                    }
+                    Span {
+                        bytes: key.span.bytes.start..byte_end,
+                        loc: key.span.loc.start..end,
+                    }
+                };
+            FieldKey {
+                name: key.inner.clone(),
+                span: key.span.clone(),
+                removal: Some(removal),
+            }
+        })
+        .collect()
+}
+
+impl Dsl {
+    pub(crate) fn from_syntax(
+        source: &str,
+        declarations: Vec<Located<Declaration>>,
+    ) -> anyhow::Result<Self> {
+        manifest(source, declarations).map_err(|error| anyhow::anyhow!("Parsing error: {error}"))
+    }
+}
+
+fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl, ParseError> {
+    let mut dsl = Dsl::default();
+    for declaration in declarations {
+        let mut options = Vec::new();
+        let (key, val) = match declaration.inner {
+            Declaration::Call { key, args: fields }
+            | Declaration::Assign {
+                key,
+                value:
+                    Located {
+                        inner: Expr::Object(fields),
+                        ..
+                    },
+            } => {
+                if key.inner == "options" {
+                    options = option_keys(source, &declaration.span, &fields);
+                }
+                (key, object(fields)?)
+            }
+            Declaration::Assign { key, value: expr } => (key, value(expr)?),
+            Declaration::Import {
+                conditions,
+                keyword,
+                kind,
+                items,
+            } => {
+                let allowed = cfg::import_targets(conditions)?;
+                let items = items
+                    .into_iter()
+                    .map(|item| {
+                        let item = item.inner;
+                        if item.alias.is_none() && item.star.is_none() && allowed.is_none() {
+                            return Value::String(item.path.inner);
+                        }
+                        let mut object = Map::new();
+                        object.insert("path".into(), Value::String(item.path.inner));
+                        if let Some(alias) = item.alias {
+                            object.insert("alias".into(), Value::String(alias.inner));
+                        }
+                        if item.star.is_some() {
+                            object.insert("import-all".into(), Value::Bool(true));
+                        }
+                        if let Some(targets) = &allowed {
+                            object.insert("targets".into(), json!(targets));
+                        }
+                        Value::Object(object)
+                    })
+                    .collect();
+                let name = kind.map_or_else(|| "import".into(), |s| format!("{}-import", s.inner));
+                (Located::new(name, keyword), Value::Array(items))
+            }
+        };
+        dsl.field_keys.push(FieldKey {
+            name: key.inner.clone(),
+            span: key.span,
+            removal: None,
+        });
+        dsl.field_keys.extend(options);
+        dsl.entries.push((key.inner, val));
+    }
+    Ok(dsl)
+}

@@ -18,6 +18,112 @@
 
 use super::lexer::Span;
 
+/// The lexer supplies both coordinates. Chumsky combines the first and last
+/// token endpoints when it wraps a larger syntax node.
+impl chumsky::span::Span for Span {
+    type Context = ();
+    type Offset = (usize, super::Pos);
+
+    fn new((): (), range: std::ops::Range<Self::Offset>) -> Self {
+        Self {
+            bytes: range.start.0..range.end.0,
+            loc: range.start.1..range.end.1,
+        }
+    }
+
+    fn context(&self) {}
+
+    fn start(&self) -> Self::Offset {
+        (self.bytes.start, self.loc.start)
+    }
+
+    fn end(&self) -> Self::Offset {
+        (self.bytes.end, self.loc.end)
+    }
+}
+
+pub type Located<T> = chumsky::span::Spanned<T, Span>;
+
+impl<T> chumsky::span::WrappingSpan<T> for Span {
+    type Spanned = Located<T>;
+
+    fn make_wrapped(self, inner: T) -> Located<T> {
+        Located::new(inner, self)
+    }
+
+    fn inner_of(node: &Located<T>) -> &T {
+        &node.inner
+    }
+
+    fn span_of(node: &Located<T>) -> &Self {
+        &node.span
+    }
+}
+
+#[derive(Debug)]
+pub enum Declaration {
+    Assign {
+        key: Located<String>,
+        value: Located<Expr>,
+    },
+    Call {
+        key: Located<String>,
+        args: Vec<Field>,
+    },
+    Import {
+        conditions: Vec<Located<CfgAttribute>>,
+        keyword: Span,
+        kind: Option<Located<String>>,
+        items: Vec<Located<ImportItem>>,
+    },
+}
+
+#[derive(Debug)]
+pub enum Expr {
+    Bool(bool),
+    String(String),
+    Integer(String),
+    Array(Vec<Located<Expr>>),
+    Object(Vec<Field>),
+}
+
+#[derive(Debug)]
+pub struct Field {
+    pub key: Located<String>,
+    pub value: Located<Expr>,
+    /// A fix that removes this field may also remove its separator.
+    pub comma: Option<Span>,
+}
+
+#[derive(Debug)]
+pub struct CfgAttribute {
+    pub condition: Located<CfgExpr>,
+}
+
+#[derive(Debug)]
+pub enum CfgExpr {
+    Bool(bool),
+    Target(Located<String>),
+    Call {
+        op: Located<CfgOp>,
+        args: Vec<Located<CfgExpr>>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CfgOp {
+    All,
+    Any,
+    Not,
+}
+
+#[derive(Debug)]
+pub struct ImportItem {
+    pub path: Located<String>,
+    pub alias: Option<Located<String>>,
+    pub star: Option<Span>,
+}
+
 #[derive(Debug)]
 pub(crate) struct FieldKey {
     pub name: String,
@@ -26,6 +132,7 @@ pub(crate) struct FieldKey {
     pub removal: Option<Span>,
 }
 
+/// TODO: Drop this projection when all manifest decoders consume located declarations directly.
 #[derive(Debug, Default)]
 pub struct Dsl {
     pub(super) entries: Vec<(String, serde_json_lenient::Value)>,
