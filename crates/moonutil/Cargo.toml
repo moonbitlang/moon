@@ -49,6 +49,7 @@ relative-path.workspace = true
 serde_yaml.workspace = true
 slotmap.workspace = true
 shlex.workspace = true
+chumsky.workspace = true
 logos.workspace = true
 tempfile.workspace = true
 

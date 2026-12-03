@@ -124,6 +124,7 @@ ignore = "0.4.23"
 similar = { version = "2.7.0", features = ["inline"] }
 notify = "6.1.1"
 json-structural-diff = { version = "0.1.0", features = ["colorize"] }
+chumsky = "0.14.2"
 logos = "0.16.1"
 globset = "0.4"
 # Share vergen's date/time dependency when generating build versions.
