@@ -143,6 +143,47 @@ Total tests: 5, passed: 1, failed: 1, unsupported: 3.
 }
 
 #[test]
+fn native_driver_runs_the_requested_index_regardless_of_its_name() {
+    // The test is named "panic" but its body returns. A direct caller should
+    // see that return in the event stream. Moon grades the expectation.
+    let dir = Fixture::readonly("panic.in");
+    let build = moon_cmd(&dir)
+        .args([
+            "test",
+            "--target",
+            "native",
+            "--build-only",
+            "--file",
+            "hello_wbtest.mbt",
+            "--package",
+            "username/hello/lib",
+        ])
+        .assert()
+        .success();
+    let artifacts: serde_json::Value = serde_json::from_slice(&build.get_output().stdout).unwrap();
+    let paths = artifacts["artifacts_path"].as_array().unwrap();
+    assert_eq!(paths.len(), 1);
+    let executable = dunce::simplified(std::path::Path::new(paths[0].as_str().unwrap()));
+    snapbox::cmd::Command::new(executable)
+        .arg("hello_wbtest.mbt:0-1")
+        .assert()
+        .success()
+        .stdout_eq("")
+        .stderr_eq(
+            snapbox::str![[r#"
+----- BEGIN MOON TEST RESULT -----
+{"type":"start","file":"hello_wbtest.mbt","index":0,"typed_results":true}
+----- END MOON TEST RESULT -----
+----- BEGIN MOON TEST RESULT -----
+{"type":"result","file":"hello_wbtest.mbt","index":0,"message":"","outcome":"return"}
+----- END MOON TEST RESULT -----
+
+"#]]
+            .raw(),
+        );
+}
+
+#[test]
 fn test_validate_import() {
     let dir = TestDir::new("validate_import.in");
     check(
@@ -920,7 +961,7 @@ fn moon_test_target_js_panic_with_sourcemap() {
             [username/hello] test lib/hello_test.mbt:1 ("hello") failed: Error
                 at $panic ($ROOT/_build/js/debug/test/lib/lib.blackbox_test.js:16:9)
                 at f ($ROOT/src/lib/hello_test.mbt:3:5)
-                at moonbit_test_driver_internal_js_catch ($ROOT/src/lib/__generated_driver_for_blackbox_test.mbt:469:11)
+                at moonbit_test_driver_internal_js_catch ($ROOT/src/lib/__generated_driver_for_blackbox_test.mbt:465:11)
             Total tests: 1, passed: 0, failed: 1."#]],
     );
 }

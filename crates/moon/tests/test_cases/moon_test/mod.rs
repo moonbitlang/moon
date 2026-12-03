@@ -527,6 +527,15 @@ fn unsupported_async_tests_are_counted_before_scheduling() {
         assert_eq!(stdout.replace("\r\n", "\n"), expected, "{target}");
     }
 
+    // Build-only exposes the actual selection Moon would send to Node.
+    // An exclusively unsupported selection needs no test process.
+    moon_cmd(&dir)
+        .args(args)
+        .args(["--target", "js", "--build-only", "--filter", "panic*"])
+        .assert()
+        .success()
+        .stdout_eq("{\"artifacts_path\":[]}\n");
+
     // The same marked case counts exactly once under each selection.
     moon_cmd(&dir)
         .args(args)

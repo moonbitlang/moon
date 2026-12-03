@@ -146,10 +146,6 @@ fn[F] MoonBitTestDriverInternalTestMap::runnable(
     if is_async && !MOONBIT_TEST_DRIVER_INTERNAL_SUPPORTS_ASYNC {
       raise MoonBitTestDriverInternalUnsupported
     }
-    if (is_async || MOONBIT_TEST_DRIVER_INTERNAL_IS_NATIVE) &&
-      entry.1.has_prefix("panic") {
-      raise MoonBitTestDriverInternalUnsupported
-    }
     @moonbitlang/core/builtin.Some(entry)
   } else {
     @moonbitlang/core/builtin.None
