@@ -49,6 +49,27 @@ fn convert_test_pkg_json(
     )
 }
 
+fn assert_duplicate(error: anyhow::Error, field: &str, source: &str) {
+    let error = error.downcast::<ManifestFieldError>().unwrap();
+    assert_eq!(error.error_code, 4192);
+    assert_eq!(
+        error.message,
+        format!("Duplicate key '{field}'"),
+        "{source}"
+    );
+    let [repeated, first] = error.declarations.as_slice() else {
+        panic!("expected two declarations in {source}")
+    };
+    assert!(first.1.bytes.end <= repeated.1.bytes.start);
+    for (key, span) in [first, repeated] {
+        assert_eq!(
+            source[span.bytes.clone()].trim_matches('"'),
+            key.as_str(),
+            "{source}"
+        );
+    }
+}
+
 fn assert_pkg_dsl_matches_json(source: &str, json: Value) {
     for is_project_owned in [false, true] {
         let (dsl_log, dsl_capture) = UserLog::captured(log::LevelFilter::Warn);
@@ -225,7 +246,7 @@ fn convert_pkg_dsl_preserves_option_aliases_and_validation() {
         }
         let source = format!(r#"options("{key}": {value}, "{alias}": {value})"#);
         let error = convert_test_pkg_dsl(&source, false).unwrap_err();
-        assert_eq!(error.to_string(), format!("duplicate field `{key}`"));
+        assert_duplicate(error, key, &source);
     }
 }
 
@@ -245,6 +266,12 @@ fn convert_pkg_dsl_rejects_duplicate_options() {
         (r#"rule(name: "a", command: "echo a")"#, "rule: []", "rule"),
         ("experimental = false", "experimental: true", "experimental"),
         (r#"warnings = "+1""#, r#"warnings: "+1""#, "warnings"),
+        // Even an ill-typed value declares the setting before decoding.
+        (
+            "warnings = 123",
+            r#""猫": true, "warn-list": """#,
+            "warn_list",
+        ),
         (r#"warnings = """#, r#"warn_list: "+1""#, "warn_list"),
         (r#"warnings = "+1""#, r#""warn-list": "-2""#, "warn_list"),
         (
@@ -283,11 +310,7 @@ fn convert_pkg_dsl_rejects_duplicate_options() {
             format!("options({option})\n{declaration}"),
         ] {
             let error = convert_test_pkg_dsl(&source, false).unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                format!("duplicate field `{field}`"),
-                "{source}"
-            );
+            assert_duplicate(error, field, &source);
         }
     }
 }
@@ -467,10 +490,7 @@ fn convert_pkg_dsl_rejects_duplicate_import_option_spellings() {
     for kind in ["test", "wbtest"] {
         let source = format!(r#"options("{kind}-import": [], {kind}_import: [])"#);
         let error = convert_test_pkg_dsl(&source, false).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            format!("duplicate field `{kind}-import`"),
-        );
+        assert_duplicate(error, &format!("{kind}-import"), &source);
     }
 }
 
@@ -525,6 +545,11 @@ fn convert_pkg_json_imports_are_unconditional() {
 fn convert_pkg_dsl_rejects_import_blocks_with_legacy_options() {
     for (source, field) in [
         (r#"import {} options("import": [])"#, "import"),
+        (r#"options("import": []) import {}"#, "import"),
+        (
+            r#"options(test_import: []) import {} for "test""#,
+            "test-import",
+        ),
         (
             r#"import { "example/lib", "example/lib" } options("import": ["example/other"])"#,
             "import",
@@ -548,11 +573,7 @@ fn convert_pkg_dsl_rejects_import_blocks_with_legacy_options() {
     ] {
         let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
         let error = parse_package(source, Path::new("moon.pkg"), true, &log, &log).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            format!("duplicate field `{field}`"),
-            "{source}"
-        );
+        assert_duplicate(error, field, source);
         // Reject ambiguous declarations before producing duplicate-item warnings.
         assert!(capture.take().is_empty());
     }
@@ -921,6 +942,20 @@ fn duplicate_package_declaration_points_back_to_the_original() {
 }
 
 #[test]
+fn import_option_conflict_points_back_to_the_first_block() {
+    let source = r#"import {}
+import {}
+options("import": [])"#;
+    let error = convert_test_pkg_dsl(source, false).unwrap_err();
+    let error = error.downcast::<ManifestFieldError>().unwrap();
+    let [option, first] = error.declarations.as_slice() else {
+        panic!("expected the option and the first import block");
+    };
+    assert_eq!(&source[option.1.bytes.clone()], r#""import""#);
+    assert_eq!(first.1.bytes, 0..6);
+}
+
+#[test]
 fn convert_pkg_dsl_supports_dev_build_rule() {
     let source = r#"
 dev_build(rule: "rule1", input: "abc", output: "def")
@@ -990,7 +1025,7 @@ options("{option}": [])
 "#
         );
         let err = convert_test_pkg_dsl(&source, true).unwrap_err();
-        assert_eq!(err.to_string(), format!("duplicate field `{field}`"));
+        assert_duplicate(err, field, &source);
     }
 }
 

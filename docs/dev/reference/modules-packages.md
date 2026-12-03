@@ -104,24 +104,20 @@ Output boundaries translate normalized fields back to legacy names. The
 formatter adapter additionally supplies repeated rule keys required by moonfmt;
 `moon fmt`, including `--check` and `--warn`, uses it for module JSON migration.
 
-Moon checks top-level `moon.pkg` declaration names on the syntax tree before
-lowering their values. An unknown name gets E4192 at its key. A repeated
-singleton setting gets E4192 at the second key, with a related location at the
-first. Import blocks, `dev_build`, and `rule` may repeat.
+Moon checks `moon.pkg` declaration names on the syntax tree before decoding
+values. An unknown top-level name gets E4192 at its key. Declaring a singleton
+setting twice produces E4192 at the second key, with a related location at the
+first. This includes aliases inside `options(...)`, such as `"warn-list"` for
+`warnings`, even when the values agree or are empty. Import blocks, `dev_build`,
+and `rule` may repeat.
+
 Moon lowers the checked declarations to ordered DSL entries and converts them
-directly to the `MoonPkg` package model, using JSON-shaped values to decode
-individual fields. Legacy `moon.pkg.json` files use their own `MoonPkgJSON`
-converter. Both converters share
-package-kind resolution, import warnings, formatter defaults, and rule validation.
-DSL normalization combines repeatable declarations and rejects duplicate fields
-across direct declarations and `options(...)`, including equivalent spellings.
-`warnings` and legacy warning options cannot be combined; neither can
-`supported_targets` and its legacy option, or `dev_build` and legacy prebuild
-options. Duplicate configuration is an error even when values agree or are empty.
-The converter consumes recognized fields, preserving legacy option aliases and
-type checks, and reports remaining keys as warnings. Nested configuration keys
-are checked too. The same diagnostics apply to JSON manifests. Module diagnostics
-are retained with the parsed manifest until its role in resolution is known.
+to `MoonPkg`, using JSON-shaped values to decode individual fields. Legacy
+`moon.pkg.json` files use their own `MoonPkgJSON` converter. Both converters
+share package-kind resolution, import warnings, formatter defaults, and rule
+validation. Both readers warn about unknown option keys, including nested keys.
+Module diagnostics are retained with the parsed manifest until its role in
+resolution is known.
 
 Configuration objects retain unknown fields through Serde's `flatten`; ordinary
 traversal then collects their paths for diagnostics. Compatibility forms such as

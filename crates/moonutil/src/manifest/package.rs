@@ -301,11 +301,11 @@ impl PackageImports {
         warn_about_imports(&self.blackbox, "test-import", user_log);
     }
 
-    fn get_mut(&mut self, key: &str) -> Option<(&'static str, &mut Vec<Import>)> {
+    fn get_mut(&mut self, key: &str) -> Option<&mut Vec<Import>> {
         match key {
-            "import" => Some(("import", &mut self.regular)),
-            "wbtest-import" | "wbtest_import" => Some(("wbtest-import", &mut self.whitebox)),
-            "test-import" | "test_import" => Some(("test-import", &mut self.blackbox)),
+            "import" => Some(&mut self.regular),
+            "wbtest-import" => Some(&mut self.whitebox),
+            "test-import" => Some(&mut self.blackbox),
             _ => None,
         }
     }
@@ -328,7 +328,7 @@ fn warn_about_imports(imports: &[Import], kind: &str, user_log: &UserLog) {
     }
 }
 
-/// Combine checked declarations and resolve overlaps with legacy options before decoding fields.
+/// Project the checked declarations into the fields consumed by the package decoder.
 fn normalize_pkg_dsl(
     dsl: &moon_pkg::Dsl,
     path: &Path,
@@ -337,12 +337,8 @@ fn normalize_pkg_dsl(
 ) -> anyhow::Result<(Map<String, Value>, PackageImports)> {
     let mut map = serde_json_lenient::Map::new();
     let mut imports = PackageImports::default();
-    // Empty import blocks still declare a setting. Repeated blocks append, but
-    // a legacy option cannot supply the same import kind as a block.
-    let mut declared_imports = HashSet::new();
     for (key, value) in dsl.iter() {
-        if let Some((key, imports)) = imports.get_mut(key) {
-            declared_imports.insert(key);
+        if let Some(imports) = imports.get_mut(key) {
             imports.extend(serde_json_lenient::from_value::<Vec<Import>>(
                 value.clone(),
             )?);
@@ -375,40 +371,45 @@ fn normalize_pkg_dsl(
         let options = Map::<String, Value>::deserialize(options)
             .context("`options` in moon.pkg must be an object")?;
         for (k, v) in options {
-            if let Some((key, imports)) = imports.get_mut(&k) {
-                if !declared_imports.insert(key) {
-                    bail!("duplicate field `{key}`");
-                }
+            if let Some(imports) = imports.get_mut(checks::setting_name(&k)) {
                 let value = Option::<PkgJSONImport>::deserialize(v)?;
                 if is_project_owned && let Some(value) = &value {
                     warn_unknown_fields(&value.unknown_fields(&k), path, user_log);
                 }
                 *imports = pkg_json_imports_to_imports(value);
-            } else if map.insert(k.clone(), v).is_some() {
-                bail!("duplicate field `{k}`");
+            } else {
+                map.insert(k, v);
             }
         }
     }
-    if let Some(warnings) = map.remove("warnings") {
-        if map.contains_key("warn_list") || map.contains_key("warn-list") {
-            bail!("duplicate field `warn_list`");
-        }
-        if let Some(warnings) = super::decode_warnings(warnings, "moon.pkg")? {
-            map.insert(String::from("warn-list"), Value::String(warnings));
-        }
-    }
-    if is_project_owned
-        && map.contains_key("supported-targets")
-        && !map.contains_key("supported_targets")
+    if let Some(warnings) = map.remove("warnings")
+        && let Some(warnings) = super::decode_warnings(warnings, "moon.pkg")?
     {
+        map.insert(String::from("warn_list"), Value::String(warnings));
+    }
+    if is_project_owned && map.contains_key("supported-targets") {
         user_log.warn("`options(\"supported-targets\": ...)` in `moon.pkg` is deprecated. Please use `supported_targets = ...` instead.");
     }
-    if let Some(v) = map.remove("dev_build")
-        && map.insert(String::from("pre_build"), v).is_some()
-    {
-        bail!("duplicate field `pre_build`");
+    if let Some(value) = map.remove("dev_build") {
+        map.insert(String::from("pre_build"), value);
     }
     Ok((map, imports))
+}
+
+impl ManifestOptions {
+    /// Declaration checking already established which spelling supplied this setting.
+    fn read_package_field<T: serde::de::DeserializeOwned>(
+        &mut self,
+        name: &str,
+    ) -> anyhow::Result<Option<T>> {
+        let spelling = checks::ALIASES
+            .iter()
+            .find_map(|&(alias, setting)| {
+                (setting == name && self.fields.contains_key(alias)).then_some(alias)
+            })
+            .unwrap_or(name);
+        self.read(spelling, None)
+    }
 }
 
 fn convert_pkg_dsl_to_package_with_supported_targets_decl(
@@ -426,30 +427,26 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     };
     // Keep explicit declarations until their conflicts have been checked.
     let experimental: Option<bool> = options.read("experimental", None)?;
-    let allow_experimental_packages = options.read(
-        "allow_experimental_packages",
-        Some("allow-experimental-packages"),
-    )?;
-    let is_main = options.read("is_main", Some("is-main"))?;
+    let allow_experimental_packages = options.read_package_field("allow_experimental_packages")?;
+    let is_main = options.read_package_field("is_main")?;
     let pkgtype: Option<PkgType> = options.read("pkgtype", None)?;
     let link = options.read("link", None)?;
     let formatter: Option<MoonPkgFormatterJSON> = options.read("formatter", None)?;
-    let warn_list: Option<String> = options.read("warn_list", Some("warn-list"))?;
+    let warn_list: Option<String> = options.read_package_field("warn_list")?;
     // TODO: Remove recognition when moonc stops reading this deprecated option.
     // This does not restore Moon's removed test-import-all behavior.
     let legacy_test_import_all: Option<bool> = options.read("test-import-all", None)?;
-    let proof_enabled: Option<bool> = options.read("proof_enabled", Some("proof-enabled"))?;
+    let proof_enabled: Option<bool> = options.read_package_field("proof_enabled")?;
     let targets = options.read("targets", None)?;
-    let pre_build = options.read("pre_build", Some("pre-build"))?;
+    let pre_build = options.read_package_field("pre_build")?;
     let local_rules: Option<Vec<MoonModRule>> = options.read("rule", None)?;
-    let supported_targets = options.read("supported_targets", Some("supported-targets"))?;
-    let native_stub = options.read("native_stub", Some("native-stub"))?;
-    let virtual_pkg = options.read("virtual_pkg", Some("virtual"))?;
+    let supported_targets = options.read_package_field("supported_targets")?;
+    let native_stub = options.read_package_field("native_stub")?;
+    let virtual_pkg = options.read_package_field("virtual_pkg")?;
     let implement = options.read("implement", None)?;
     let overrides = options.read("overrides", None)?;
-    let max_concurrent_tests =
-        options.read("max_concurrent_tests", Some("max-concurrent-tests"))?;
-    let regex_backend = options.read("regex_backend", Some("regex-backend"))?;
+    let max_concurrent_tests = options.read_package_field("max_concurrent_tests")?;
+    let regex_backend = options.read_package_field("regex_backend")?;
     if is_project_owned {
         warn_removed_alert_list(&mut options.fields, path, user_log);
         let mut unknown: Vec<_> = unknown_field_paths(&options.fields, "").collect();
