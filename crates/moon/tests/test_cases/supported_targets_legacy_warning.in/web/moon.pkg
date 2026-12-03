@@ -1,5 +1,5 @@
 import {
-  "local/jsdep/lib",
+  "local/jsdep/wrapper/lib",
 }
 
 options(

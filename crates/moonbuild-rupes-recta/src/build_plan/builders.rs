@@ -328,6 +328,10 @@ impl<'a> BuildPlanConstructor<'a> {
             && importer_target.package != dep.package
             && dependency_pkg.supported_targets_decl != SupportedTargetsDeclKind::Omitted
             && self
+                .input
+                .module_graph
+                .is_project_owned(importer_pkg.module)
+            && self
                 .warned_missing_supported_targets
                 .insert(importer_target.package)
         {

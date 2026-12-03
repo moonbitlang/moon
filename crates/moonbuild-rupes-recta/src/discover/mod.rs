@@ -81,8 +81,7 @@ pub fn discover_for_build(
         // Author-facing diagnostics depend on the module's role, not its storage
         // directory. Dependencies still receive ordinary parse/validation errors,
         // but obsolete packaging filters only prevent loading project manifests.
-        let is_project_owned = module_graph.input_module_ids().contains(&id)
-            && !matches!(source.source(), ModuleSourceKind::Stdlib(_));
+        let is_project_owned = module_graph.is_project_owned(id);
         let manifest = if is_project_owned {
             read_module_manifest(dir, false).map(|(format, manifest)| {
                 warn_module_manifest(dir, format, &manifest, user_log);

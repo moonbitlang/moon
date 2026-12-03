@@ -126,8 +126,10 @@ message visible under `--verbose`. This does not infer support for other backend
 ## Warnings
 
 * Legacy array syntax in `supported_targets` is deprecated; local packages using it emit a warning.
-* If a selected root package omits `supported_targets` but depends on reachable
-  packages that declare it, Moon emits a warning for that root.
+* When a package in a project root module, including a workspace member, omits
+  `supported_targets` and directly imports a package that declares it, Moon
+  warns once for that importer during build planning. Imports inside dependency
+  modules still undergo backend compatibility checks.
 
 ## Out of MVP
 
