@@ -238,7 +238,7 @@ fn read_new_completion() -> Option<NewCompletionSpec> {
     if !generator.is_file() {
         return None;
     }
-    let output = command_for(ExecutionMode::MoonRun, &generator, None)
+    let output = command_for(ExecutionMode::MoonRun, &generator)
         .arg("--completion-spec")
         .output()
         .ok()?;
