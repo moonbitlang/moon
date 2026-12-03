@@ -140,6 +140,42 @@ fn native_panic_tests_run_in_isolation() {
 }
 
 #[test]
+fn ordinary_packages_finish_before_isolated_panics() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), r#"name = "test/order""#).unwrap();
+    for package in ["a", "b"] {
+        let package_dir = dir.join(package);
+        std::fs::create_dir(&package_dir).unwrap();
+        std::fs::write(package_dir.join("moon.pkg"), "").unwrap();
+        // exit() delivers this child's stdout before terminating, so the
+        // parent's observed lines also tell us which phase actually ran.
+        std::fs::write(
+            package_dir.join("order_test.mbt"),
+            r#"extern "C" fn stop(code : Int) -> Unit = "exit"
+test "panic" { println("panic"); stop(0) }
+test "ordinary" { println("ordinary") }
+"#,
+        )
+        .unwrap();
+    }
+    for target in [
+        "native",
+        #[cfg(not(windows))]
+        "llvm",
+    ] {
+        for jobs in ["1", "4"] {
+            moon_cmd(&dir)
+                .args(["test", "--target", target, "-j", jobs])
+                .assert()
+                .success()
+                .stdout_eq(
+                    "ordinary\nordinary\npanic\npanic\nTotal tests: 4, passed: 4, failed: 0.\n",
+                );
+        }
+    }
+}
+
+#[test]
 fn native_panic_tests_respect_skip_selection() {
     let dir = TestDir::new("panic.in");
     for (options, summary) in [
