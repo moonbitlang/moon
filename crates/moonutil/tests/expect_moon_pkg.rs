@@ -510,7 +510,11 @@ fn expect_warnings_rejects_duplicate_configuration() {
       "warn-list": "-deprecated_syntax",
     )
     "#);
-    expect_test::expect![["Error: duplicate field `warn_list`"]].assert_eq(&actual);
+    expect_test::expect![[r#"
+        Error: [E4192] Duplicate key 'warn_list' in moon.pkg.
+          `warn-list` at moon.pkg:4:7
+          `warnings` at moon.pkg:2:5"#]]
+    .assert_eq(&actual);
 }
 
 #[test]
@@ -521,7 +525,11 @@ fn expect_supported_targets_rejects_duplicate_configuration() {
       "supported-targets": "+native",
     )
     "#);
-    expect_test::expect![["Error: duplicate field `supported_targets`"]].assert_eq(&actual);
+    expect_test::expect![[r#"
+        Error: [E4192] Duplicate key 'supported_targets' in moon.pkg.
+          `supported-targets` at moon.pkg:4:7
+          `supported_targets` at moon.pkg:2:5"#]]
+    .assert_eq(&actual);
 }
 
 #[test]
