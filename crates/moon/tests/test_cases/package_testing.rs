@@ -143,6 +143,46 @@ Total tests: 5, passed: 1, failed: 1, unsupported: 3.
 }
 
 #[test]
+fn native_driver_runs_the_requested_index_regardless_of_its_name() {
+    // Moon normally withholds this panic test on native. A caller invoking
+    // the artifact directly can observe that its body actually returns.
+    let dir = Fixture::readonly("panic.in");
+    let build = moon_cmd(&dir)
+        .args([
+            "test",
+            "--target",
+            "native",
+            "--build-only",
+            "--file",
+            "hello_wbtest.mbt",
+            "--package",
+            "username/hello/lib",
+        ])
+        .assert()
+        .success();
+    let artifacts: serde_json::Value = serde_json::from_slice(&build.get_output().stdout).unwrap();
+    let paths = artifacts["artifacts_path"].as_array().unwrap();
+    assert_eq!(paths.len(), 1);
+    let executable = dunce::simplified(std::path::Path::new(paths[0].as_str().unwrap()));
+    snapbox::cmd::Command::new(executable)
+        .arg("hello_wbtest.mbt:0-1")
+        .assert()
+        .success()
+        .stdout_eq("")
+        .stderr_eq(
+            snapbox::str![[r#"
+----- BEGIN MOON TEST RESULT -----
+{"type":"start","file":"hello_wbtest.mbt","index":0,"typed_results":true}
+----- END MOON TEST RESULT -----
+----- BEGIN MOON TEST RESULT -----
+{"type":"result","file":"hello_wbtest.mbt","index":0,"message":"","outcome":"return"}
+----- END MOON TEST RESULT -----
+"#]]
+            .raw(),
+        );
+}
+
+#[test]
 fn test_validate_import() {
     let dir = TestDir::new("validate_import.in");
     check(
