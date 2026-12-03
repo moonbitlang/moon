@@ -251,6 +251,20 @@ fn convert_pkg_dsl_preserves_option_aliases_and_validation() {
 }
 
 #[test]
+fn package_warning_list_preserves_empty_spelling_and_decoded_strings() {
+    for (source, expected) in [
+        (r#"warnings = """#, None),
+        (r#"options(warnings: "")"#, None),
+        (r#"options("warn-list": "")"#, Some("")),
+        (r#"options = {"warn_list": ""}"#, Some("")),
+        (r#"options("warn-list": "\u002b1")"#, Some("+1")),
+    ] {
+        let (pkg, _) = convert_test_pkg_dsl(source, true).unwrap();
+        assert_eq!(pkg.warn_list.as_deref(), expected, "{source}");
+    }
+}
+
+#[test]
 fn convert_pkg_dsl_rejects_duplicate_options() {
     for (declaration, option, field) in [
         (
