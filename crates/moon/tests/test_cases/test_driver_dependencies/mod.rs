@@ -4,6 +4,31 @@ use serde_json::Value;
 
 use crate::{TestDir, get_stdout};
 
+#[test]
+fn prelude_can_compile_its_own_test_driver() {
+    let toolchain = crate::util::toolchain_root_for_tests();
+    let core = toolchain.join("lib").join("core");
+    let target = TestDir::new_empty();
+
+    // Compile in prelude's own scope. JS also typechecks the exception handler
+    // alongside the test lookup shared by all backends.
+    snapbox::cmd::Command::new(crate::util::moon_bin())
+        .env("MOON_TOOLCHAIN_ROOT", toolchain)
+        .current_dir(core)
+        .args([
+            "test",
+            "prelude",
+            "--build-only",
+            "--frozen",
+            "--target",
+            "js",
+            "--target-dir",
+        ])
+        .arg(target.as_ref())
+        .assert()
+        .success();
+}
+
 fn total_test_count(gen_test_section: &Value) -> usize {
     gen_test_section
         .as_object()

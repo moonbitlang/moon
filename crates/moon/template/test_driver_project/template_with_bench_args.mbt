@@ -9,6 +9,7 @@ let moonbit_test_driver_internal_with_bench_args_tests : MoonBitTestDriverIntern
 ) // REPLACE ME: moonbit_test_driver_internal_with_bench_args_tests
 
 ///|
+#warnings("-unnecessary_annotation")
 impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_With_Bench_Args with fn run_test(
   _,
   filename,
@@ -22,7 +23,7 @@ impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_With_Bench_Args with f
       index,
       is_async=false,
     )
-    is Some((f, _)) {
+    is @moonbitlang/core/builtin.Some((f, _)) {
     let bench = @moonbitlang/core/bench.Bench()
     handle_start()
     moonbit_test_driver_internal_catch_error(

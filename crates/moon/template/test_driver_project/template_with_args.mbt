@@ -23,7 +23,7 @@ impl MoonBit_Test_Driver for MoonBit_Test_Driver_Internal_With_Args with fn run_
       index,
       is_async=false,
     )
-    is Some((f, name)) {
+    is @moonbitlang/core/builtin.Some((f, name)) {
     handle_start()
     moonbit_test_driver_internal_catch_error(
       () => f(@moonbitlang/core/test.Test(name)),
