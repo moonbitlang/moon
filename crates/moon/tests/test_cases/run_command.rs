@@ -264,6 +264,47 @@ fn test_large_test_selection() {
 }
 
 #[test]
+fn test_stdout_can_contain_test_protocol_delimiters() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/streams\"").unwrap();
+    std::fs::write(dir.join("moon.pkg"), "").unwrap();
+    std::fs::write(
+        dir.join("streams_test.mbt"),
+        r#"test {
+  println("----- BEGIN MOON TEST RESULT -----")
+  println("user output")
+  println("----- END MOON TEST RESULT -----")
+  eprintln("user diagnostic")
+}
+"#,
+    )
+    .unwrap();
+    for target in [
+        "js",
+        "native",
+        #[cfg(not(windows))]
+        "llvm",
+    ] {
+        let output = moon_cmd(&dir)
+            .args(["test", "--target", target])
+            .assert()
+            .success()
+            .stdout_eq(concat!(
+                "----- BEGIN MOON TEST RESULT -----\n",
+                "user output\n",
+                "----- END MOON TEST RESULT -----\n",
+                "Total tests: 1, passed: 1, failed: 0.\n",
+            ));
+        let stderr = std::str::from_utf8(&output.get_output().stderr).unwrap();
+        assert!(
+            stderr.lines().any(|line| line == "user diagnostic"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("MOON TEST RESULT"), "{stderr}");
+    }
+}
+
+#[test]
 fn test_selection_argument_formats() {
     let root = TestDir::new_empty();
     let dir = root.join("project space ' 测试😀");
@@ -389,14 +430,19 @@ fn test_selection_argument_formats() {
                     .arg(executable),
                 _ => snapbox::cmd::Command::new(executable).arg(args),
             };
-            let output = command.assert().success().stderr_eq("");
-            let mut events: Vec<serde_json::Value> =
-                std::str::from_utf8(&output.get_output().stdout)
-                    .unwrap()
-                    .lines()
-                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                    .filter(|event| event["type"] == "result")
-                    .collect();
+            let output = command.assert().success();
+            let output = output.get_output();
+            let (protocol, user_output) = match backend {
+                "native" | "llvm" | "js" => (&output.stderr, &output.stdout),
+                _ => (&output.stdout, &output.stderr),
+            };
+            assert!(user_output.is_empty(), "backend={backend}, args={args}");
+            let mut events: Vec<serde_json::Value> = std::str::from_utf8(protocol)
+                .unwrap()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|event| event["type"] == "result")
+                .collect();
             if from_build_only {
                 // Compiler metadata controls file order; check the emitted selection.
                 events.sort_by(|a, b| a["file"].as_str().cmp(&b["file"].as_str()));
