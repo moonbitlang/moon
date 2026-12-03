@@ -40,6 +40,7 @@ use crate::{
     user_log::UserLog,
 };
 
+mod checks;
 mod deprecated_link;
 mod is_main;
 mod migration;
@@ -106,7 +107,9 @@ fn parse_package_dsl(
     user_log: &UserLog,
     reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let dsl = moon_pkg::parse(source)?;
+    let declarations = moon_pkg::parse_syntax(source)?;
+    checks::check_declarations(&declarations, source, path)?;
+    let dsl = moon_pkg::Dsl::from_syntax(source, declarations)?;
     convert_pkg_dsl_to_package_with_supported_targets_decl(
         dsl,
         source,
@@ -325,41 +328,19 @@ fn warn_about_imports(imports: &[Import], kind: &str, user_log: &UserLog) {
     }
 }
 
-/// Collect declarations and reject duplicate configuration before decoding fields.
+/// Combine checked declarations and resolve overlaps with legacy options before decoding fields.
 fn normalize_pkg_dsl(
     dsl: &moon_pkg::Dsl,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<(Map<String, Value>, PackageImports)> {
-    // Top-level DSL keys accepted in `moon.pkg`; the boolean says whether
-    // repeated entries should be collected as a JSON array instead of rejected.
-    let toplevel_keys = std::collections::HashMap::from([
-        ("import", true),
-        ("wbtest-import", true),
-        ("test-import", true),
-        ("options", false),
-        ("warnings", false),
-        ("dev_build", true),
-        ("formatter", false),
-        ("rule", true),
-        ("supported_targets", false),
-        ("pkgtype", false),
-        ("experimental", false),
-        ("proof_enabled", false),
-        ("max_concurrent_tests", false),
-        ("regex_backend", false),
-        ("virtual", false),
-    ]);
     let mut map = serde_json_lenient::Map::new();
     let mut imports = PackageImports::default();
     // Empty import blocks still declare a setting. Repeated blocks append, but
     // a legacy option cannot supply the same import kind as a block.
     let mut declared_imports = HashSet::new();
     for (key, value) in dsl.iter() {
-        let Some(&allow_duplicate) = toplevel_keys.get(key) else {
-            bail!("Unexpected key '{}' found in moon.pkg.", key);
-        };
         if let Some((key, imports)) = imports.get_mut(key) {
             declared_imports.insert(key);
             imports.extend(serde_json_lenient::from_value::<Vec<Import>>(
@@ -367,7 +348,7 @@ fn normalize_pkg_dsl(
             )?);
             continue;
         }
-        if allow_duplicate {
+        if checks::is_repeatable_setting(key) {
             match map
                 .entry(key.to_string())
                 .or_insert_with(|| Value::Array(Vec::new()))
@@ -377,9 +358,7 @@ fn normalize_pkg_dsl(
             }
             continue;
         }
-        if map.insert(key.to_string(), value.clone()).is_some() {
-            bail!("Duplicate key '{}' found in moon.pkg.", key);
-        }
+        map.insert(key.to_owned(), value.clone());
     }
     // `virtual(implement: ...)` names the virtual package this package
     // implements; any other `virtual(...)` declares this package as virtual.

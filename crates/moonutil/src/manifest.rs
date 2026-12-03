@@ -56,7 +56,7 @@ pub struct ManifestFieldError {
     pub error_code: u32,
     pub message: String,
     pub path: PathBuf,
-    /// Keys and their spans in source order. Legacy JSON provides no key spans.
+    /// The primary declaration followed by related declarations. Legacy JSON provides no key spans.
     pub declarations: Vec<(String, moon_pkg::Span)>,
     /// The DSL text these spans refer to, retained only for a failed field check.
     pub source_text: Option<Box<str>>,

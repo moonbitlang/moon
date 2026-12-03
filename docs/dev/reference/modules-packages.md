@@ -104,10 +104,14 @@ Output boundaries translate normalized fields back to legacy names. The
 formatter adapter additionally supplies repeated rule keys required by moonfmt;
 `moon fmt`, including `--check` and `--warn`, uses it for module JSON migration.
 
-`moon.pkg` is parsed into ordered DSL entries and converted directly to the
-`MoonPkg` package model. The DSL keeps JSON-shaped values for decoding individual
-fields; it does not construct an intermediate `MoonPkgJSON`. Legacy
-`moon.pkg.json` files use their own `MoonPkgJSON` converter. Both converters share
+Moon checks top-level `moon.pkg` declaration names on the syntax tree before
+lowering their values. An unknown name gets E4192 at its key. A repeated
+singleton setting gets E4192 at the second key, with a related location at the
+first. Import blocks, `dev_build`, and `rule` may repeat.
+Moon lowers the checked declarations to ordered DSL entries and converts them
+directly to the `MoonPkg` package model, using JSON-shaped values to decode
+individual fields. Legacy `moon.pkg.json` files use their own `MoonPkgJSON`
+converter. Both converters share
 package-kind resolution, import warnings, formatter defaults, and rule validation.
 DSL normalization combines repeatable declarations and rejects duplicate fields
 across direct declarations and `options(...)`, including equivalent spellings.
