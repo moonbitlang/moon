@@ -16,8 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! Shared Rust payloads for byte buffers, arrays and helpers. String conversion
-//! belongs to the adapter: wee8 uses native V8 strings; Wasmtime uses UTF-16 data.
+//! Wasmtime host payloads for UTF-16 strings, byte buffers, arrays and helpers.
 use super::{
     ImportError, Values,
     values::{Ref, Result},
@@ -31,7 +30,6 @@ use std::{
     time::Instant,
 };
 
-#[cfg(feature = "wasmtime")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct JsString(pub(crate) std::sync::Arc<[u16]>);
 #[derive(Debug)]

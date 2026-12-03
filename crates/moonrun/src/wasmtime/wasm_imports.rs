@@ -166,8 +166,6 @@ impl<T: 'static> ImportRegistry<T> for Registry<'_, T> {
                         Value::ExternRef(Some(ExternRef::Wasmtime(r, _))) => {
                             wasmtime::Val::ExternRef(Some(r))
                         }
-                        #[cfg(any(feature = "v8", feature = "wee8"))]
-                        Value::ExternRef(Some(_)) => unreachable!("reference from another adapter"),
                     };
                 }
                 Ok(())

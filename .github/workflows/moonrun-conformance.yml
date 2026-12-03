@@ -25,6 +25,9 @@ on:
     paths:
       - 'crates/moonrun/**'
       - 'third_party/moonbitlang_async'
+      - '.cargo/v8-trimmed.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/moonrun-conformance.yml'
       - '.github/actions/setup-debug-cache/**'
       - '.github/actions/setup-rusty-v8/**'
@@ -35,6 +38,9 @@ on:
     paths:
       - 'crates/moonrun/**'
       - 'third_party/moonbitlang_async'
+      - '.cargo/v8-trimmed.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/moonrun-conformance.yml'
       - '.github/actions/setup-debug-cache/**'
       - '.github/actions/setup-rusty-v8/**'
@@ -53,10 +59,11 @@ env:
 
 jobs:
   test:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.v8 == 'upstream' && matrix.os || format('trimmed V8 / {0}', matrix.os) }}
     strategy:
       fail-fast: false
       matrix:
+        v8: [upstream, trimmed]
         os:
           - ubuntu-latest
           - macos-latest
@@ -73,16 +80,19 @@ jobs:
       - uses: ./.github/actions/setup-debug-cache
 
       - uses: ./.github/actions/setup-rusty-v8
+        with:
+          variant: ${{ matrix.v8 }}
 
       - name: Install MoonBit (Unix)
         if: matrix.os != 'windows-latest'
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s nightly
-          echo "$HOME/.moon/bin" >> $GITHUB_PATH
-          echo "$GITHUB_WORKSPACE/target/debug" >> $GITHUB_PATH
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
 
       - name: Install MoonBit (Windows)
         if: matrix.os == 'windows-latest'
+        shell: pwsh
         run: |
           $env:MOONBIT_INSTALL_VERSION="nightly"
           Set-ExecutionPolicy RemoteSigned -Scope CurrentUser; irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
@@ -99,6 +109,12 @@ jobs:
       - name: Bundle core (Windows)
         if: matrix.os == 'windows-latest'
         run: cargo run --bin moon -- -C "$env:USERPROFILE\.moon\lib\core" bundle --all
+
+      - name: Test Moonrun with trimmed V8
+        if: matrix.v8 == 'trimmed'
+        # This runner uses the verified trimmed archive for the entire job.
+        # Reuse the dependencies from the build step and shared debug cache.
+        run: cargo test --locked --config .cargo/v8-trimmed.toml --target-dir target -p moonrun
 
       - name: Test Moonrun against upstream async
         run: cargo test -p moonrun --test test test_moonrun_against_upstream_async -- --ignored --exact
@@ -130,8 +146,8 @@ jobs:
       - name: Install MoonBit
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s nightly
-          echo "$HOME/.moon/bin" >> $GITHUB_PATH
-          echo "$GITHUB_WORKSPACE/target/debug" >> $GITHUB_PATH
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
 
       - name: Build Moon
         run: cargo build -p moon

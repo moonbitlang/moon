@@ -16,9 +16,13 @@
 #
 # For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-name: Set up rusty_v8 archive
-description: Cache the locked rusty_v8 release and provide its local archive to Cargo.
+name: Set up Moonrun V8
+description: Cache the selected V8 distribution for the locked crate version and target.
 inputs:
+  variant:
+    description: V8 distribution (upstream or trimmed).
+    required: false
+    default: upstream
   target:
     description: Rust target triple; defaults to the active compiler's host.
     required: false
@@ -31,6 +35,7 @@ runs:
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
+        VARIANT: ${{ inputs.variant }}
       run: |
         version=$(awk '
           $0 == "name = \"v8\"" { found = 1; next }
@@ -38,46 +43,86 @@ runs:
         ' Cargo.lock)
         : "${version:?No v8 package in Cargo.lock}"
         target="${TARGET:-$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')}"
+        # Preserve the existing upstream cache and give Cargo distinct local paths.
+        case "$VARIANT" in
+          upstream) repo=denoland/rusty_v8; directory=rusty-v8 ;;
+          trimmed) repo=moonbitlang/v8-custom-builds; directory=rusty-v8-trimmed ;;
+          *) echo "::error::Unknown V8 distribution: $VARIANT"; exit 1 ;;
+        esac
         # rusty_v8 uses release archives for both Cargo debug and release builds.
         case "$target" in
           *-windows-msvc) asset="rusty_v8_release_${target}.lib.gz" ;;
           *) asset="librusty_v8_release_${target}.a.gz" ;;
         esac
         {
+          echo "repo=$repo"
+          echo "directory=$directory"
           echo "version=$version"
           echo "target=$target"
           echo "asset=$asset"
+          echo "binding=src_binding_release_${target}.rs"
         } >> "$GITHUB_OUTPUT"
 
     - name: Restore rusty_v8 archive
       id: cache
       uses: actions/cache/restore@v4
       with:
-        path: ${{ runner.temp }}/rusty-v8
-        key: rusty-v8-v1-${{ steps.archive.outputs.version }}-${{ steps.archive.outputs.target }}
+        path: ${{ runner.temp }}/${{ steps.archive.outputs.directory }}
+        key: ${{ steps.archive.outputs.directory }}-v1-${{ steps.archive.outputs.version }}-${{ steps.archive.outputs.target }}
 
-    - name: Download rusty_v8 archive
+    - name: Download V8 release files
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        REPO: ${{ steps.archive.outputs.repo }}
+        DIRECTORY: ${{ steps.archive.outputs.directory }}
+        VARIANT: ${{ inputs.variant }}
         VERSION: ${{ steps.archive.outputs.version }}
         ASSET: ${{ steps.archive.outputs.asset }}
+        BINDING: ${{ steps.archive.outputs.binding }}
       run: |
-        gh release download "v$VERSION" \
-          --repo denoland/rusty_v8 --pattern "$ASSET" --dir "$RUNNER_TEMP/rusty-v8"
+        files=(--pattern "$ASSET")
+        if [[ "$VARIANT" == trimmed ]]; then
+          files+=(--pattern "$BINDING" --pattern SHA256SUMS)
+        fi
+        gh release download "v$VERSION" --repo "$REPO" --dir "$RUNNER_TEMP/$DIRECTORY" "${files[@]}"
+
+    - name: Verify trimmed release files and select bindings
+      if: inputs.variant == 'trimmed'
+      shell: bash
+      env:
+        DIRECTORY: ${{ steps.archive.outputs.directory }}
+        ASSET: ${{ steps.archive.outputs.asset }}
+        BINDING: ${{ steps.archive.outputs.binding }}
+      run: |
+        cd "$RUNNER_TEMP/$DIRECTORY"
+        python3 - <<'PY'
+        import hashlib
+        import os
+        from pathlib import Path
+
+        entries = (line.split() for line in Path("SHA256SUMS").read_text().splitlines())
+        checksums = {name: digest for digest, name in entries}
+        for key in ("ASSET", "BINDING"):
+            path = Path(os.environ[key])
+            if hashlib.sha256(path.read_bytes()).hexdigest() != checksums[path.name]:
+                raise SystemExit(f"Checksum mismatch for {path.name}")
+        PY
+        echo "RUSTY_V8_SRC_BINDING_PATH=$RUNNER_TEMP/$DIRECTORY/$BINDING" >> "$GITHUB_ENV"
 
     - name: Use local rusty_v8 archive
       shell: bash
       env:
+        DIRECTORY: ${{ steps.archive.outputs.directory }}
         ASSET: ${{ steps.archive.outputs.asset }}
       run: |
-        gzip -t "$RUNNER_TEMP/rusty-v8/$ASSET"
-        echo "RUSTY_V8_ARCHIVE=$RUNNER_TEMP/rusty-v8/$ASSET" >> "$GITHUB_ENV"
+        gzip -t "$RUNNER_TEMP/$DIRECTORY/$ASSET"
+        echo "RUSTY_V8_ARCHIVE=$RUNNER_TEMP/$DIRECTORY/$ASSET" >> "$GITHUB_ENV"
 
     - name: Save rusty_v8 archive
       if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
-        path: ${{ runner.temp }}/rusty-v8
+        path: ${{ runner.temp }}/${{ steps.archive.outputs.directory }}
         key: ${{ steps.cache.outputs.cache-primary-key }}

@@ -16,7 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! The shared WASIp1 subset supported by all three engine adapters.
+//! WASIp1 imports shared by the engine adapters.
 
 use super::{WASI_ERRNO_FAULT, WasiContext, WasiResult, result_to_errno};
 use crate::wasm_imports::{Caller, ImportError, ImportRegistry};
@@ -253,9 +253,6 @@ fn with_memory(
     caller: Caller<'_, '_, WasiContext>,
     operation: impl FnOnce(&WasiContext, &mut [u8]) -> WasiResult<()>,
 ) -> Result<i32, ImportError> {
-    // V8 has historically returned EFAULT for an unbound memory. wee8 instead
-    // reports a host error for memory access during module start. Preserve that
-    // adapter limitation without imposing it on memory-free operations.
     caller.with_memory(|caller| match caller.memory {
         Ok(memory) => Ok(result_to_errno(operation(caller.data, memory))),
         Err(ImportError::MemoryUnavailable) => Ok(WASI_ERRNO_FAULT),

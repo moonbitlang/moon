@@ -36,11 +36,11 @@
 
 ## Shared Wasm import registration
 
-`wasm_imports::ImportRegistry` defines synchronous imports once for V8,
-Wasmtime and wee8. WASIp1, async, SQLite, core environment/executable paths, and
-the legacy filesystem/environment/value/stdio/time/process imports supply shared
-registrations. Backend setup supplies per-run state, memory access, native value
-representation and callback retention.
+`wasm_imports::ImportRegistry` defines synchronous imports once for the V8 and
+Wasmtime adapters. Upstream and trimmed V8 use the same adapter. WASIp1, async,
+SQLite, core environment/executable paths, and the legacy filesystem/environment/
+value/stdio/time/process imports supply shared registrations. Backend setup
+supplies per-run state, memory access, native value representation and callback retention.
 
 Registration follows Wasmtime's [`func_wrap`/`IntoFunc` pattern](https://github.com/bytecodealliance/wasmtime/blob/v48.0.1/crates/wasmtime/src/runtime/func.rs):
 ordinary typed Rust callbacks supply the parameter types and order. The Rust
@@ -54,9 +54,8 @@ All adapters decode parameters before borrowing Guest Memory. Integers cross
 as signless bits; floats use their bit representation. V8 converts i64 through
 BigInt, never through a JavaScript Number. This preserves host Handles and
 SQLite integer values outside the exact f64 integer range. Reference parameters
-and results borrow the current native invocation. V8 uses Local handles,
-Wasmtime uses its host trampoline's root scope, and wee8 uses its store-owned
-native roots; Moonrun adds no integer reference table. Multi-result host calls
+and results borrow the current native invocation. V8 uses Local handles and
+Wasmtime uses its host trampoline's root scope. Multi-result host calls
 remain outside this interface.
 
 Reference signatures rebind the call lifetime through the internal type traits.
@@ -75,7 +74,7 @@ operation can run without exported memory, including in a module start section.
 Each domain interprets memory-access failure as before: WASI returns EFAULT for
 unbound V8 memory, async records Fault when its implementation needs memory, and
 SQLite memory operations trap with Fault. Wasmtime supplies an empty slice
-without an exported memory; wee8 cannot obtain memory during a start section.
+without an exported memory.
 This registration change does not add load-time memory validation. Memory is
 reacquired each call and released before returning or interrupting the engine.
 
@@ -87,7 +86,7 @@ called. No engine-specific context or return-conversion macro remains in either
 host family.
 
 `tests/wasi_imports.rs` and `tests/numeric_host_imports.rs` run identical modules
-on all three selected engines. They cover import order, numeric values and
+on both engines. They cover import order, numeric values and
 Handles, memory growth, invalid memory and handles, termination during
 instantiation, and worker completion/teardown. Compiler-produced async and
 SQLite CLI fixtures exercise the same registrations, including filesystem
@@ -124,11 +123,9 @@ The imports are grouped by their guest ABI:
 - `unstable_api.rs` registers the legacy `__moonbit_*_unstable` ABI once for all
   adapters, separately from the `moonbitlang/core` imports in `core_api/registry.rs`;
   `v8/values.rs` supplies V8's native string/array/builder/reader representation.
-- `wasm_imports/payload.rs` shares the typed Rust payload representation used by
-  Wasmtime and wee8. String conversion belongs to each adapter: Wasmtime uses
-  UTF-16 payloads, while wee8 uses native V8 strings. Both share byte/helper
-  payloads. A guest GC object without a Rust payload is a valid
-  externref but is not a host string.
+- `wasm_imports/payload.rs` provides Wasmtime's typed Rust payloads for UTF-16
+  strings, byte buffers, arrays and helpers. A guest GC object without a Rust
+  payload is a valid externref but is not a host string.
 - `v8/ffi_bytes.rs` implements `ffi-bytes` and owns its memory registration.
 - `v8/exception.rs` implements the exception tag and throw import.
 
@@ -159,11 +156,11 @@ also leaves one more slot for guest frames in V8's default stack-trace limit.
 
 ## Wasm diagnostics
 
-V8, Wasmtime and wee8 send guest frames through `wasm_diagnostic::render`. All
+V8 and Wasmtime send guest frames through `wasm_diagnostic::render`. All
 adapters use the numeric module offset for source-map lookup. V8 also supplies
 its original runtime location, which includes the offset for Wasm frames and
 may instead name a host location. Feature guards select V8's full location or
-Wasmtime/wee8's numeric offset for display.
+Wasmtime's numeric offset for display.
 
 V8's Wasm stack display may qualify a function with its module name. When the
 qualified MoonBit function demangles successfully, the adapter displays only
@@ -180,29 +177,8 @@ suppresses all frames.
 The [Moon E2E stack scenarios](../../../moon-e2e/features/testing/wasm_stack_trace.feature)
 exercise V8's displayed names through real compilation and execution, including
 missing and malformed source maps. Runtime integration tests in
-`tests/test/stack_traces.rs` also cover Wasmtime and wee8; demangler grammar and
+`tests/test/stack_traces.rs` also cover Wasmtime. Demangler grammar and
 backend-neutral rendering rules retain focused unit tests.
-
-## wee8 runtime integration
-
-wee8 enables native JS-string builtins and imported string constants during
-compilation. The module retains that configuration through serialization; the
-Rust host registry sees only non-builtin imports. Runtime compatibility imports
-(`ffi-bytes`, console and memory sanitizer) live in `wee8/runtime_imports.rs`,
-separately from shared Host Domain registrations. Byte memory is store-owned;
-its closure borrows cannot overlap growth or guest execution.
-
-Shared callbacks still use `Option<ExternRef>`. The adapter checks that guest
-`ValType`s fit the declared Rust value representation, constructs each host
-function with the guest's exact nullability,
-and relies on the upstream safe API to reject null non-null results. It does
-not change shared host definitions or relax V8 import matching. String helpers
-construct native V8 strings, including test-driver filenames.
-
-Native frame snapshots are rendered through the shared Wasm diagnostic module,
-using retained Wasm function names and the existing source map. A stack-limit
-guard checks the owning thread's actual stack bounds and restores the previous
-limit before store teardown. It does not allocate a replacement thread stack.
 
 ## External Run termination
 

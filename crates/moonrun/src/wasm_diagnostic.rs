@@ -68,7 +68,7 @@ pub(crate) fn render(
                 if let Some(location) = runtime_location {
                     write!(result, " ({location})").unwrap();
                 }
-                #[cfg(all(any(feature = "wasmtime", feature = "wee8"), not(feature = "v8")))]
+                #[cfg(all(feature = "wasmtime", not(feature = "v8")))]
                 if let Some(offset) = module_offset {
                     write!(result, " (0x{offset:x})").unwrap();
                 }
@@ -102,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(any(feature = "wasmtime", feature = "wee8"), not(feature = "v8")))]
+    #[cfg(all(feature = "wasmtime", not(feature = "v8")))]
     fn retains_offsets_without_source_maps() {
         let diagnostic = render(
             [DiagnosticLine::Frame {
@@ -117,7 +117,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(feature = "v8", feature = "wasmtime", feature = "wee8"))]
     fn retains_runtime_locations_alongside_source_positions() {
         let source_map =
             crate::source_map::SourceMap::parse(r#"{"sources":["main.mbt"],"mappings":"AAAA"}"#)
@@ -138,7 +137,7 @@ mod tests {
             diagnostic,
             "    at @pkg.foo main.mbt:1 (wasm://module:wasm-function[42]:0x1234)"
         );
-        #[cfg(all(any(feature = "wasmtime", feature = "wee8"), not(feature = "v8")))]
+        #[cfg(all(feature = "wasmtime", not(feature = "v8")))]
         assert_eq!(diagnostic, "    at @pkg.foo main.mbt:1 (0x1234)");
     }
 
