@@ -881,11 +881,43 @@ options(
 
 #[test]
 fn convert_pkg_dsl_rejects_removed_use_async_io() {
-    let err = convert_test_pkg_dsl("use_async_io = true", false).unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        "Unexpected key 'use_async_io' found in moon.pkg."
-    );
+    let source = r#"formatter(ignore: ["猫"]); use_async_io = true"#;
+    let err = convert_test_pkg_dsl(source, false).unwrap_err();
+    let field = err.downcast_ref::<ManifestFieldError>().unwrap();
+    assert_eq!(field.error_code, 4192);
+    assert_eq!(field.message, "Unexpected key 'use_async_io'");
+    assert_eq!(field.path, Path::new("moon.pkg"));
+    assert_eq!(field.source_text.as_deref(), Some(source));
+    let [(name, span)] = field.declarations.as_slice() else {
+        panic!("expected the unknown declaration");
+    };
+    assert_eq!(name, "use_async_io");
+    assert_eq!(&source[span.bytes.clone()], name);
+    assert_eq!((span.loc.start.line, span.loc.start.column), (1, 27));
+}
+
+#[test]
+fn duplicate_package_declaration_points_back_to_the_original() {
+    let source =
+        "pkgtype(kind: \"library\")\r\noptions(\"猫\": true); pkgtype = {\"kind\": \"executable\"}";
+    let err = convert_test_pkg_dsl(source, true).unwrap_err();
+    let field = err.downcast_ref::<ManifestFieldError>().unwrap();
+    assert_eq!(field.error_code, 4192);
+    assert_eq!(field.message, "Duplicate key 'pkgtype'");
+    let locations: Vec<_> = field
+        .declarations
+        .iter()
+        .map(|(name, span)| {
+            assert_eq!(name, "pkgtype");
+            assert_eq!(&source[span.bytes.clone()], name);
+            (
+                span.loc.start.line,
+                span.loc.start.column,
+                span.loc.end.column,
+            )
+        })
+        .collect();
+    assert_eq!(locations, [(2, 21, 28), (1, 1, 8)]);
 }
 
 #[test]
