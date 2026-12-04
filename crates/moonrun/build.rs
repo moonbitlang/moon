@@ -23,6 +23,11 @@ use vergen::EmitBuilder;
 pub fn main() -> Result<(), Box<dyn Error>> {
     EmitBuilder::builder().build_date().git_sha(true).emit()?;
 
+    if cfg!(feature = "v8") && std::env::var("CARGO_CFG_TARGET_OS")? == "macos" {
+        // Moonrun links V8 statically and registers its Wasm host callbacks directly.
+        println!("cargo:rustc-link-arg-bin=moonrun=-Wl,-exported_symbol,_main");
+    }
+
     if cfg!(feature = "v8") && std::env::var("TARGET")? == "x86_64-unknown-linux-gnu" {
         let source = "src/v8/memfd_create.c";
         println!("cargo:rerun-if-changed={source}");
