@@ -117,14 +117,48 @@ fn json_pkgtype_conflicts_with_is_main() {
 
 #[test]
 fn convert_pkgtype_conflicts_with_link_bool() {
-    let source = r#"
-pkgtype(kind: "library")
-options("link": true)
-"#;
-    let err = convert_test_pkg_dsl(source, false).unwrap_err();
-    assert!(
-        err.to_string().contains("conflicts with `link"),
-        "unexpected error: {err}"
+    for (source, keys, message) in [
+        (
+            "pkgtype(kind: \"library\")\r\noptions(\"猫\": false, \"link\": true)",
+            ["pkgtype", r#""link""#],
+            "`pkgtype(kind: \"library\")` conflicts with `link: true`",
+        ),
+        (
+            "options(link: false)\npkgtype(kind: \"foreign_library\")",
+            ["link", "pkgtype"],
+            "`pkgtype(kind: \"foreign_library\")` conflicts with `link: false`",
+        ),
+    ] {
+        let error = convert_test_pkg_dsl(source, false)
+            .unwrap_err()
+            .downcast::<ManifestFieldError>()
+            .unwrap();
+        assert_eq!(error.error_code, 4192);
+        assert_eq!(error.message, message);
+        assert_eq!(error.source_text.as_deref(), Some(source));
+        assert_eq!(
+            error
+                .declarations
+                .iter()
+                .map(|(_, span)| &source[span.bytes.clone()])
+                .collect::<Vec<_>>(),
+            keys
+        );
+    }
+}
+
+#[test]
+fn json_pkgtype_conflicts_with_link_bool() {
+    let manifest =
+        serde_json_lenient::from_str(r#"{"pkgtype":{"kind":"library"},"link":true}"#).unwrap();
+    let error = convert_test_pkg_json(manifest, false)
+        .unwrap_err()
+        .downcast::<ManifestFieldError>()
+        .unwrap();
+    assert!(error.declarations.is_empty());
+    assert_eq!(
+        error.to_string(),
+        "[E4192] `pkgtype(kind: \"library\")` conflicts with `link: true` in moon.pkg.json."
     );
 }
 
