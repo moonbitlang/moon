@@ -668,19 +668,26 @@ fn test_missing_supported_targets_root_warns_when_dep_declares() {
 }
 
 #[test]
-fn test_legacy_supported_targets_warning_is_local_only() {
+fn test_import_and_supported_targets_warnings_are_local_only() {
     let dir = TestDir::new("supported_targets_legacy_warning.in");
     let moon_home = tempfile::tempdir().unwrap();
-    let files = ["moon.mod", "lib/moon.pkg"]
+    // The registry wrapper imports another `lib` with explicit target support.
+    // This triggers both the implicit blackbox alias collision and the missing
+    // supported_targets warning when the wrapper is built as a project root.
+    let files = ["moon.mod", "wrapper/lib/moon.pkg", "lib/moon.pkg"]
         .map(|path| (path, std::fs::read(dir.join("dep").join(path)).unwrap()));
     cache_registry_package(moon_home.path(), "local/jsdep", "0.1.0", &files);
-    let stderr = get_stderr_with_envs(
-        &dir,
-        ["check", "--target", "js", "--dry-run"],
-        [("MOON_HOME", moon_home.path())],
-    );
-    assert!(stderr.contains("Package `mixed/localdep/web` uses legacy array syntax"));
-    assert!(!stderr.contains("Package `local/jsdep/lib` uses legacy array syntax"));
+    moon_cmd(&dir)
+        .env("MOON_HOME", moon_home.path())
+        .args(["check", "--target", "js", "--dry-run"])
+        .assert()
+        .success()
+        .stderr_eq(snapbox::str![[r#"
+Using cached local/jsdep@0.1.0
+Warning: `options("supported-targets": ...)` in `moon.pkg` is deprecated. Please use `supported_targets = ...` instead.
+Warning: Package `mixed/localdep/web` uses legacy array syntax for `supported_targets`; use expression syntax like `<backend>` instead
+
+"#]]);
 }
 
 #[test]

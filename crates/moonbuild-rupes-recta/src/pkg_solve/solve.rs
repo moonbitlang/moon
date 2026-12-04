@@ -217,8 +217,8 @@ fn solve_one_package(
 /// Add the dependency from black box test to source package.
 ///
 /// The dependency edge will be created with the default short alias of the
-/// source package. If this duplicates with any existing alias, print a warning
-/// and replace the duplicated one's alias with its full name.
+/// source package. On collision, use the imported package's full name for its
+/// alias in every module. Warn when the importing package belongs to the project.
 fn insert_black_box_dep(
     builder: &mut PackageGraphBuilder<'_>,
     pid: PackageId,
@@ -255,18 +255,20 @@ fn insert_black_box_dep(
     // error instead).
     if let Some((f, t, edge)) = violating {
         let violating_pkg = builder.packages.get_package(t.package);
-        builder.user_log.warn(format!(
-            "Duplicate alias `{}` at \"{}\". \
-             \"test-import\" will automatically add \"import\" and current \
-             package as dependency so you don't need to add it manually. \
-             If you're test-importing a dependency with the same default \
-             alias as your current package, considering give it a different \
-             alias than the current package. \
-             Violating import: `{}`",
-            pkg_data.fqn.short_alias(),
-            pkg_data.config_path().display(),
-            violating_pkg.fqn
-        ));
+        if builder.modules.is_project_owned(pkg_data.module) {
+            builder.user_log.warn(format!(
+                "Duplicate alias `{}` at \"{}\". \
+                 \"test-import\" will automatically add \"import\" and current \
+                 package as dependency so you don't need to add it manually. \
+                 If you're test-importing a dependency with the same default \
+                 alias as your current package, considering give it a different \
+                 alias than the current package. \
+                 Violating import: `{}`",
+                pkg_data.fqn.short_alias(),
+                pkg_data.config_path().display(),
+                violating_pkg.fqn
+            ));
+        }
         // replace the existing one's alias with its full name
         let new_alias = arcstr::format!("{}", violating_pkg.fqn);
         trace!(

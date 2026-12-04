@@ -191,6 +191,11 @@ kinds do not produce duplicate warnings.
 These warnings are suppressed for dependency manifests.
 
 Named import aliases must be unique within each build target's dependencies.
+Blackbox tests implicitly import their own package under its short alias. On
+a collision, Moon gives the other import its full package name as an alias.
+Only importers in project root modules, including workspace members, receive
+the warning.
+
 An explicit `@_` imports a package for its initialization. It creates a
 dependency edge without binding a package name, so multiple imports can use
 `@_`. The dependency stays in the link closure, and its `fn init` runs

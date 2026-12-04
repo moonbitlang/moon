@@ -225,7 +225,7 @@ mod result {
 
     use crate::{constants::MOD_NAME_STDLIB, module::MoonMod};
 
-    use super::{ModuleId, ModuleName, ModuleSource};
+    use super::{ModuleId, ModuleName, ModuleSource, ModuleSourceKind};
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
     pub struct DependencyEdge {
@@ -306,6 +306,12 @@ mod result {
     impl ModuleDependencyGraph {
         pub fn input_module_ids(&self) -> &[ModuleId] {
             &self.input_module_ids
+        }
+
+        /// Author-facing diagnostics belong to input modules, excluding the installed stdlib.
+        pub fn is_project_owned(&self, id: ModuleId) -> bool {
+            self.input_module_ids.contains(&id)
+                && !matches!(self.module_source(id).source(), ModuleSourceKind::Stdlib(_))
         }
 
         pub fn resolved_module(&self, id: ModuleId) -> &ResolvedModule {
