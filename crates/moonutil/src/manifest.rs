@@ -51,27 +51,28 @@ pub use crate::module::{MoonMod, MoonModJSON, MoonModRule, convert_module_to_mod
 pub use crate::package::{MoonPkg, MoonPkgJSON, SupportedTargetsDeclKind};
 
 /// A manifest field validation error with the declarations involved in the check.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub struct ManifestFieldError {
     pub error_code: u32,
     pub message: String,
     pub path: PathBuf,
     /// The primary key or value followed by related source locations, when available.
     pub declarations: Vec<(ManifestFieldLabel, moon_pkg::Span)>,
-    /// The DSL text these spans refer to, retained only for a failed field check.
-    pub source_text: Option<Box<str>>,
+    /// The exact DSL text these spans refer to.
+    pub source_text: Option<std::sync::Arc<str>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ManifestFieldLabel {
     Key(String),
     Value(String),
+    ImportPath(String),
 }
 
 impl ManifestFieldLabel {
     pub fn name(&self) -> &str {
         match self {
-            Self::Key(name) | Self::Value(name) => name,
+            Self::Key(name) | Self::Value(name) | Self::ImportPath(name) => name,
         }
     }
 }
@@ -81,6 +82,7 @@ impl fmt::Display for ManifestFieldLabel {
         match self {
             Self::Key(name) => write!(f, "`{name}` declared here"),
             Self::Value(name) => write!(f, "value of `{name}`"),
+            Self::ImportPath(_) => f.write_str("package imported here"),
         }
     }
 }

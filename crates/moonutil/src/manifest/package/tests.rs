@@ -395,12 +395,48 @@ fn ignore_unknown_import_fields() {
                         .chain(pkg.test_imports)
                         .collect::<Vec<_>>();
                     assert!(
-                        matches!(imports.as_slice(), [Import::Simple(path)] if path == "example/dep")
+                        matches!(imports.as_slice(), [Import::Simple(path)] if path.text == "example/dep")
                     );
                 }
             }
         }
     }
+}
+
+#[test]
+fn import_path_spans_follow_items_through_normalization() {
+    let source = r#"
+import { "z/regular" @alias }
+options(
+  test_import: { "z/last": "z", "a/first": "a" },
+  "wbtest-import": ["w/simple", { "alias": "w", "path": "w/aliased" }],
+)
+"#;
+    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
+    let imports = pkg
+        .imports
+        .iter()
+        .chain(&pkg.test_imports)
+        .chain(&pkg.wbtest_imports);
+    let tokens: Vec<_> = imports
+        .map(|import| {
+            let path = import.path();
+            let location = path.location.as_ref().unwrap();
+            let token = &location.source[location.span.bytes.clone()];
+            assert_eq!(token, format!(r#""{}""#, path.text));
+            token
+        })
+        .collect();
+    assert_eq!(
+        tokens,
+        [
+            r#""z/regular""#,
+            r#""z/last""#,
+            r#""a/first""#,
+            r#""w/simple""#,
+            r#""w/aliased""#
+        ]
+    );
 }
 
 #[test]
@@ -416,7 +452,7 @@ fn convert_pkg_imports_normalize_aliases() {
     ] {
         let imports =
             pkg_json_imports_to_imports(Some(serde_json_lenient::from_str(source).unwrap()));
-        assert!(matches!(&imports[..], [Import::Simple(path)] if path == "example/lib"));
+        assert!(matches!(&imports[..], [Import::Simple(path)] if path.text == "example/lib"));
     }
 }
 

@@ -667,11 +667,35 @@ pub struct MoonPkg {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(transparent)]
+pub struct ImportPath {
+    pub text: String,
+    /// Present for a written path in `moon.pkg`. All imports in that file share its text.
+    #[serde(skip)]
+    pub location: Option<Box<ImportLocation>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportLocation {
+    pub span: crate::moon_pkg::Span,
+    pub source: std::sync::Arc<str>,
+}
+
+impl<T: Into<String>> From<T> for ImportPath {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            location: None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(untagged)]
 pub enum Import {
-    Simple(String),
+    Simple(ImportPath),
     Alias {
-        path: String,
+        path: ImportPath,
         alias: Option<String>,
         #[serde(default)]
         sub_package: bool,
@@ -684,11 +708,14 @@ pub enum Import {
 }
 
 impl Import {
-    pub fn get_path(&self) -> &str {
+    pub fn path(&self) -> &ImportPath {
         match self {
-            Self::Simple(v) => v,
-            Self::Alias { path, .. } => path,
+            Self::Simple(path) | Self::Alias { path, .. } => path,
         }
+    }
+
+    pub fn get_path(&self) -> &str {
+        &self.path().text
     }
 
     pub fn supports_backend(&self, backend: TargetBackend) -> bool {
@@ -705,10 +732,10 @@ impl Import {
     fn from_json(path: String, alias: Option<String>, import_all: bool) -> Self {
         let alias = alias.filter(|alias| import_all || !alias.is_empty());
         if alias.is_none() && !import_all {
-            Self::Simple(path)
+            Self::Simple(path.into())
         } else {
             Self::Alias {
-                path,
+                path: path.into(),
                 alias,
                 sub_package: false,
                 import_all,
@@ -728,7 +755,7 @@ pub fn pkg_json_imports_to_imports(source: Option<PkgJSONImport>) -> Vec<Import>
         Some(PkgJSONImport::List(list)) => list
             .into_iter()
             .map(|item| match item {
-                PkgJSONImportItem::String(path) => Import::Simple(path),
+                PkgJSONImportItem::String(path) => Import::Simple(path.into()),
                 PkgJSONImportItem::Object {
                     path,
                     alias,

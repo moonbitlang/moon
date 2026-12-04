@@ -573,8 +573,8 @@ fn run_check_json(
             1
         }
         Err(error) => {
-            if let Some(field) = moonutil::manifest::ManifestFieldError::in_chain(&error) {
-                accumulator.diagnostics.push(field.into());
+            if let Some(field) = super::diagnostic::manifest_error(&error) {
+                accumulator.diagnostics.push((&field).into());
                 accumulator.diagnostic_errors += 1;
                 1
             } else {

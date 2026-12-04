@@ -348,43 +348,23 @@ fn native_driver_runs_the_requested_index_regardless_of_its_name() {
 #[test]
 fn test_validate_import() {
     let dir = TestDir::new("validate_import.in");
-    check(
-        get_err_stderr(&dir, ["check"]),
-        expect![[r#"
-            Error: Failed to calculate build plan
+    for command in ["check", "build", "test", "bundle"] {
+        moon_cmd(&dir)
+            .arg(command)
+            .assert()
+            .code(1)
+            .stdout_eq("")
+            .stderr_eq(snapbox::str![[r#"
+[E4192] Error: Cannot find import 'mbt/core/set' in username/hello/main@0.1.0
+   ╭─[ [..]main/moon.pkg:3:3 ]
+   │
+ 3 │   "mbt/core/set",
+   │   ───────┬──────[..]
+   │          ╰──────── package imported here
+───╯
 
-            Caused by:
-                0: Failed to solve package relationship
-                1: Cannot find import 'mbt/core/set' in username/hello/main@0.1.0
-        "#]],
-    );
-    check(
-        get_err_stderr(&dir, ["build"]),
-        expect![[r#"
-            Error: Failed to solve package relationship
-
-            Caused by:
-                Cannot find import 'mbt/core/set' in username/hello/main@0.1.0
-        "#]],
-    );
-    check(
-        get_err_stderr(&dir, ["test"]),
-        expect![[r#"
-            Error: Failed to solve package relationship
-
-            Caused by:
-                Cannot find import 'mbt/core/set' in username/hello/main@0.1.0
-        "#]],
-    );
-    check(
-        get_err_stderr(&dir, ["bundle"]),
-        expect![[r#"
-            Error: Failed to solve package relationship
-
-            Caused by:
-                Cannot find import 'mbt/core/set' in username/hello/main@0.1.0
-        "#]],
-    );
+"#]]);
+    }
 }
 
 #[test]
@@ -403,16 +383,21 @@ fn test_internal_package() {
 #[test]
 fn test_nonexistent_package() {
     let dir = TestDir::new("nonexistent_package.in");
-    check(
-        get_err_stderr(&dir, ["check", "--sort-input"]),
-        expect![[r#"
-            Error: Failed to calculate build plan
+    moon_cmd(&dir)
+        .args(["check", "--sort-input"])
+        .assert()
+        .code(1)
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+[E4192] Error: Cannot find import 'username/hello/lib/b' in username/hello/main@0.1.0
+   ╭─[ [..]main/moon.pkg:3:3 ]
+   │
+ 3 │   "username/hello/lib/b",
+   │   ───────────┬──────────[..]
+   │              ╰──────────── package imported here
+───╯
 
-            Caused by:
-                0: Failed to solve package relationship
-                1: Cannot find import 'username/hello/lib/b' in username/hello/main@0.1.0
-        "#]],
-    );
+"#]]);
 }
 
 #[test]
