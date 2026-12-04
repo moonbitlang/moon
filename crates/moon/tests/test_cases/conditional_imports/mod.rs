@@ -46,7 +46,7 @@ fn missing_import_points_to_the_active_declaration() {
         assert_eq!(diagnostic["error_code"], 4192);
         assert_eq!(diagnostic["loc"], loc);
         assert_eq!(
-            Path::new(diagnostic["path"].as_str().unwrap()),
+            dunce::simplified(Path::new(diagnostic["path"].as_str().unwrap())),
             dunce::canonicalize(&manifest).unwrap()
         );
         assert!(
