@@ -19,7 +19,7 @@
 use super::{
     cfg,
     lexer::Span,
-    syntax::{Declaration, Dsl, Expr, Field, FieldLocation, Located},
+    syntax::{Declaration, Dsl, Expr, Field, FieldLocation, ImportSpans, Located},
 };
 use serde_json_lenient::{Map, Number, Value, json};
 
@@ -104,23 +104,44 @@ fn object(fields: Vec<Field>) -> Result<Value, ParseError> {
 }
 
 // Compatibility import options accept a path-to-alias map or a list of strings and objects.
-fn option_import_paths(field: &Field) -> Vec<Span> {
+fn option_import_spans(field: &Field) -> Vec<ImportSpans> {
     if !matches!(
         field.key.inner.as_str(),
         "import" | "test-import" | "test_import" | "wbtest-import" | "wbtest_import"
     ) {
         return Vec::new();
     }
+    let alias_span = |value: &Located<Expr>| match &value.inner {
+        Expr::String(name) if !name.is_empty() => Some(value.span.clone()),
+        _ => None,
+    };
     match &field.value.inner {
-        Expr::Object(entries) => entries.iter().map(|entry| entry.key.span.clone()).collect(),
+        Expr::Object(entries) => entries
+            .iter()
+            .map(|entry| ImportSpans {
+                path: entry.key.span.clone(),
+                alias: alias_span(&entry.value),
+            })
+            .collect(),
         Expr::Array(entries) => entries
             .iter()
             .filter_map(|entry| match &entry.inner {
-                Expr::String(_) => Some(entry.span.clone()),
-                Expr::Object(fields) => fields
-                    .iter()
-                    .find(|field| field.key.inner == "path")
-                    .map(|field| field.value.span.clone()),
+                Expr::String(_) => Some(ImportSpans {
+                    path: entry.span.clone(),
+                    alias: None,
+                }),
+                Expr::Object(fields) => Some(ImportSpans {
+                    path: fields
+                        .iter()
+                        .find(|field| field.key.inner == "path")?
+                        .value
+                        .span
+                        .clone(),
+                    alias: fields
+                        .iter()
+                        .find(|field| field.key.inner == "alias")
+                        .and_then(|field| alias_span(&field.value)),
+                }),
                 _ => None,
             })
             .collect(),
@@ -160,7 +181,7 @@ fn option_locations(source: &str, declaration: &Span, fields: &[Field]) -> Vec<F
                 key: key.span.clone(),
                 value: Some(field.value.span.clone()),
                 removal: Some(removal),
-                import_paths: option_import_paths(field),
+                imports: option_import_spans(field),
             }
         })
         .collect()
@@ -179,7 +200,7 @@ fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl
     let mut dsl = Dsl::default();
     for declaration in declarations {
         let mut options = Vec::new();
-        let mut import_paths = Vec::new();
+        let mut imports = Vec::new();
         let value_span = match &declaration.inner {
             Declaration::Assign { value, .. } => Some(value.span.clone()),
             Declaration::Call { .. } | Declaration::Import { .. } => None,
@@ -211,7 +232,10 @@ fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl
                     .into_iter()
                     .map(|item| {
                         let item = item.inner;
-                        import_paths.push(item.path.span);
+                        imports.push(ImportSpans {
+                            path: item.path.span,
+                            alias: item.alias.as_ref().map(|alias| alias.span.clone()),
+                        });
                         if item.alias.is_none() && item.star.is_none() && allowed.is_none() {
                             return Value::String(item.path.inner);
                         }
@@ -238,7 +262,7 @@ fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl
             key: key.span,
             value: value_span,
             removal: None,
-            import_paths,
+            imports,
         });
         dsl.field_locations.extend(options);
         dsl.entries.push((key.inner, val));

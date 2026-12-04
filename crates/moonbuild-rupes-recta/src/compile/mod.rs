@@ -841,6 +841,7 @@ mod tests {
             DepEdge {
                 alias: Some("dependency".into()),
                 import_all: false,
+                declaration: None,
                 kind: TargetKind::Source,
             },
         );

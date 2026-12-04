@@ -223,26 +223,31 @@ pub(super) fn report_manifest_failure<T>(
         {
             return Ok(failure);
         }
-        let Some(field) = super::diagnostic::manifest_error(&error) else {
+        let Some(failures) = super::diagnostic::manifest_failures(&error) else {
             return Err(error);
         };
-        match style {
-            OutputStyle::Fancy => {
-                let stderr = std::io::stderr().lock();
-                let source = output.manifest_sources.get(&field.path);
-                render_manifest_field_error(
-                    &field,
-                    source.as_deref().map(String::as_str),
-                    stderr.is_terminal(),
-                    stderr,
-                )?;
+        for error in failures.other_errors {
+            output.user_log().error(error.to_string());
+        }
+        for field in failures.diagnostics {
+            match style {
+                OutputStyle::Fancy => {
+                    let stderr = std::io::stderr().lock();
+                    let source = output.manifest_sources.get(&field.path);
+                    render_manifest_field_error(
+                        &field,
+                        source.as_deref().map(String::as_str),
+                        stderr.is_terminal(),
+                        stderr,
+                    )?;
+                }
+                OutputStyle::Raw => output.user_log().error(field.to_string()),
+                OutputStyle::Json => output.write_result(|writer| -> anyhow::Result<()> {
+                    serde_json::to_writer(&mut *writer, &JsonBuildDiagnostic::from(&field).value)?;
+                    writeln!(writer)?;
+                    Ok(())
+                })?,
             }
-            OutputStyle::Raw => output.user_log().error(field.to_string()),
-            OutputStyle::Json => output.write_result(|writer| -> anyhow::Result<()> {
-                serde_json::to_writer(&mut *writer, &JsonBuildDiagnostic::from(&field).value)?;
-                writeln!(writer)?;
-                Ok(())
-            })?,
         }
         Ok(failure)
     })

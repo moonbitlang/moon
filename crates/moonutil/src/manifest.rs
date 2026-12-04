@@ -65,12 +65,18 @@ pub enum ManifestFieldLabel {
     Key(String),
     Value(String),
     ImportPath(String),
+    ImportAlias(String),
+    DefaultImportAlias(String),
 }
 
 impl ManifestFieldLabel {
     pub fn name(&self) -> &str {
         match self {
-            Self::Key(name) | Self::Value(name) | Self::ImportPath(name) => name,
+            Self::Key(name)
+            | Self::Value(name)
+            | Self::ImportPath(name)
+            | Self::ImportAlias(name)
+            | Self::DefaultImportAlias(name) => name,
         }
     }
 }
@@ -81,6 +87,8 @@ impl fmt::Display for ManifestFieldLabel {
             Self::Key(name) => write!(f, "`{name}` declared here"),
             Self::Value(name) => write!(f, "value of `{name}`"),
             Self::ImportPath(_) => f.write_str("package imported here"),
+            Self::ImportAlias(name) => write!(f, "declares alias `@{name}`"),
+            Self::DefaultImportAlias(name) => write!(f, "defaults to `@{name}`"),
         }
     }
 }

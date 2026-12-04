@@ -576,6 +576,7 @@ fn run_check_json(
     json_cmd.build_flags.output_json = true;
     let mut accumulator = CheckJsonAccumulator::default();
     let result = collect_check_diagnostics(cli, &json_cmd, output, &mut accumulator);
+    let mut field_errors = Vec::new();
     let exit_code = match result {
         Ok(code) => code,
         Err(error)
@@ -586,9 +587,11 @@ fn run_check_json(
             1
         }
         Err(error) => {
-            if let Some(field) = super::diagnostic::manifest_error(&error) {
-                accumulator.diagnostics.push((&field).into());
-                accumulator.diagnostic_errors += 1;
+            if let Some(failures) = super::diagnostic::manifest_failures(&error) {
+                field_errors = failures.diagnostics;
+                for other in failures.other_errors {
+                    accumulator.error(other);
+                }
                 1
             } else {
                 accumulator.error(format!("{error:#}"));
@@ -597,8 +600,15 @@ fn run_check_json(
         }
     };
     // The executor has already selected compiler diagnostics under its limit.
-    for record in std::mem::take(&mut accumulator.manifest_diagnostics) {
-        let is_error = record.diagnostic.value["level"] == "error";
+    let warnings = std::mem::take(&mut accumulator.manifest_diagnostics)
+        .into_iter()
+        .map(|record| record.diagnostic);
+    for diagnostic in field_errors
+        .iter()
+        .map(moonbuild::execution::JsonBuildDiagnostic::from)
+        .chain(warnings)
+    {
+        let is_error = diagnostic.value["level"] == "error";
         if is_error {
             accumulator.diagnostic_errors += 1;
         } else {
@@ -609,7 +619,7 @@ fn run_check_json(
             .diagnostic_limit
             .is_none_or(|limit| accumulator.diagnostics.len() < limit)
         {
-            accumulator.diagnostics.push(record.diagnostic);
+            accumulator.diagnostics.push(diagnostic);
         } else if is_error {
             accumulator.hidden_diagnostic_errors += 1;
         } else {

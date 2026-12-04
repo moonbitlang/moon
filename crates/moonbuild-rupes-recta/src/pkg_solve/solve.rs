@@ -282,8 +282,8 @@ fn insert_black_box_dep(
             t,
             DepEdge {
                 alias: Some(new_alias.substr(..)),
-                import_all: edge.import_all,
-                kind: edge.kind,
+                declaration: None,
+                ..edge.clone()
             },
         );
     }
@@ -296,12 +296,14 @@ fn insert_black_box_dep(
             alias: Some(short_alias),
             import_all: false,
             kind: TargetKind::BlackboxTest,
+            declaration: None,
         },
     );
 }
 
 /// Grouped necessary information about an import
 struct ResolvedImport<'a> {
+    path: &'a moonutil::package::ImportPath,
     package_id: PackageId,
     target_is_subpackage: bool,
     alias: Option<&'a str>,
@@ -317,8 +319,13 @@ fn resolve_import<'a>(
     import: &'a moonutil::package::Import,
 ) -> Result<ResolvedImport<'a>, PackageResolutionError> {
     let path = import.path();
-    let (import_pid, imported) =
-        resolve_import_raw(builder, mid, pid, &path.text, path.location.as_deref())?;
+    let (import_pid, imported) = resolve_import_raw(
+        builder,
+        mid,
+        pid,
+        &path.text,
+        path.location.as_ref().map(|spans| &spans.path),
+    )?;
 
     // A virtual package implementation cannot be imported
     if imported.is_virtual_impl() {
@@ -353,6 +360,7 @@ fn resolve_import<'a>(
     );
 
     Ok(ResolvedImport {
+        path,
         package_id: import_pid,
         target_is_subpackage,
         alias,
@@ -448,6 +456,7 @@ fn add_dep_edges_for_import(
                 alias: import.alias.map(Into::into),
                 import_all: import.import_all,
                 kind: import_source_kind,
+                declaration: import.path.location.clone(),
             },
         );
     }
@@ -545,6 +554,7 @@ fn inject_coverage_usage(builder: &mut PackageGraphBuilder<'_>, pid: PackageId) 
                 alias: Some("coverage".into()),
                 import_all: false,
                 kind,
+                declaration: None,
             },
         );
     }
@@ -598,7 +608,10 @@ fn inject_implicit_stdlib_usage(builder: &mut PackageGraphBuilder<'_>, pid: Pack
             // Preserve explicit bindings. A side-effect declaration still needs
             // the implicit interface for builtin types and generated test drivers.
             if let Some(edge) = builder.relations.dep_graph.edge_weight_mut(from, to) {
-                edge.alias.get_or_insert_with(|| alias.into());
+                if edge.alias.is_none() {
+                    edge.alias = Some(alias.into());
+                    edge.declaration = None;
+                }
                 continue;
             }
             builder.relations.dep_graph.add_edge(
@@ -608,6 +621,7 @@ fn inject_implicit_stdlib_usage(builder: &mut PackageGraphBuilder<'_>, pid: Pack
                     alias: Some(alias.into()),
                     import_all: false,
                     kind,
+                    declaration: None,
                 },
             );
         }
