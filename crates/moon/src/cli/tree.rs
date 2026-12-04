@@ -188,7 +188,7 @@ fn run_tree_json(
                 cli,
                 cmd.target,
                 user_log,
-                &|diagnostic: ManifestWarning, _: &str| {
+                &|diagnostic: ManifestWarning| {
                     match super::diagnostic::warning_level(&diagnostic, None) {
                         Some(log::Level::Error) => anyhow::bail!(diagnostic.message),
                         Some(_) => user_log.warn(diagnostic.message),

@@ -296,7 +296,7 @@ mod tests {
                 &dirs,
                 Some(2),
                 &log,
-                &|diagnostic: moonutil::diagnostic::ManifestWarning, _: &str| {
+                &|diagnostic: moonutil::diagnostic::ManifestWarning| {
                     anyhow::bail!("unexpected dependency diagnostic: {}", diagnostic.message)
                 },
             )?;

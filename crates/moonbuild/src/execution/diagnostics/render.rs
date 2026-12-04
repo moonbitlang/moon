@@ -109,15 +109,28 @@ pub fn render_manifest_field_error(
 
 pub fn render_manifest_warning(
     warning: &moonutil::diagnostic::ManifestWarning,
-    source: &str,
+    source: Option<&str>,
     denied: bool,
     color: bool,
-    writer: impl Write,
+    mut writer: impl Write,
 ) -> io::Result<()> {
     let (kind, label_color) = if denied {
         (ReportKind::Error, ariadne::Color::Red)
     } else {
         (ReportKind::Warning, ariadne::Color::BrightYellow)
+    };
+    let Some(source) = source else {
+        let level = if denied { "Error" } else { "Warning" };
+        let start = warning.span.loc.start;
+        return writeln!(
+            writer,
+            "{level}: [{:04}] {}:{}:{}: {}",
+            warning.code,
+            warning.path.display(),
+            start.line,
+            start.column,
+            warning.message
+        );
     };
     let span = &warning.span.bytes;
     SourceReport {

@@ -135,7 +135,7 @@ impl DiagnosticReporter for CommandDiagnostics<'_> {
             }
         }
     }
-    fn report(&self, diagnostic: ManifestWarning, source: &str) -> anyhow::Result<()> {
+    fn report(&self, diagnostic: ManifestWarning) -> anyhow::Result<()> {
         let (log, flags) = match self {
             Self::Terminal(output) => (output.user_log(), None),
             Self::Build(output, flags) => (output.user_log(), Some(*flags)),
@@ -180,7 +180,16 @@ impl DiagnosticReporter for CommandDiagnostics<'_> {
             }
             _ if log.is_enabled(level) => {
                 let stderr = io::stderr().lock();
-                render_manifest_warning(&diagnostic, source, denied, stderr.is_terminal(), stderr)?;
+                let source = self
+                    .sources()
+                    .and_then(|sources| sources.get(&diagnostic.path));
+                render_manifest_warning(
+                    &diagnostic,
+                    source.as_deref().map(String::as_str),
+                    denied,
+                    stderr.is_terminal(),
+                    stderr,
+                )?;
             }
             _ => (),
         }

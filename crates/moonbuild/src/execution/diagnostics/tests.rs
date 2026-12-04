@@ -78,7 +78,7 @@ fn manifest_fix_requires_a_path_representable_in_json() {
         path,
         true,
         &UserLog::new(log::LevelFilter::Off),
-        &|diagnostic: ManifestWarning, _: &str| {
+        &|diagnostic: ManifestWarning| {
             warning.set(diagnostic).unwrap();
             Ok(())
         },

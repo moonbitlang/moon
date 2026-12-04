@@ -119,7 +119,7 @@ fn parse_package_dsl(
         is_project_owned,
         user_log,
         |migration, warn_list| {
-            reporter.report(migration.diagnostic(&dsl, source, path, warn_list)?, source)
+            reporter.report(migration.diagnostic(&dsl, source, path, warn_list)?)
         },
     )
 }

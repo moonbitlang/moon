@@ -173,12 +173,11 @@ pub(super) fn scan_packages(
                         user_log,
                         &moonutil::diagnostic::WithManifestSources {
                             sources: reporter.sources(),
-                            reporter: &|mut diagnostic: moonutil::diagnostic::ManifestWarning,
-                                        text: &str| {
+                            reporter: &|mut diagnostic: moonutil::diagnostic::ManifestWarning| {
                                 if let Some(options) = &module.warn_list {
                                     diagnostic.warn_list.insert_str(0, options);
                                 }
-                                reporter.report(diagnostic, text)
+                                reporter.report(diagnostic)
                             },
                         },
                     )? {

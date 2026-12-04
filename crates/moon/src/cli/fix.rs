@@ -274,7 +274,7 @@ fn plan_collected_fixes(collected: &CollectedCheck) -> FixPlan {
         {
             return None;
         }
-        manifests.insert(path.as_path(), original.as_ref());
+        manifests.insert(path.as_path(), original.as_str());
         Some((FixOrigin::Manifest, &record.diagnostic))
     });
     for (origin, diagnostic) in collected

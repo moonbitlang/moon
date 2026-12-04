@@ -90,8 +90,8 @@ impl DiagnosticReporter for WithManifestSources<'_> {
         self.sources
     }
 
-    fn report(&self, warning: ManifestWarning, source: &str) -> anyhow::Result<()> {
-        self.reporter.report(warning, source)
+    fn report(&self, warning: ManifestWarning) -> anyhow::Result<()> {
+        self.reporter.report(warning)
     }
 }
 
@@ -100,27 +100,27 @@ pub trait DiagnosticReporter: Sync {
         None
     }
 
-    fn report(&self, diagnostic: ManifestWarning, source: &str) -> anyhow::Result<()>;
+    fn report(&self, diagnostic: ManifestWarning) -> anyhow::Result<()>;
 }
 
 impl<F> DiagnosticReporter for F
 where
-    F: Fn(ManifestWarning, &str) -> anyhow::Result<()> + Sync,
+    F: Fn(ManifestWarning) -> anyhow::Result<()> + Sync,
 {
-    fn report(&self, diagnostic: ManifestWarning, source: &str) -> anyhow::Result<()> {
-        self(diagnostic, source)
+    fn report(&self, diagnostic: ManifestWarning) -> anyhow::Result<()> {
+        self(diagnostic)
     }
 }
 
 pub struct IgnoreDiagnostics;
 impl DiagnosticReporter for IgnoreDiagnostics {
-    fn report(&self, _: ManifestWarning, _: &str) -> anyhow::Result<()> {
+    fn report(&self, _: ManifestWarning) -> anyhow::Result<()> {
         Ok(())
     }
 }
 
 impl DiagnosticReporter for crate::user_log::UserLog {
-    fn report(&self, diagnostic: ManifestWarning, _: &str) -> anyhow::Result<()> {
+    fn report(&self, diagnostic: ManifestWarning) -> anyhow::Result<()> {
         self.warn(diagnostic.message);
         Ok(())
     }
