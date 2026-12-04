@@ -452,7 +452,7 @@ pub(super) type EditableSources = BTreeMap<PathBuf, BTreeSet<FixOrigin>>;
 pub(super) struct CollectedManifestDiagnostic {
     pub diagnostic: moonbuild::execution::JsonBuildDiagnostic,
     /// Fixes can depend on another declaration, such as the package kind.
-    pub original: Option<(PathBuf, Box<str>)>,
+    pub original: Option<(PathBuf, std::sync::Arc<String>)>,
 }
 
 /// The structured result of one check, for commands that consume its
@@ -502,8 +502,9 @@ fn collect_check_diagnostics(
     accumulator: &mut CheckJsonAccumulator,
 ) -> anyhow::Result<i32> {
     let for_fix = accumulator.source_selection.is_some();
+    let sources = for_fix.then(moonutil::diagnostic::ManifestSources::default);
     let records = std::sync::Mutex::new(Vec::new());
-    let collect = |warning: ManifestWarning, source: &str| {
+    let collect = |warning: ManifestWarning| {
         let Some(level) = super::diagnostic::warning_level(&warning, Some(&cmd.build_flags)) else {
             return Ok(());
         };
@@ -512,12 +513,15 @@ fn collect_check_diagnostics(
             &warning,
             if denied { "error" } else { "warning" },
         );
-        let original = (for_fix && warning.fix.is_some()).then(|| {
-            (
-                dunce::simplified(&warning.path).to_owned(),
-                Box::from(source),
-            )
-        });
+        let original = sources
+            .as_ref()
+            .filter(|_| warning.fix.is_some())
+            .and_then(|sources| {
+                Some((
+                    dunce::simplified(&warning.path).to_owned(),
+                    sources.get(&warning.path)?,
+                ))
+            });
         records.lock().unwrap().push(CollectedManifestDiagnostic {
             diagnostic,
             original,
@@ -527,7 +531,16 @@ fn collect_check_diagnostics(
         }
         Ok(())
     };
-    let result = run_check_impl(cli, cmd, output, Some(accumulator), &collect);
+    let result = run_check_impl(
+        cli,
+        cmd,
+        output,
+        Some(accumulator),
+        &moonutil::diagnostic::WithManifestSources {
+            sources: sources.as_ref(),
+            reporter: &collect,
+        },
+    );
     accumulator.manifest_diagnostics = records.into_inner().unwrap();
     accumulator.manifest_diagnostics.sort_by(|a, b| {
         a.diagnostic.value["path"]
@@ -648,7 +661,10 @@ fn run_check_impl(
                 args: vec![],
             },
             &fmt_output,
-            &moonutil::diagnostic::IgnoreDiagnostics,
+            &moonutil::diagnostic::WithManifestSources {
+                sources: reporter.sources(),
+                reporter: &moonutil::diagnostic::IgnoreDiagnostics,
+            },
         )?;
         if fmt_exit_code != 0 {
             user_log.warn("formatting code failed");
@@ -923,6 +939,7 @@ fn run_check_normal_internal(
     if cmd.watch {
         watching(
             || {
+                output.manifest_sources.clear();
                 super::runtime::report_manifest_failure(
                     run_once(),
                     cmd.build_flags.output_style(),

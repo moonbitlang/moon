@@ -138,7 +138,7 @@ pub(super) fn run_doc_rr(
         &preparation_config,
         &dirs,
         user_log,
-        &CommandDiagnostics::Terminal(user_log),
+        &CommandDiagnostics::Terminal(output),
     )?;
     let module_id = selected_doc_module_id(&discovered, &selected_module.root)?;
     let target_backend = discovered

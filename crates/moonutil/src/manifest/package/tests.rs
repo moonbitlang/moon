@@ -422,7 +422,7 @@ options(
         .map(|import| {
             let path = import.path();
             let location = path.location.as_ref().unwrap();
-            let token = &location.source[location.span.bytes.clone()];
+            let token = &source[location.bytes.clone()];
             assert_eq!(token, format!(r#""{}""#, path.text));
             token
         })
@@ -973,7 +973,6 @@ fn convert_pkg_dsl_rejects_removed_use_async_io() {
     assert_eq!(field.error_code, 4192);
     assert_eq!(field.message, "Unexpected key 'use_async_io'");
     assert_eq!(field.path, Path::new("moon.pkg"));
-    assert_eq!(field.source_text.as_deref(), Some(source));
     let [(name, span)] = field.declarations.as_slice() else {
         panic!("expected the unknown declaration");
     };

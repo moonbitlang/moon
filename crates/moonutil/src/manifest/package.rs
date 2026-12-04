@@ -31,9 +31,9 @@ use crate::{
     module::MoonModRule,
     moon_pkg,
     package::{
-        BoolOrLink, Import, ImportLocation, Link, MoonPkg, MoonPkgFormatterJSON, MoonPkgGenerate,
-        MoonPkgJSON, PackageKind, PkgJSONImport, PkgJSONImportItem, PkgType,
-        SupportedTargetsDeclKind, pkg_json_imports_to_imports,
+        BoolOrLink, Import, Link, MoonPkg, MoonPkgFormatterJSON, MoonPkgGenerate, MoonPkgJSON,
+        PackageKind, PkgJSONImport, PkgJSONImportItem, PkgType, SupportedTargetsDeclKind,
+        pkg_json_imports_to_imports,
     },
     supported_targets::resolve_supported_targets,
     target::TargetBackend,
@@ -96,7 +96,10 @@ pub(super) fn read_package_from_dsl_with_supported_targets_decl(
     user_log: &UserLog,
     reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let source = std::fs::read_to_string(path)?;
+    let source = match reporter.sources() {
+        Some(sources) => sources.read(path)?,
+        None => std::sync::Arc::new(std::fs::read_to_string(path)?),
+    };
     parse_package_dsl(&source, path, is_project_owned, user_log, reporter)
 }
 
@@ -108,22 +111,17 @@ fn parse_package_dsl(
     reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let declarations = moon_pkg::parse_syntax(source)?;
-    checks::check_declarations(&declarations, source, path)?;
+    checks::check_declarations(&declarations, path)?;
     let dsl = moon_pkg::Dsl::from_syntax(source, declarations)?;
     convert_pkg_dsl_to_package_with_supported_targets_decl(
-        dsl,
-        source,
+        &dsl,
         path,
         is_project_owned,
         user_log,
-        reporter,
+        |migration, warn_list| {
+            reporter.report(migration.diagnostic(&dsl, source, path, warn_list)?)
+        },
     )
-    .map_err(|mut error| {
-        if let Some(field) = error.downcast_mut::<ManifestFieldError>() {
-            field.source_text = Some(source.into());
-        }
-        error
-    })
 }
 
 impl BoolOrLink {
@@ -331,7 +329,6 @@ fn warn_about_imports(imports: &[Import], kind: &str, user_log: &UserLog) {
 /// Project the checked declarations into the fields consumed by the package decoder.
 fn normalize_pkg_dsl(
     dsl: &moon_pkg::Dsl,
-    source: &str,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
@@ -391,7 +388,6 @@ fn normalize_pkg_dsl(
     }
     // Both import decoders preserve item order. Pair occurrences before backend selection
     // so identical paths in separate #cfg blocks keep distinct locations.
-    let mut import_source = None;
     for (name, group) in [
         ("import", &mut imports.regular),
         ("wbtest-import", &mut imports.whitebox),
@@ -400,7 +396,6 @@ fn normalize_pkg_dsl(
         if group.is_empty() {
             continue;
         }
-        let source = import_source.get_or_insert_with(|| std::sync::Arc::<str>::from(source));
         let mut spans = dsl
             .field_locations
             .iter()
@@ -408,13 +403,12 @@ fn normalize_pkg_dsl(
             .flat_map(|field| &field.import_paths);
         for import in group {
             let (Import::Simple(path) | Import::Alias { path, .. }) = import;
-            path.location = Some(Box::new(ImportLocation {
-                span: spans
+            path.location = Some(Box::new(
+                spans
                     .next()
                     .expect("each DSL import has a path token")
                     .clone(),
-                source: std::sync::Arc::clone(source),
-            }));
+            ));
         }
         debug_assert!(spans.next().is_none());
     }
@@ -466,7 +460,6 @@ impl ManifestFieldError {
                 })
                 .map(|field| (Key(field.name.clone()), field.key.clone()))
                 .collect(),
-            source_text: None,
         }
     }
 
@@ -489,20 +482,18 @@ impl ManifestFieldError {
             message: format!("`{spelling}` must be {expected}"),
             path: path.into(),
             declarations,
-            source_text: None,
         }
     }
 }
 
 fn convert_pkg_dsl_to_package_with_supported_targets_decl(
-    dsl: moon_pkg::Dsl,
-    source: &str,
+    dsl: &moon_pkg::Dsl,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    report: impl Fn(migration::Migration, Option<&str>) -> anyhow::Result<()>,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let (map, imports) = normalize_pkg_dsl(&dsl, source, path, is_project_owned, user_log)?;
+    let (map, imports) = normalize_pkg_dsl(dsl, path, is_project_owned, user_log)?;
     let mut options = ManifestOptions {
         fields: map,
         manifest: "moon.pkg",
@@ -517,7 +508,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let spelling = options.package_field_spelling("warn_list");
     let warn_list = options
         .read::<String>(spelling, None)
-        .map_err(|_| ManifestFieldError::invalid_type(path, &dsl, spelling, "a string"))?
+        .map_err(|_| ManifestFieldError::invalid_type(path, dsl, spelling, "a string"))?
         .filter(|list| spelling != "warnings" || !list.is_empty());
     // TODO: Remove recognition when moonc stops reading this deprecated option.
     // This does not restore Moon's removed test-import-all behavior.
@@ -556,12 +547,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         &dsl.field_locations,
         path,
         is_project_owned,
-        |migration| {
-            reporter.report(
-                migration.diagnostic(&dsl, source, path, warn_list.as_deref())?,
-                source,
-            )
-        },
+        |migration| report(migration, warn_list.as_deref()),
     )?;
     let (supported_targets, supported_targets_decl_kind) =
         resolve_supported_targets(supported_targets.as_ref())?;

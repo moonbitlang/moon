@@ -65,12 +65,7 @@ pub(super) fn run_fmt(
     cmd: FmtSubcommand,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
-    run_fmt_with_reporter(
-        cli,
-        cmd,
-        output,
-        &CommandDiagnostics::Terminal(output.user_log()),
-    )
+    run_fmt_with_reporter(cli, cmd, output, &CommandDiagnostics::Terminal(output))
 }
 
 pub(super) fn run_fmt_with_reporter(

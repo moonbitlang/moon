@@ -25,7 +25,6 @@ use moonutil::{
     command_output::CommandOutput,
     diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, INVALID_MOON_PKG_CONFIG, ManifestWarning},
     manifest::{ManifestFieldError, ManifestFieldLabel},
-    user_log::UserLog,
 };
 
 use super::BuildFlags;
@@ -56,9 +55,8 @@ pub(super) fn manifest_error(error: &anyhow::Error) -> Option<ManifestFieldError
         path: path.clone(),
         declarations: vec![(
             ManifestFieldLabel::ImportPath(import.clone()),
-            location.span.clone(),
+            location.clone(),
         )],
-        source_text: Some(std::sync::Arc::clone(&location.source)),
     })
 }
 
@@ -124,14 +122,22 @@ pub(super) fn warning_level(
 }
 
 pub(super) enum CommandDiagnostics<'a> {
-    Terminal(&'a UserLog),
+    Terminal(&'a CommandOutput),
     Build(&'a CommandOutput, &'a BuildFlags),
 }
 
 impl DiagnosticReporter for CommandDiagnostics<'_> {
-    fn report(&self, diagnostic: ManifestWarning, source: &str) -> anyhow::Result<()> {
+    fn sources(&self) -> Option<&moonutil::diagnostic::ManifestSources> {
+        match self {
+            Self::Terminal(output) => Some(&output.manifest_sources),
+            Self::Build(output, flags) => {
+                (flags.output_style() == OutputStyle::Fancy).then_some(&output.manifest_sources)
+            }
+        }
+    }
+    fn report(&self, diagnostic: ManifestWarning) -> anyhow::Result<()> {
         let (log, flags) = match self {
-            Self::Terminal(log) => (*log, None),
+            Self::Terminal(output) => (output.user_log(), None),
             Self::Build(output, flags) => (output.user_log(), Some(*flags)),
         };
         let Some(level) = warning_level(&diagnostic, flags) else {
@@ -174,7 +180,16 @@ impl DiagnosticReporter for CommandDiagnostics<'_> {
             }
             _ if log.is_enabled(level) => {
                 let stderr = io::stderr().lock();
-                render_manifest_warning(&diagnostic, source, denied, stderr.is_terminal(), stderr)?;
+                let source = self
+                    .sources()
+                    .and_then(|sources| sources.get(&diagnostic.path));
+                render_manifest_warning(
+                    &diagnostic,
+                    source.as_deref().map(String::as_str),
+                    denied,
+                    stderr.is_terminal(),
+                    stderr,
+                )?;
             }
             _ => (),
         }

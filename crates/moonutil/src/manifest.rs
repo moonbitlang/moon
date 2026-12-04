@@ -58,8 +58,6 @@ pub struct ManifestFieldError {
     pub path: PathBuf,
     /// The primary key or value followed by related source locations, when available.
     pub declarations: Vec<(ManifestFieldLabel, moon_pkg::Span)>,
-    /// The exact DSL text these spans refer to.
-    pub source_text: Option<std::sync::Arc<str>>,
 }
 
 #[derive(Debug, Clone)]

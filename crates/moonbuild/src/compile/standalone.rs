@@ -34,7 +34,6 @@ use moonbuild_rupes_recta::{
 use moonutil::{
     cache::{CacheKind, resolve_cache_root},
     cond_expr::OptLevel,
-    diagnostic::IgnoreDiagnostics,
     front_matter::MbtxFrontMatter,
     project::SingleFilePackageDirs,
     target::TargetBackend,
@@ -66,6 +65,7 @@ pub fn build_standalone_wasm(
     dirs: SingleFilePackageDirs,
     frozen: bool,
     verbose: bool,
+    sources: Option<&moonutil::diagnostic::ManifestSources>,
 ) -> anyhow::Result<StandaloneWasm> {
     let SingleFilePackageDirs {
         package_dirs: dirs,
@@ -96,7 +96,10 @@ pub fn build_standalone_wasm(
         &input_path,
         true,
         &user_log,
-        &IgnoreDiagnostics,
+        &moonutil::diagnostic::WithManifestSources {
+            sources,
+            reporter: &moonutil::diagnostic::IgnoreDiagnostics,
+        },
     )?;
     let configuration = BuildConfiguration::new(TargetBackend::Wasm, OptLevel::Debug);
     let resolved = discovered.resolve_packages(&[configuration.backend], &user_log)?;
@@ -184,7 +187,7 @@ mod tests {
         .single_file_package_dirs(&source)
         .unwrap();
         let lock_path = dirs.package_dirs.target_dir.join(MOON_LOCK);
-        let built = build_standalone_wasm(dirs, false, false).unwrap();
+        let built = build_standalone_wasm(dirs, false, false, None).unwrap();
         let competing = File::options()
             .read(true)
             .write(true)

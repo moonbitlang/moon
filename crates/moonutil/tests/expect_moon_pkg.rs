@@ -46,10 +46,9 @@ fn in_memory_package_warnings_follow_the_callers_context() {
             path,
             is_project_owned,
             &log,
-            &|diagnostic: ManifestWarning, text: &str| {
-                assert_eq!(text, source);
+            &|diagnostic: ManifestWarning| {
                 assert_eq!(diagnostic.path, path);
-                assert_eq!(&text[diagnostic.span.bytes], "link");
+                assert_eq!(&source[diagnostic.span.bytes], "link");
                 located.lock().unwrap().push(diagnostic.span.loc);
                 Ok(())
             },

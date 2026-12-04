@@ -109,7 +109,7 @@ pub(super) fn tree_cli(
             &cli,
             cmd.target,
             output.user_log(),
-            &CommandDiagnostics::Terminal(output.user_log()),
+            &CommandDiagnostics::Terminal(output),
         )?;
         render_package_tree(&tree, dedupe)
     } else {
@@ -188,7 +188,7 @@ fn run_tree_json(
                 cli,
                 cmd.target,
                 user_log,
-                &|diagnostic: ManifestWarning, _: &str| {
+                &|diagnostic: ManifestWarning| {
                     match super::diagnostic::warning_level(&diagnostic, None) {
                         Some(log::Level::Error) => anyhow::bail!(diagnostic.message),
                         Some(_) => user_log.warn(diagnostic.message),

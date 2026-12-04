@@ -366,7 +366,7 @@ fn resolve_import_raw<'a>(
     mid: ModuleId,
     pid: PackageId,
     import_source: &str,
-    location: Option<&moonutil::package::ImportLocation>,
+    location: Option<&moonutil::moon_pkg::Span>,
 ) -> Result<(PackageId, &'a DiscoveredPackage), PackageResolutionError> {
     trace!("Resolving import '{}' for package {:?}", import_source, pid);
 

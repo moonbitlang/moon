@@ -70,6 +70,7 @@ pub fn discover_for_build(
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
         .max(1);
     let mut res = DiscoverResult::default();
+    res.manifest_sources = reporter.sources().cloned();
     let mut modules = Vec::new();
     for (id, source) in module_graph.all_modules_and_id() {
         if matches!(source.source(), ModuleSourceKind::SingleFile(_)) {
@@ -295,7 +296,7 @@ mod tests {
                 &dirs,
                 Some(2),
                 &log,
-                &|diagnostic: moonutil::diagnostic::ManifestWarning, _: &str| {
+                &|diagnostic: moonutil::diagnostic::ManifestWarning| {
                     anyhow::bail!("unexpected dependency diagnostic: {}", diagnostic.message)
                 },
             )?;

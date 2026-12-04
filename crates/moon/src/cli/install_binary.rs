@@ -34,6 +34,7 @@ use mooncake::{
     registry::{RegistryClient, path::RegistryPath},
 };
 use moonutil::{
+    command_output::CommandOutput,
     constants::{MOON_MOD, MOON_MOD_JSON},
     module_name::ModuleName,
     project::PackageDirs,
@@ -243,8 +244,9 @@ pub(super) fn install_binary(
     path: &RegistryPath,
     install_dir: &Path,
     install_all: bool,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<i32> {
+    let user_log = output.user_log();
     let registry = RegistryClient::configured(user_log);
     let allow_remote = true;
     let module = registry_queries::resolve_module(
@@ -272,7 +274,7 @@ pub(super) fn install_binary(
         package_dirs,
         install_dir,
         filter,
-        user_log,
+        output,
     )
 }
 
@@ -282,8 +284,9 @@ pub(super) fn install_from_local(
     local_path: &Path,
     install_dir: &Path,
     install_all: bool,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<i32> {
+    let user_log = output.user_log();
     let input_path = dunce::canonicalize(local_path).with_context(|| {
         format!(
             "Path `{}` does not exist or cannot be resolved",
@@ -320,7 +323,7 @@ pub(super) fn install_from_local(
         package_dirs,
         install_dir,
         filter,
-        user_log,
+        output,
     )
 }
 
@@ -344,8 +347,9 @@ pub(super) fn install_from_git(
     path_in_repo: Option<&str>,
     install_dir: &Path,
     install_all: bool,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<i32> {
+    let user_log = output.user_log();
     user_log.info(format!("Cloning `{}`...", git_url));
 
     let tmp_dir = tempfile::TempDir::new().context("Failed to create temporary directory")?;
@@ -397,7 +401,7 @@ pub(super) fn install_from_git(
         path_in_repo,
         install_dir,
         install_all,
-        user_log,
+        output,
     )
 }
 
@@ -408,8 +412,9 @@ pub(super) fn install_from_github_archive(
     path_in_repo: Option<&str>,
     install_dir: &Path,
     install_all: bool,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<i32> {
+    let user_log = output.user_log();
     user_log.info(format!("Downloading `{archive_url}`..."));
     let client = reqwest::blocking::Client::builder()
         .user_agent(format!("moon/{}", env!("CARGO_PKG_VERSION")))
@@ -432,7 +437,7 @@ pub(super) fn install_from_github_archive(
         path_in_repo,
         install_dir,
         install_all,
-        user_log,
+        output,
     )
     .context("Failed to install from the GitHub source archive")
 }
@@ -465,7 +470,7 @@ fn install_from_repository(
     path_in_repo: Option<&str>,
     install_dir: &Path,
     install_all: bool,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<i32> {
     // Select packages by filesystem path in either a checkout or an archive.
     let target_path = if let Some(repo_path) = path_in_repo {
@@ -521,7 +526,7 @@ fn install_from_repository(
         module_dirs.package_dirs,
         install_dir,
         filter,
-        user_log,
+        output,
     )
 }
 
@@ -543,8 +548,9 @@ fn prepare_native_build(
     module_dir: &Path,
     package_dirs: PackageDirs,
     filter: PackageFilter,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<PreparedNativeBuild> {
+    let user_log = output.user_log();
     let module_dir = dunce::canonicalize(module_dir).with_context(|| {
         format!(
             "Failed to resolve module directory `{}`",
@@ -556,7 +562,7 @@ fn prepare_native_build(
         &preparation_config,
         &package_dirs,
         user_log,
-        &CommandDiagnostics::Terminal(user_log),
+        &CommandDiagnostics::Terminal(output),
     )?;
     let configuration = moonbuild::compile::select_configuration(
         TargetBackend::Native,
@@ -695,10 +701,11 @@ fn build_and_install_packages(
     package_dirs: PackageDirs,
     install_dir: &Path,
     filter: PackageFilter,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<i32> {
+    let user_log = output.user_log();
     let quiet = cli.quiet;
-    let prepared = prepare_native_build(module_name, module_dir, package_dirs, filter, user_log)?;
+    let prepared = prepare_native_build(module_name, module_dir, package_dirs, filter, output)?;
 
     if cli.dry_run {
         let mut dry_run_count = 0;

@@ -90,7 +90,7 @@ fn package_kind_resolution_and_migration_warnings() {
                     &log,
                     true,
                     is_project_owned,
-                    &|diagnostic: ManifestWarning, _: &str| {
+                    &|diagnostic: ManifestWarning| {
                         log.warn(diagnostic.message);
                         Ok(())
                     },
@@ -139,7 +139,7 @@ fn backend_exports_warn_including_empty_lists() {
                 &log,
                 true,
                 is_project_owned,
-                &|diagnostic: ManifestWarning, _: &str| {
+                &|diagnostic: ManifestWarning| {
                     log.warn(diagnostic.message);
                     Ok(())
                 },
