@@ -65,6 +65,27 @@ fn manifest_error_renders_the_input_that_was_parsed() {
     assert!(render(&error).contains("warnings = 456"));
 }
 
+#[test]
+fn unlocated_manifest_warning_reports_only_the_path() {
+    let warning = moonutil::diagnostic::ManifestWarning {
+        code: moonutil::diagnostic::UNUSED_PACKAGE,
+        path: "moon.pkg.json".into(),
+        span: None,
+        message: "Choose a different alias.".into(),
+        warn_list: String::new(),
+        fix: None,
+    };
+    let diagnostic = JsonBuildDiagnostic::manifest_warning(&warning, "warning").value;
+    assert_eq!(diagnostic["path"], "moon.pkg.json");
+    assert_eq!(diagnostic["loc"], "0:0-0:0");
+    let mut output = Vec::new();
+    render::render_manifest_warning(&warning, None, false, false, &mut output).unwrap();
+    assert_eq!(
+        output,
+        b"Warning: [0029] moon.pkg.json: Choose a different alias.\n"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn manifest_fix_requires_a_path_representable_in_json() {

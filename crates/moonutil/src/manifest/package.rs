@@ -400,10 +400,10 @@ fn normalize_pkg_dsl(
             .field_locations
             .iter()
             .filter(|field| checks::setting_name(&field.name) == name)
-            .flat_map(|field| &field.import_paths);
+            .flat_map(|field| &field.imports);
         for import in group {
             let (Import::Simple(path) | Import::Alias { path, .. }) = import;
-            path.location = Some(Box::new(
+            path.location = Some(std::sync::Arc::new(
                 spans
                     .next()
                     .expect("each DSL import has a path token")

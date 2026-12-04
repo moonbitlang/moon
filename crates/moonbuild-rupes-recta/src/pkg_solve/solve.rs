@@ -31,7 +31,7 @@ use crate::{
     pkg_solve::model::VirtualUser,
     special_cases::{CORE_MODULE_TUPLE, self_coverage},
 };
-use moonutil::user_log::UserLog;
+use moonutil::diagnostic::{ManifestWarning, UNUSED_PACKAGE};
 
 /// Working state for constructing package imports and virtual-package relationships.
 struct PackageGraphBuilder<'a> {
@@ -40,7 +40,7 @@ struct PackageGraphBuilder<'a> {
     relations: PackageRelations,
     inject_coverage: bool,
     backend: TargetBackend,
-    user_log: &'a UserLog,
+    warnings: &'a mut Vec<ManifestWarning>,
 }
 
 pub(super) fn solve_only(
@@ -48,7 +48,7 @@ pub(super) fn solve_only(
     packages: &DiscoverResult,
     enable_coverage: bool,
     backend: TargetBackend,
-    user_log: &UserLog,
+    warnings: &mut Vec<ManifestWarning>,
 ) -> Result<PackageRelations, PackageResolutionError> {
     // Injected toolchains must supply the implicit imports. Local core
     // development can intentionally contain only a subset of core packages.
@@ -77,7 +77,7 @@ pub(super) fn solve_only(
         relations: PackageRelations::default(),
         inject_coverage: enable_coverage,
         backend,
-        user_log,
+        warnings,
     };
 
     debug!("Processing packages for dependency resolution");
@@ -256,18 +256,26 @@ fn insert_black_box_dep(
     if let Some((f, t, edge)) = violating {
         let violating_pkg = builder.packages.get_package(t.package);
         if builder.modules.is_project_owned(pkg_data.module) {
-            builder.user_log.warn(format!(
-                "Duplicate alias `{}` at \"{}\". \
-                 \"test-import\" will automatically add \"import\" and current \
-                 package as dependency so you don't need to add it manually. \
-                 If you're test-importing a dependency with the same default \
-                 alias as your current package, considering give it a different \
-                 alias than the current package. \
-                 Violating import: `{}`",
-                pkg_data.fqn.short_alias(),
-                pkg_data.config_path().display(),
-                violating_pkg.fqn
-            ));
+            let declaration = edge.declaration.as_deref();
+            let module = builder.packages.module_info(pkg_data.module);
+            builder.warnings.push(ManifestWarning {
+                code: UNUSED_PACKAGE,
+                path: match builder.modules.module_source(pkg_data.module).source() {
+                    moonutil::resolution::ModuleSourceKind::SingleFile(path) => path.clone(),
+                    _ => pkg_data.config_path(),
+                },
+                span: declaration.map(|decl| decl.alias.as_ref().unwrap_or(&decl.path).clone()),
+                message: format!(
+                    "Blackbox tests implicitly import `{}` as `@{}`. Give `{}` a different alias.",
+                    pkg_data.fqn, short_alias, violating_pkg.fqn
+                ),
+                warn_list: format!(
+                    "{}{}",
+                    module.warn_list.as_deref().unwrap_or_default(),
+                    pkg_data.raw.warn_list.as_deref().unwrap_or_default()
+                ),
+                fix: None,
+            });
         }
         // replace the existing one's alias with its full name
         let new_alias = arcstr::format!("{}", violating_pkg.fqn);
@@ -282,8 +290,8 @@ fn insert_black_box_dep(
             t,
             DepEdge {
                 alias: Some(new_alias.substr(..)),
-                import_all: edge.import_all,
-                kind: edge.kind,
+                declaration: None,
+                ..edge.clone()
             },
         );
     }
@@ -296,12 +304,14 @@ fn insert_black_box_dep(
             alias: Some(short_alias),
             import_all: false,
             kind: TargetKind::BlackboxTest,
+            declaration: None,
         },
     );
 }
 
 /// Grouped necessary information about an import
 struct ResolvedImport<'a> {
+    path: &'a moonutil::package::ImportPath,
     package_id: PackageId,
     target_is_subpackage: bool,
     alias: Option<&'a str>,
@@ -317,8 +327,13 @@ fn resolve_import<'a>(
     import: &'a moonutil::package::Import,
 ) -> Result<ResolvedImport<'a>, PackageResolutionError> {
     let path = import.path();
-    let (import_pid, imported) =
-        resolve_import_raw(builder, mid, pid, &path.text, path.location.as_deref())?;
+    let (import_pid, imported) = resolve_import_raw(
+        builder,
+        mid,
+        pid,
+        &path.text,
+        path.location.as_ref().map(|spans| &spans.path),
+    )?;
 
     // A virtual package implementation cannot be imported
     if imported.is_virtual_impl() {
@@ -353,6 +368,7 @@ fn resolve_import<'a>(
     );
 
     Ok(ResolvedImport {
+        path,
         package_id: import_pid,
         target_is_subpackage,
         alias,
@@ -448,6 +464,7 @@ fn add_dep_edges_for_import(
                 alias: import.alias.map(Into::into),
                 import_all: import.import_all,
                 kind: import_source_kind,
+                declaration: import.path.location.clone(),
             },
         );
     }
@@ -545,6 +562,7 @@ fn inject_coverage_usage(builder: &mut PackageGraphBuilder<'_>, pid: PackageId) 
                 alias: Some("coverage".into()),
                 import_all: false,
                 kind,
+                declaration: None,
             },
         );
     }
@@ -598,7 +616,10 @@ fn inject_implicit_stdlib_usage(builder: &mut PackageGraphBuilder<'_>, pid: Pack
             // Preserve explicit bindings. A side-effect declaration still needs
             // the implicit interface for builtin types and generated test drivers.
             if let Some(edge) = builder.relations.dep_graph.edge_weight_mut(from, to) {
-                edge.alias.get_or_insert_with(|| alias.into());
+                if edge.alias.is_none() {
+                    edge.alias = Some(alias.into());
+                    edge.declaration = None;
+                }
                 continue;
             }
             builder.relations.dep_graph.add_edge(
@@ -608,6 +629,7 @@ fn inject_implicit_stdlib_usage(builder: &mut PackageGraphBuilder<'_>, pid: Pack
                     alias: Some(alias.into()),
                     import_all: false,
                     kind,
+                    declaration: None,
                 },
             );
         }

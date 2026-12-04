@@ -161,10 +161,9 @@ fn run_cram_test(
         &session,
         cli,
         &build_cmd,
-        target_dir,
         &[TargetBackend::Native],
         discovered,
-        user_log,
+        &CommandDiagnostics::Build(output, &build_cmd.build_flags),
     )?;
 
     let executable_dirs = collect_executable_dirs(&planned_runs, source_dir);

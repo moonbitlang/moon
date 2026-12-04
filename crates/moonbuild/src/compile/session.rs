@@ -121,6 +121,14 @@ impl BuildSession {
         })
     }
 
+    pub fn target_dir(&self) -> &Path {
+        &self.target_dir
+    }
+
+    pub fn user_log(&self) -> &UserLog {
+        &self.user_log
+    }
+
     /// Run applicable prebuild configuration and lower one backend's plan.
     #[instrument(level = tracing::Level::DEBUG, skip_all)]
     pub fn plan(

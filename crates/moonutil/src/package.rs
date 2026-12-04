@@ -670,9 +670,9 @@ pub struct MoonPkg {
 #[serde(transparent)]
 pub struct ImportPath {
     pub text: String,
-    /// The quoted path token in a DSL import declaration.
+    /// Path and alias spans for a written import. Shared by the build targets that inherit it.
     #[serde(skip)]
-    pub location: Option<Box<crate::moon_pkg::Span>>,
+    pub location: Option<std::sync::Arc<crate::moon_pkg::ImportSpans>>,
 }
 
 impl<T: Into<String>> From<T> for ImportPath {

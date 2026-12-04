@@ -124,6 +124,13 @@ pub struct ImportItem {
     pub star: Option<Span>,
 }
 
+/// Source ranges of the names written in one import item.
+#[derive(Debug, Clone)]
+pub struct ImportSpans {
+    pub path: Span,
+    pub alias: Option<Span>,
+}
+
 /// Source ranges for a declaration or a direct member of `options`.
 #[derive(Debug)]
 pub(crate) struct FieldLocation {
@@ -133,8 +140,8 @@ pub(crate) struct FieldLocation {
     pub value: Option<Span>,
     /// Removing an option includes its following comma, or its whole single-entry declaration.
     pub removal: Option<Span>,
-    /// Quoted import paths in item order, including repeated paths under different conditions.
-    pub import_paths: Vec<Span>,
+    /// Import declarations in item order, including repeated paths under different conditions.
+    pub imports: Vec<ImportSpans>,
 }
 
 /// TODO: Drop this projection when all manifest decoders consume located declarations directly.

@@ -11,9 +11,12 @@ fn test_empty_name() {
 #[test]
 fn test_error_duplicate_alias() {
     let dir = TestDir::new("packages/error_duplicate_alias");
-    let out = get_err_stderr(&dir, ["check"]);
-    println!("Error output:\n{}", out);
-    assert!(out.contains("Duplicate alias `lib`") || out.contains("Conflicting import alias"));
+    // Disabling the blackbox self-import warning cannot permit two written bindings.
+    let out = get_err_stderr(&dir, ["check", "--warn-list=-29"]);
+    assert!(
+        out.contains("[E4192] Error: Conflicting import alias"),
+        "{out}"
+    );
 }
 
 #[test]

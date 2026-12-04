@@ -33,7 +33,6 @@ use moonutil::cache::{CacheKind, resolve_cache_root};
 use moonutil::command_output::CommandOutput;
 use moonutil::project::PackageDirs;
 use moonutil::target::TargetBackend;
-use moonutil::user_log::UserLog;
 use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -171,7 +170,11 @@ fn run_build_for_single_file_rr(
         .iter()
         .map(|&backend| cmd.build_flags.configuration(backend, RunMode::Build))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let resolved = discovered.resolve_packages(&target_backends, user_log)?;
+    let resolved = discovered.resolve_packages(
+        &target_backends,
+        user_log,
+        &CommandDiagnostics::Build(output, &cmd.build_flags),
+    )?;
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
 
@@ -290,12 +293,7 @@ fn run_build_rr_from_discovered(
     discovered: moonbuild_rupes_recta::DiscoveredProject,
     output: &CommandOutput,
 ) -> anyhow::Result<WatchOutput> {
-    let user_log = output.user_log();
-    let PackageDirs {
-        source_dir,
-        target_dir,
-        ..
-    } = dirs;
+    let source_dir = &dirs.source_dir;
     let prebuild_list = if watch {
         rr_get_prebuild_watch_paths(&discovered)
     } else {
@@ -308,10 +306,9 @@ fn run_build_rr_from_discovered(
         session,
         cli,
         cmd,
-        target_dir,
         selected_target_backends,
         discovered,
-        user_log,
+        &CommandDiagnostics::Build(output, &cmd.build_flags),
     )?;
 
     if planned_runs.is_empty() {
@@ -474,16 +471,15 @@ fn write_built_outputs_json(
 }
 
 /// Select complete requests, resolve their backends, then plan each request.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn plan_build_rr_from_discovered(
     session: &BuildSession,
     cli: &UniversalFlags,
     cmd: &BuildSubcommand,
-    target_dir: &Path,
     selected_target_backends: &[TargetBackend],
     discovered: moonbuild_rupes_recta::DiscoveredProject,
-    user_log: &UserLog,
+    reporter: &dyn moonutil::diagnostic::DiagnosticReporter,
 ) -> anyhow::Result<Vec<(BuildMeta, BuildInput)>> {
+    let user_log = session.user_log();
     let requests =
         selection::select_requests(&discovered, cmd, selected_target_backends, user_log)?;
     let configurations = requests
@@ -494,7 +490,7 @@ pub(super) fn plan_build_rr_from_discovered(
         .iter()
         .map(|configuration| configuration.backend)
         .collect::<Vec<_>>();
-    let resolved_project = discovered.resolve_packages(&target_backends, user_log)?;
+    let resolved_project = discovered.resolve_packages(&target_backends, user_log, reporter)?;
     requests
         .into_iter()
         .zip(configurations)
@@ -502,7 +498,7 @@ pub(super) fn plan_build_rr_from_discovered(
             let compile_config = cmd.build_flags.compile_config(
                 cli,
                 configuration,
-                target_dir,
+                session.target_dir(),
                 RunMode::Build,
                 user_log,
                 &resolved_project,

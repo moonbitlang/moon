@@ -83,21 +83,40 @@ impl DiscoveredProject {
         self,
         backends: &[TargetBackend],
         user_log: &UserLog,
+        reporter: &dyn DiagnosticReporter,
     ) -> Result<ResolvedProject, ProjectResolutionError> {
         let mut package_relations = BTreeMap::new();
         let mut warnings = HashSet::new();
+        // A written import can be active on several backends. Report its warning once,
+        // while preserving separate occurrences in different conditional imports.
+        let mut reported = HashSet::new();
         let (graph_log, capture) = UserLog::captured(log::LevelFilter::Warn);
         for &backend in backends {
             if package_relations.contains_key(&backend) {
                 continue;
             }
+            let mut structured = Vec::new();
             let result = pkg_solve::resolve_packages(
                 &self.module_graph,
                 &self.pkg_dirs,
                 self.enable_coverage,
                 backend,
                 &graph_log,
+                &mut structured,
             );
+            // Drain warnings even if a later package in this backend failed.
+            for warning in structured {
+                if reported.insert((
+                    warning.code,
+                    warning.path.clone(),
+                    warning.span.as_ref().map(|span| span.bytes.clone()),
+                    warning.message.clone(),
+                )) {
+                    reporter
+                        .report(warning)
+                        .map_err(ProjectResolutionError::ReportWarning)?;
+                }
+            }
             for entry in capture.take() {
                 if warnings.insert(entry.message.clone()) {
                     user_log.warn(entry.message);
@@ -142,6 +161,9 @@ pub struct DiscoveryConfig {
 /// Failures from package discovery or package relationship resolution.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectResolutionError {
+    #[error("Failed to report package warning")]
+    ReportWarning(#[source] anyhow::Error),
+
     #[error("Failed when discovering packages")]
     DiscoverError(#[from] DiscoverError),
 
@@ -159,7 +181,7 @@ pub fn prepare_synced_project(
     reporter: &dyn DiagnosticReporter,
 ) -> Result<ResolvedProject, ProjectResolutionError> {
     discover_synced_project(cfg, synced_dependencies, user_log, reporter)?
-        .resolve_packages(backends, user_log)
+        .resolve_packages(backends, user_log, reporter)
 }
 
 /// Discover packages from already synced dependencies without solving imports.

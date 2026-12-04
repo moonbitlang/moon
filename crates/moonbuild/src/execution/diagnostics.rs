@@ -129,7 +129,7 @@ impl JsonBuildDiagnostic {
         let mut value = serde_json::json!({
             "$message_type": "diagnostic", "level": level,
             "error_code": warning.code,
-            "path": path.to_string_lossy(), "loc": Loc::from(&warning.span.loc), "message": warning.message,
+            "path": path.to_string_lossy(), "loc": warning.span.as_ref().map_or_else(Loc::zero, |span| Loc::from(&span.loc)), "message": warning.message,
         });
         // A lossy path is useful for display, but cannot identify a file to edit.
         if let (Some(fix), Some(path)) = (&warning.fix, path.to_str()) {

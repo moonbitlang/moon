@@ -183,41 +183,73 @@ fn verify_no_duplicated_alias(
     packages: &DiscoverResult,
     errs: &mut Vec<PackageResolutionError>,
 ) {
+    let mut reported = HashSet::new();
     for node in dep.dep_graph.node_identifiers() {
-        // The alias map for the current node
-        let mut map: HashMap<&arcstr::Substr, (BuildTarget, &DepEdge)> = HashMap::new();
-
-        for (_from, to, edge) in dep
+        let mut first_bindings = HashMap::new();
+        let mut repeats = Vec::new();
+        for (_, to, edge) in dep
             .dep_graph
             .edges_directed(node, petgraph::Direction::Outgoing)
         {
-            let Some(alias) = &edge.alias else { continue };
-            // A legacy `*` alias imports names unqualified.
-            if alias == "*" {
+            // Side-effect imports have no binding; the legacy "*" imports names unqualified.
+            let Some(alias) = edge.alias.as_ref().filter(|name| name.as_str() != "*") else {
                 continue;
-            }
-
-            match map.entry(alias) {
-                Entry::Occupied(e) => {
-                    let (first_to, first_edge) = e.get();
-
-                    errs.push(PackageResolutionError::ConflictingImportAlias {
-                        alias: alias.to_string(),
-                        package_node: node,
-                        package_fqn: packages.fqn(node.package).into(),
-                        first_import_node: *first_to,
-                        first_import: packages.fqn(first_to.package).into(),
-                        first_import_kind: first_edge.kind,
-                        second_import_node: to,
-                        second_import: packages.fqn(to.package).into(),
-                        second_import_kind: edge.kind,
-                    });
+            };
+            let mut binding = (to, edge);
+            match first_bindings.entry(alias) {
+                Entry::Vacant(entry) => {
+                    entry.insert(binding);
                 }
-
-                Entry::Vacant(vacant_entry) => {
-                    vacant_entry.insert((to, edge));
+                Entry::Occupied(mut entry) => {
+                    // Graph iteration is not source order. Relate every repeated binding to
+                    // the earliest written one, even when three or more imports share a name.
+                    let position = |edge: &DepEdge| {
+                        edge.declaration
+                            .as_ref()
+                            .map_or(usize::MAX, |d| d.path.bytes.start)
+                    };
+                    if position(edge) < position(entry.get().1) {
+                        std::mem::swap(&mut binding, entry.get_mut());
+                    }
+                    repeats.push((alias, binding));
                 }
             }
+        }
+        for (alias, (to, edge)) in repeats {
+            let (first_to, first_edge) = first_bindings[alias];
+            let declarations = match (
+                &first_edge.declaration,
+                &edge.declaration,
+                packages.get_package(node.package).manifest_path.as_ref(),
+            ) {
+                (Some(first), Some(second), Some(path)) => {
+                    // Source imports are inherited by tests. Report each written pair once.
+                    if !reported.insert((
+                        node.package,
+                        first.path.bytes.start,
+                        second.path.bytes.start,
+                    )) {
+                        continue;
+                    }
+                    Some(Box::new((
+                        path.clone(),
+                        [std::sync::Arc::clone(first), std::sync::Arc::clone(second)],
+                    )))
+                }
+                _ => None,
+            };
+            errs.push(PackageResolutionError::ConflictingImportAlias {
+                alias: alias.to_string(),
+                package_node: node,
+                package_fqn: packages.fqn(node.package).into(),
+                first_import_node: first_to,
+                first_import: packages.fqn(first_to.package).into(),
+                first_import_kind: first_edge.kind,
+                second_import_node: to,
+                second_import: packages.fqn(to.package).into(),
+                second_import_kind: edge.kind,
+                declarations,
+            });
         }
     }
 }

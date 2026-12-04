@@ -58,7 +58,7 @@ impl Migration {
         Ok(ManifestWarning {
             code: DEPRECATED_SYNTAX,
             path: path.to_owned(),
-            span: field.key.clone(),
+            span: Some(field.key.clone()),
             message: self.message,
             warn_list: warn_list.unwrap_or_default().to_owned(),
             fix: self.fix.and_then(|fix| fix.for_field(source, field)),

@@ -65,6 +65,82 @@ fn missing_import_points_to_the_active_declaration() {
 }
 
 #[test]
+fn alias_conflicts_keep_active_declarations_and_other_graph_errors() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/alias\"\n").unwrap();
+    for pkg in ["a", "b", "c", "a/internal/hidden"] {
+        let path = dir.join(pkg);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("moon.pkg"), "").unwrap();
+    }
+    std::fs::write(
+        dir.join("moon.pkg"),
+        r#"#cfg(target = "js")
+import { "demo/alias/b" @x }
+#cfg(target = "native")
+import {
+  "demo/alias/a" @x,
+  "demo/alias/b" @x,
+  "demo/alias/c" @x,
+  "demo/alias/a/internal/hidden",
+}
+"#,
+    )
+    .unwrap();
+    moon_cmd(&dir)
+        .args(["check", "--target", "js", "--dry-run"])
+        .assert()
+        .success();
+
+    // The native graph has two repeated aliases and a separate visibility error.
+    // Limit only the emitted diagnostics; the summary still counts both conflicts.
+    for limit in [2, 1] {
+        let output = moon_cmd(&dir)
+            .args([
+                "check",
+                "--target",
+                "native",
+                "--json",
+                "--diagnostic-limit",
+            ])
+            .arg(limit.to_string())
+            .assert()
+            .code(1)
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(report["summary"]["diagnostic_errors"], 2, "{report}");
+        assert_eq!(
+            report["summary"]["hidden_diagnostic_errors"]
+                .as_u64()
+                .unwrap_or(0),
+            2 - limit
+        );
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), limit as usize);
+        let mut locations = Vec::new();
+        for diagnostic in diagnostics {
+            assert_eq!(diagnostic["children"][0]["loc"], "5:18-5:20");
+            locations.push(diagnostic["loc"].as_str().unwrap());
+        }
+        if limit == 2 {
+            locations.sort_unstable();
+            assert_eq!(locations, ["6:18-6:20", "7:18-7:20"]);
+        }
+        assert!(
+            report["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Cannot import internal package demo/alias/a/internal/hidden"))
+        );
+    }
+}
+
+#[test]
 fn test_conditional_import_errors_only_fail_requested_backends() {
     let dir = TestDir::new("conditional_imports/fixture");
     for (broken, valid) in [("js", "native"), ("native", "js")] {

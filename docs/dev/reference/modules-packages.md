@@ -202,9 +202,18 @@ preserving existing dependency ordering and alias precedence. Different import
 kinds do not produce duplicate warnings.
 These warnings are suppressed for dependency manifests.
 
-Named import aliases must be unique within each build target's dependencies.
+Named import aliases must be unique within each build target's active dependencies.
+For conflicting `moon.pkg` imports, E4192 points to the later binding and relates
+it to the first. Explicit aliases are labeled at the alias token and default
+aliases at the package path. Inheriting the same declarations on multiple test
+targets produces one diagnostic for that pair.
 Blackbox tests implicitly import their own package under its short alias. On
 a collision, Moon gives the other import its full package name as an alias.
+Warning 29 (`unused_package`) points to the written alias or, for a default alias,
+the quoted path. Moon checks this binding during package resolution, even when
+the package has no blackbox tests. A declaration active on several selected
+backends produces one warning. Module and package warning lists and CLI
+overrides apply as usual.
 Only importers in project root modules, including workspace members, receive
 the warning.
 
