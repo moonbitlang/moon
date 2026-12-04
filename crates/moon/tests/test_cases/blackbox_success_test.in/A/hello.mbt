@@ -16,7 +16,7 @@ pub fn new() -> StructA {
   }
 }
 
-pub fn method(self : StructA) -> Unit {
+pub fn StructA::print_value(self : StructA) -> Unit {
   println("self.a: " + self.a.to_string())
 }
 

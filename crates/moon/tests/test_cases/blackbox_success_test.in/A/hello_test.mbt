@@ -13,5 +13,5 @@ test {
 
 test {
   let a = @A.new()
-  a.method()
+  a.print_value()
 }
