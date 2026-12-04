@@ -110,20 +110,20 @@ fn test_specify_source_dir_with_deps() {
 fn test_specify_source_dir_with_deps_002() {
     let dir = TestDir::new("specify_source_dir_with_deps_002.in");
     check(
-        get_stderr(&dir, ["check"]),
+        get_stderr(&dir, ["check", "--no-render"]),
         expect![[r#"
-            Warning: Duplicate alias `lib` at "$ROOT/deps/hello002/lib/moon.pkg". "test-import" will automatically add "import" and current package as dependency so you don't need to add it manually. If you're test-importing a dependency with the same default alias as your current package, considering give it a different alias than the current package. Violating import: `just/hello001/lib`
-            Warning: Duplicate alias `lib` at "$ROOT/deps/hello003/source003/lib/moon.pkg". "test-import" will automatically add "import" and current package as dependency so you don't need to add it manually. If you're test-importing a dependency with the same default alias as your current package, considering give it a different alias than the current package. Violating import: `just/hello002/lib`
-            Warning: Duplicate alias `lib` at "$ROOT/deps/hello004/lib/moon.pkg". "test-import" will automatically add "import" and current package as dependency so you don't need to add it manually. If you're test-importing a dependency with the same default alias as your current package, considering give it a different alias than the current package. Violating import: `just/hello003/lib`
+            Warning: $ROOT/deps/hello002/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello002/lib` as `@lib`. Give `just/hello001/lib` a different alias.
+            Warning: $ROOT/deps/hello003/source003/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello003/lib` as `@lib`. Give `just/hello002/lib` a different alias.
+            Warning: $ROOT/deps/hello004/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello004/lib` as `@lib`. Give `just/hello003/lib` a different alias.
             Finished. moon: ran 27 tasks, now up to date
         "#]],
     );
     check(
-        get_stderr(&dir, ["build"]),
+        get_stderr(&dir, ["build", "--no-render"]),
         expect![[r#"
-            Warning: Duplicate alias `lib` at "$ROOT/deps/hello002/lib/moon.pkg". "test-import" will automatically add "import" and current package as dependency so you don't need to add it manually. If you're test-importing a dependency with the same default alias as your current package, considering give it a different alias than the current package. Violating import: `just/hello001/lib`
-            Warning: Duplicate alias `lib` at "$ROOT/deps/hello003/source003/lib/moon.pkg". "test-import" will automatically add "import" and current package as dependency so you don't need to add it manually. If you're test-importing a dependency with the same default alias as your current package, considering give it a different alias than the current package. Violating import: `just/hello002/lib`
-            Warning: Duplicate alias `lib` at "$ROOT/deps/hello004/lib/moon.pkg". "test-import" will automatically add "import" and current package as dependency so you don't need to add it manually. If you're test-importing a dependency with the same default alias as your current package, considering give it a different alias than the current package. Violating import: `just/hello003/lib`
+            Warning: $ROOT/deps/hello002/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello002/lib` as `@lib`. Give `just/hello001/lib` a different alias.
+            Warning: $ROOT/deps/hello003/source003/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello003/lib` as `@lib`. Give `just/hello002/lib` a different alias.
+            Warning: $ROOT/deps/hello004/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello004/lib` as `@lib`. Give `just/hello003/lib` a different alias.
             Finished. moon: ran 10 tasks, now up to date
         "#]],
     );

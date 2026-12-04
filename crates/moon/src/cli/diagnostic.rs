@@ -23,7 +23,7 @@ use moonbuild::execution::{JsonBuildDiagnostic, OutputStyle, render_manifest_war
 use moonbuild_rupes_recta::{pkg_solve::PackageResolutionError, resolve::ProjectResolutionError};
 use moonutil::{
     command_output::CommandOutput,
-    diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning},
+    diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning, UNUSED_PACKAGE},
     manifest::ManifestFieldError,
 };
 
@@ -103,6 +103,7 @@ pub(super) fn warning_level(
             let applies = match selector {
                 "a" | "A" | "all" => true,
                 "deprecated_syntax" => warning.code == DEPRECATED_SYNTAX,
+                "unused_package" => warning.code == UNUSED_PACKAGE,
                 _ => {
                     let (start, end) = selector.split_once("..").unwrap_or((selector, selector));
                     start
@@ -164,15 +165,21 @@ impl DiagnosticReporter for CommandDiagnostics<'_> {
                 })?;
             }
             Self::Build(_, flags) if flags.output_style() == OutputStyle::Raw => {
-                let start = diagnostic.span.loc.start;
-                let end = diagnostic.span.loc.end;
+                let range = diagnostic
+                    .span
+                    .as_ref()
+                    .map(|span| {
+                        let start = span.loc.start;
+                        let end = span.loc.end;
+                        format!(
+                            ":{}:{}-{}:{}",
+                            start.line, start.column, end.line, end.column
+                        )
+                    })
+                    .unwrap_or_default();
                 let msg = format!(
-                    "{}:{}:{}-{}:{} [E{:04}] {}",
+                    "{}{range} [E{:04}] {}",
                     diagnostic.path.display(),
-                    start.line,
-                    start.column,
-                    end.line,
-                    end.column,
                     diagnostic.code,
                     diagnostic.message
                 );

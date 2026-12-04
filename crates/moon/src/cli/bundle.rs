@@ -126,20 +126,14 @@ fn run_bundle_rr_from_discovered(
     discovered: moonbuild_rupes_recta::DiscoveredProject,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
-    let user_log = output.user_log();
-    let PackageDirs {
-        source_dir,
-        target_dir,
-        ..
-    } = dirs;
+    let source_dir = &dirs.source_dir;
     let planned_runs = plan_bundle_rr_from_discovered(
         session,
         cli,
         cmd,
-        target_dir,
         selected_target_backends,
         discovered,
-        user_log,
+        &CommandDiagnostics::Build(output, &cmd.build_flags),
     )?;
 
     if cli.dry_run {
@@ -188,11 +182,11 @@ pub(super) fn plan_bundle_rr_from_discovered(
     session: &BuildSession,
     cli: &UniversalFlags,
     cmd: &BundleSubcommand,
-    target_dir: &Path,
     selected_target_backends: &[TargetBackend],
     discovered: moonbuild_rupes_recta::DiscoveredProject,
-    user_log: &UserLog,
+    reporter: &dyn moonutil::diagnostic::DiagnosticReporter,
 ) -> anyhow::Result<Vec<(BuildMeta, BuildInput)>> {
+    let user_log = session.user_log();
     let target_backends = if selected_target_backends.is_empty() {
         vec![
             super::selection::local_modules_preferred_target(&discovered, user_log)
@@ -205,7 +199,7 @@ pub(super) fn plan_bundle_rr_from_discovered(
         .iter()
         .map(|&backend| cmd.build_flags.configuration(backend, RunMode::Bundle))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let resolved_project = discovered.resolve_packages(&target_backends, user_log)?;
+    let resolved_project = discovered.resolve_packages(&target_backends, user_log, reporter)?;
     configurations
         .into_iter()
         .map(|configuration| {
@@ -213,7 +207,7 @@ pub(super) fn plan_bundle_rr_from_discovered(
                 session,
                 cli,
                 cmd,
-                target_dir,
+                session.target_dir(),
                 configuration,
                 resolved_project.clone(),
                 user_log,

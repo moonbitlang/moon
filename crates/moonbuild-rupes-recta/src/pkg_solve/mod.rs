@@ -24,7 +24,10 @@ mod verify;
 
 use crate::{discover::DiscoverResult, pkg_solve::verify::verify_and_compute_support};
 use log::info;
-use moonutil::{resolution::ModuleDependencyGraph, target::TargetBackend, user_log::UserLog};
+use moonutil::{
+    diagnostic::ManifestWarning, resolution::ModuleDependencyGraph, target::TargetBackend,
+    user_log::UserLog,
+};
 use tracing::{Level, instrument};
 
 pub use model::{DepEdge, PackageRelations, PackageResolutionError};
@@ -39,10 +42,11 @@ pub fn resolve_packages(
     enable_coverage: bool,
     backend: TargetBackend,
     user_log: &UserLog,
+    warnings: &mut Vec<ManifestWarning>,
 ) -> Result<PackageRelations, PackageResolutionError> {
     info!("Starting dependency resolution");
 
-    let mut res = solve_only(modules, packages, enable_coverage, backend, user_log)?;
+    let mut res = solve_only(modules, packages, enable_coverage, backend, warnings)?;
     res.unsupported_targets = verify_and_compute_support(
         &res,
         packages,

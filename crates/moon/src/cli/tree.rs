@@ -168,7 +168,7 @@ fn resolve_selected_package_graph(
     let target = target
         .or(discovered.module_info(selected_module).preferred_target)
         .unwrap_or_default();
-    let project = discovered.resolve_packages(&[target], user_log)?;
+    let project = discovered.resolve_packages(&[target], user_log, reporter)?;
     Ok(ResolvedPackageTree {
         project,
         selected_module,

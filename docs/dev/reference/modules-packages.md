@@ -209,6 +209,11 @@ aliases at the package path. Inheriting the same declarations on multiple test
 targets produces one diagnostic for that pair.
 Blackbox tests implicitly import their own package under its short alias. On
 a collision, Moon gives the other import its full package name as an alias.
+Warning 29 (`unused_package`) points to the written alias or, for a default alias,
+the quoted path. Moon checks this binding during package resolution, even when
+the package has no blackbox tests. A declaration active on several selected
+backends produces one warning. Module and package warning lists and CLI
+overrides apply as usual.
 Only importers in project root modules, including workspace members, receive
 the warning.
 

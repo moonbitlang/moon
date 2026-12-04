@@ -48,8 +48,11 @@ fn in_memory_package_warnings_follow_the_callers_context() {
             &log,
             &|diagnostic: ManifestWarning| {
                 assert_eq!(diagnostic.path, path);
-                assert_eq!(&source[diagnostic.span.bytes], "link");
-                located.lock().unwrap().push(diagnostic.span.loc);
+                let span = diagnostic
+                    .span
+                    .expect("DSL link warning has a token location");
+                assert_eq!(&source[span.bytes], "link");
+                located.lock().unwrap().push(span.loc);
                 Ok(())
             },
         )

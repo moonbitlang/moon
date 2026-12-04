@@ -800,7 +800,7 @@ fn run_check_impl(
             )
         })?;
     let result = run_check_normal_rr_from_discovered(
-        &session, cli, cmd, &dirs, false, &targets, discovered, output, json,
+        &session, cli, cmd, &dirs, false, &targets, discovered, output, json, reporter,
     )
     .with_context(|| match targets.as_slice() {
         [target] => format!("failed to run check for target {target:?}"),
@@ -854,7 +854,7 @@ fn run_check_for_single_file_rr(
         .iter()
         .map(|&backend| cmd.build_flags.configuration(backend, RunMode::Check))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let resolved = discovered.resolve_packages(&target_backends, user_log)?;
+    let resolved = discovered.resolve_packages(&target_backends, user_log, reporter)?;
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log).with_context(|| {
         format!(
@@ -997,6 +997,7 @@ fn run_check_normal_internal_rr(
         discovered,
         output,
         json,
+        reporter,
     )
 }
 
@@ -1014,13 +1015,9 @@ fn run_check_normal_rr_from_discovered(
     discovered: moonbuild_rupes_recta::DiscoveredProject,
     output: &CommandOutput,
     json: Option<&mut CheckJsonAccumulator>,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<WatchOutput> {
-    let user_log = output.user_log();
-    let PackageDirs {
-        source_dir,
-        target_dir,
-        ..
-    } = dirs;
+    let source_dir = &dirs.source_dir;
     let prebuild_list = if watch {
         rr_get_prebuild_watch_paths(&discovered)
     } else {
@@ -1034,10 +1031,9 @@ fn run_check_normal_rr_from_discovered(
         cli,
         cmd,
         source_dir,
-        target_dir,
         selected_target_backends,
         discovered,
-        user_log,
+        reporter,
     )
     .context("Failed to calculate build plan")?;
 
@@ -1189,17 +1185,16 @@ fn sync_and_discover_check_project(
 }
 
 /// Selects backend plans, resolves packages, then plans each selected backend.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn plan_check_rr_from_discovered(
     session: &BuildSession,
     cli: &UniversalFlags,
     cmd: &CheckSubcommand,
     source_dir: &Path,
-    target_dir: &Path,
     selected_target_backends: &[TargetBackend],
     discovered: moonbuild_rupes_recta::DiscoveredProject,
-    user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<Vec<(BuildMeta, BuildInput)>> {
+    let user_log = session.user_log();
     let selections = select_check_plans(
         &discovered,
         cmd,
@@ -1218,7 +1213,7 @@ pub(super) fn plan_check_rr_from_discovered(
         .iter()
         .map(|configuration| configuration.backend)
         .collect::<Vec<_>>();
-    let resolved_project = discovered.resolve_packages(&target_backends, user_log)?;
+    let resolved_project = discovered.resolve_packages(&target_backends, user_log, reporter)?;
     selections
         .into_iter()
         .zip(configurations)
@@ -1227,7 +1222,7 @@ pub(super) fn plan_check_rr_from_discovered(
                 session,
                 cli,
                 cmd,
-                target_dir,
+                session.target_dir(),
                 (configuration, selection.packages),
                 resolved_project.clone(),
                 user_log,

@@ -600,7 +600,11 @@ fn run_test_in_single_file_rr(
         .iter()
         .map(|&backend| build_flags.configuration(backend, RunMode::Test))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let resolved = discovered.resolve_packages(&target_backends, user_log)?;
+    let resolved = discovered.resolve_packages(
+        &target_backends,
+        user_log,
+        &CommandDiagnostics::Build(output, &build_flags),
+    )?;
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
     let pkg = super::selection::local_packages(&resolved)
@@ -755,11 +759,11 @@ pub(super) fn plan_test_or_bench_rr_from_discovered(
     session: &BuildSession,
     cli: &UniversalFlags,
     cmd: &TestLikeSubcommand<'_>,
-    target_dir: &Path,
     selected_target_backends: &[TargetBackend],
     discovered: moonbuild_rupes_recta::DiscoveredProject,
-    user_log: &UserLog,
+    reporter: &dyn moonutil::diagnostic::DiagnosticReporter,
 ) -> Result<Vec<(BuildMeta, BuildInput, TestFilter)>, anyhow::Error> {
+    let user_log = session.user_log();
     // Resolve selectors into intent and runtime filters while only discovery data
     // is needed. Import errors must not mask selector errors, even with --target.
     let selections = select_test_plans(&discovered, cmd, selected_target_backends, user_log)?
@@ -792,7 +796,7 @@ pub(super) fn plan_test_or_bench_rr_from_discovered(
         .iter()
         .map(|configuration| configuration.backend)
         .collect::<Vec<_>>();
-    let resolved_project = discovered.resolve_packages(&target_backends, user_log)?;
+    let resolved_project = discovered.resolve_packages(&target_backends, user_log, reporter)?;
     selections
         .into_iter()
         .zip(configurations)
@@ -801,7 +805,7 @@ pub(super) fn plan_test_or_bench_rr_from_discovered(
                 session,
                 cli,
                 cmd,
-                target_dir,
+                session.target_dir(),
                 configuration,
                 resolved_project.clone(),
                 intent,
@@ -1012,10 +1016,9 @@ pub(super) fn run_test_or_bench_from_discovered(
         &session,
         cli,
         cmd,
-        target_dir,
         selected_target_backends,
         discovered,
-        user_log,
+        &CommandDiagnostics::Build(output, cmd.build_flags),
     )?;
     run_test_workflow(
         cli,

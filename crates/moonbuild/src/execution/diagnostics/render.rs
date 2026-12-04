@@ -119,20 +119,20 @@ pub fn render_manifest_warning(
     } else {
         (ReportKind::Warning, ariadne::Color::BrightYellow)
     };
-    let Some(source) = source else {
+    let (Some(span), Some(source)) = (&warning.span, source) else {
         let level = if denied { "Error" } else { "Warning" };
-        let start = warning.span.loc.start;
-        return writeln!(
+        write!(
             writer,
-            "{level}: [{:04}] {}:{}:{}: {}",
+            "{level}: [{:04}] {}",
             warning.code,
-            warning.path.display(),
-            start.line,
-            start.column,
-            warning.message
-        );
+            warning.path.display()
+        )?;
+        if let Some(span) = &warning.span {
+            write!(writer, ":{}:{}", span.loc.start.line, span.loc.start.column)?;
+        }
+        return writeln!(writer, ": {}", warning.message);
     };
-    let span = &warning.span.bytes;
+    let span = &span.bytes;
     SourceReport {
         kind,
         config: ariadne::Config::default()

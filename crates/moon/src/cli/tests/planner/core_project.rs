@@ -165,7 +165,8 @@ fn coverage_edges_exclude_builtin_and_coverage() -> anyhow::Result<()> {
         .get_package_id_by_name("moonbitlang/core/probe")
         .unwrap();
     let user_log = UserLog::new(log::LevelFilter::Error);
-    let resolved = discovered.resolve_packages(&[TargetBackend::WasmGC], &user_log)?;
+    let resolved =
+        discovered.resolve_packages(&[TargetBackend::WasmGC], &user_log, &IgnoreDiagnostics)?;
     let relations = &resolved.package_relations[&TargetBackend::WasmGC];
 
     // Then regular core packages use coverage, while builtin and coverage do not self-import it.
@@ -192,7 +193,8 @@ fn core_packages_import_prelude_only_for_blackbox_tests() -> anyhow::Result<()> 
         .unwrap();
     let user_log = UserLog::new(log::LevelFilter::Error);
     // When package imports are resolved.
-    let resolved = discovered.resolve_packages(&[TargetBackend::WasmGC], &user_log)?;
+    let resolved =
+        discovered.resolve_packages(&[TargetBackend::WasmGC], &user_log, &IgnoreDiagnostics)?;
     let relations = &resolved.package_relations[&TargetBackend::WasmGC];
 
     // Then both builtin and an ordinary core package get prelude only for blackbox tests.
