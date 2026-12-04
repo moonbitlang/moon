@@ -21,16 +21,12 @@
 use std::path::Path;
 
 use super::migration::{Fix, Migration};
-use crate::{
-    manifest::{ManifestFieldError, ManifestFieldLabel::Key},
-    moon_pkg::Span,
-    package::PackageKind,
-};
+use crate::{manifest::ManifestFieldError, moon_pkg::FieldLocation, package::PackageKind};
 
-pub(super) fn resolve<'a>(
+pub(super) fn resolve(
     kind: Option<PackageKind>,
     is_main: Option<bool>,
-    field_keys: impl Iterator<Item = (&'a str, &'a Span)>,
+    fields: &[FieldLocation],
     path: &Path,
 ) -> anyhow::Result<(bool, Option<Migration>)> {
     let executable = kind.map_or(is_main.unwrap_or(false), |kind| {
@@ -42,20 +38,9 @@ pub(super) fn resolve<'a>(
     let remove = Fix::Remove("Remove redundant `is-main`");
     let (message, fix) = match kind {
         Some(kind) if flag != executable => {
-            return Err(ManifestFieldError {
-                error_code: crate::diagnostic::INVALID_MOON_PKG_CONFIG,
-                source_text: None,
-                message: format!(
-                    "`pkgtype(kind: \"{}\")` conflicts with `is-main: {flag}`",
-                    kind.as_str()
-                ),
-                path: path.to_owned(),
-                declarations: field_keys
-                    .filter(|(key, _)| matches!(*key, "pkgtype" | "is-main" | "is_main"))
-                    .map(|(key, span)| (Key(key.to_owned()), span.clone()))
-                    .collect(),
-            }
-            .into());
+            return Err(
+                ManifestFieldError::pkgtype_conflict(kind, "is-main", flag, fields, path).into(),
+            );
         }
         Some(kind) => (
             format!(

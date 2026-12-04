@@ -21,13 +21,17 @@
 use std::path::Path;
 
 use super::migration::{Fix, Migration};
-use crate::package::{BoolOrLink, PackageKind};
-use anyhow::bail;
+use crate::{
+    manifest::ManifestFieldError,
+    moon_pkg::FieldLocation,
+    package::{BoolOrLink, PackageKind},
+};
 
 pub(super) fn resolve(
     kind: Option<PackageKind>,
     is_main: bool,
     link: Option<&BoolOrLink>,
+    fields: &[FieldLocation],
     path: &Path,
 ) -> anyhow::Result<(bool, Option<Migration>)> {
     let force_link = match kind {
@@ -40,10 +44,10 @@ pub(super) fn resolve(
         (Some(kind), Some(BoolOrLink::Bool(flag))) => {
             // An explicitly declared executable links regardless of the legacy boolean.
             if kind != PackageKind::Executable && *flag != force_link {
-                bail!(
-                    "`pkgtype(kind: \"{}\")` conflicts with `link: {flag}` in moon.pkg.",
-                    kind.as_str()
-                );
+                return Err(ManifestFieldError::pkgtype_conflict(
+                    kind, "link", *flag, fields, path,
+                )
+                .into());
             }
             (
                 format!(
