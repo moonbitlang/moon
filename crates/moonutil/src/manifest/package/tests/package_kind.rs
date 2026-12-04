@@ -74,7 +74,6 @@ fn convert_pkgtype_conflicts_with_is_main() {
         .downcast::<crate::manifest::ManifestFieldError>()
         .unwrap();
         assert_eq!(error.error_code, 4192);
-        assert_eq!(error.source_text.as_deref(), Some(source));
         assert_eq!(error.path, Path::new("moon.pkg"));
         assert_eq!(
             error.message,
@@ -135,7 +134,6 @@ fn convert_pkgtype_conflicts_with_link_bool() {
             .unwrap();
         assert_eq!(error.error_code, 4192);
         assert_eq!(error.message, message);
-        assert_eq!(error.source_text.as_deref(), Some(source));
         assert_eq!(
             error
                 .declarations

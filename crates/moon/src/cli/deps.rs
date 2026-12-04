@@ -214,7 +214,7 @@ pub(super) struct InstallSubcommand {
 pub(super) fn install_cli(
     cli: UniversalFlags,
     cmd: InstallSubcommand,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<i32> {
     let install_dir = cmd.bin.unwrap_or_else(|| moonutil::MOON_HOME.bin_dir());
     let has_git_ref = cmd.rev.is_some() || cmd.branch.is_some() || cmd.tag.is_some();
@@ -223,7 +223,7 @@ pub(super) fn install_cli(
     if let Some(local_path) = cmd.path {
         let local_path_str = local_path.to_string_lossy();
         if strip_wildcard_suffix(local_path_str.as_ref()).is_some() {
-            user_log.warn(format!(
+            output.user_log().warn(format!(
                 "`--path` does not support wildcard selectors like `{}`",
                 local_path_str
             ));
@@ -232,7 +232,7 @@ pub(super) fn install_cli(
                 local_path_str
             );
         }
-        return install_from_local(&cli, &local_path, &install_dir, false, user_log);
+        return install_from_local(&cli, &local_path, &install_dir, false, output);
     }
 
     let source = cmd.source.ok_or_else(|| {
@@ -256,7 +256,7 @@ pub(super) fn install_cli(
             Path::new(&local_path),
             &install_dir,
             install_all,
-            user_log,
+            output,
         );
     }
 
@@ -284,7 +284,7 @@ pub(super) fn install_cli(
             path_in_repo,
             &install_dir,
             install_all,
-            user_log,
+            output,
         );
     }
 
@@ -309,7 +309,7 @@ pub(super) fn install_cli(
             cmd.path_in_repo.as_deref(),
             &install_dir,
             install_all,
-            user_log,
+            output,
         );
     }
 
@@ -322,7 +322,7 @@ pub(super) fn install_cli(
     }
     let (path, install_all) = parse_install_package_path(&source)
         .with_context(|| format!("Invalid package path `{source}`"))?;
-    install_binary(&cli, &path, &install_dir, install_all, user_log)
+    install_binary(&cli, &path, &install_dir, install_all, output)
 }
 
 pub(super) fn remove_cli(

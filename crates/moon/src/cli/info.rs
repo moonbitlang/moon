@@ -268,7 +268,7 @@ pub(super) fn run_info(
         &preparation_config,
         &dirs,
         output.user_log(),
-        &CommandDiagnostics::Terminal(output.user_log()),
+        &CommandDiagnostics::Terminal(output),
     )?;
     let selection = PackageSelection::new(&cmd, &discovered, output.user_log())?;
 

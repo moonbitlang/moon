@@ -95,7 +95,7 @@ pub enum PackageResolutionError {
     ImportNotFound {
         import: String,
         package_fqn: PackageFQNWithSource,
-        location: Option<Box<(PathBuf, moonutil::package::ImportLocation)>>,
+        location: Option<Box<(PathBuf, moonutil::moon_pkg::Span)>>,
     },
 
     #[error(

@@ -19,7 +19,36 @@
 //! Located package-manifest warnings emitted during discovery.
 
 use crate::moon_pkg::{Loc, Span};
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+/// Manifest inputs retained for a terminal renderer. Clones share the same command's inputs.
+#[derive(Clone, Debug, Default)]
+pub struct ManifestSources(Arc<Mutex<HashMap<PathBuf, Arc<String>>>>);
+
+impl ManifestSources {
+    pub fn get(&self, path: &Path) -> Option<Arc<String>> {
+        self.0.lock().unwrap().get(path).cloned()
+    }
+
+    /// Parallel discovery may reach one file through several module identities.
+    /// Every parser in this invocation uses the same winning buffer for that path.
+    pub fn read(&self, path: &Path) -> std::io::Result<Arc<String>> {
+        if let Some(text) = self.get(path) {
+            return Ok(text);
+        }
+        let text = Arc::new(std::fs::read_to_string(path)?);
+        let mut files = self.0.lock().unwrap();
+        Ok(Arc::clone(files.entry(path.into()).or_insert(text)))
+    }
+
+    pub fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
 
 pub const DEPRECATED_SYNTAX: u32 = 27;
 /// `invalid_moon_pkg_config` in the compiler's diagnostic catalog.
@@ -50,7 +79,27 @@ pub struct ManifestEdit {
     pub new_text: String,
 }
 
+/// Route source inputs and warnings independently (for example, silence warnings during check's format pass).
+pub struct WithManifestSources<'a> {
+    pub sources: Option<&'a ManifestSources>,
+    pub reporter: &'a dyn DiagnosticReporter,
+}
+
+impl DiagnosticReporter for WithManifestSources<'_> {
+    fn sources(&self) -> Option<&ManifestSources> {
+        self.sources
+    }
+
+    fn report(&self, warning: ManifestWarning, source: &str) -> anyhow::Result<()> {
+        self.reporter.report(warning, source)
+    }
+}
+
 pub trait DiagnosticReporter: Sync {
+    fn sources(&self) -> Option<&ManifestSources> {
+        None
+    }
+
     fn report(&self, diagnostic: ManifestWarning, source: &str) -> anyhow::Result<()>;
 }
 

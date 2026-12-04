@@ -22,7 +22,7 @@ use anyhow::Context;
 use clap::Parser;
 use mooncake::registry::RegistryClient;
 use moonutil::cli_support::MoonxCli;
-use moonutil::user_log::UserLog;
+use moonutil::command_output::CommandOutput;
 
 use super::registry_runner;
 
@@ -59,8 +59,9 @@ pub(super) fn parse_from(raw_args: &[OsString]) -> Result<MoonxInvocation, clap:
 
 pub(super) fn prepare(
     invocation: MoonxInvocation,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<super::process::ProcessAction> {
+    let user_log = output.user_log();
     let MoonxInvocation {
         handoff,
         experimental_policy,
@@ -81,7 +82,10 @@ pub(super) fn prepare(
         }
         .single_file_package_dirs(&input)?;
         Some(moonbuild::compile::build_standalone_wasm(
-            dirs, false, verbose,
+            dirs,
+            false,
+            verbose,
+            Some(&output.manifest_sources),
         )?)
     } else {
         None

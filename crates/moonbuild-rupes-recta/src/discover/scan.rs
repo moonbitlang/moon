@@ -171,11 +171,15 @@ pub(super) fn scan_packages(
                         allow_legacy,
                         is_project_owned,
                         user_log,
-                        &|mut diagnostic: moonutil::diagnostic::ManifestWarning, text: &str| {
-                            if let Some(options) = &module.warn_list {
-                                diagnostic.warn_list.insert_str(0, options);
-                            }
-                            reporter.report(diagnostic, text)
+                        &moonutil::diagnostic::WithManifestSources {
+                            sources: reporter.sources(),
+                            reporter: &|mut diagnostic: moonutil::diagnostic::ManifestWarning,
+                                        text: &str| {
+                                if let Some(options) = &module.warn_list {
+                                    diagnostic.warn_list.insert_str(0, options);
+                                }
+                                reporter.report(diagnostic, text)
+                            },
                         },
                     )? {
                         collected.packages.push((index, input));

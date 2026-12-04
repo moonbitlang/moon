@@ -37,6 +37,12 @@ same diagnostic and counts it once. For a project with only `moon.pkg.json`,
 Callers that enable legacy JSON decoding get the error code and manifest path
 without source locations.
 
+For terminal diagnostics, the manifest reader keeps the parsed input in the
+command's source table. Field checks and package imports retain the relevant
+spans. The renderer looks up the original text by path, even if the file has
+since changed or disappeared. Each watch iteration uses fresh inputs. JSON
+diagnostics take their line and column ranges directly from the spans.
+
 Each deprecated `is-main` or boolean `link` in a project's `moon.pkg` gets
 warning 27 (`deprecated_syntax`) at its key. A structured `link` without a
 declared package kind also gets this warning. Package discovery reports each

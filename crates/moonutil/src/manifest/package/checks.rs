@@ -67,7 +67,6 @@ pub(super) fn is_repeatable_setting(name: &str) -> bool {
 
 pub(super) fn check_declarations<'a>(
     declarations: &'a [Located<Declaration>],
-    source: &str,
     path: &Path,
 ) -> Result<(), ManifestFieldError> {
     let mut seen = HashMap::new();
@@ -98,7 +97,6 @@ pub(super) fn check_declarations<'a>(
                 (Key(spelling.into()), span.clone()),
                 (Key(first.into()), first_span.clone()),
             ],
-            source_text: Some(source.into()),
         })
     };
     for declaration in declarations {
@@ -157,7 +155,6 @@ pub(super) fn check_declarations<'a>(
                     message: format!("Unexpected key '{name}'"),
                     path: path.into(),
                     declarations: vec![(Key(name.into()), key.span.clone())],
-                    source_text: Some(source.into()),
                 });
             }
         }

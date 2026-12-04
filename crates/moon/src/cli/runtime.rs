@@ -129,7 +129,7 @@ fn run_moonx(invocation: super::moonx::MoonxInvocation) -> i32 {
     // process action.
     let verbose = invocation.verbose;
     let output = CommandOutput::new(user_log_level(verbose, !verbose));
-    let result = super::moonx::prepare(invocation, output.user_log()).and_then(process::execute);
+    let result = super::moonx::prepare(invocation, &output).and_then(process::execute);
     match report_manifest_failure(result, OutputStyle::Fancy, &output, 1) {
         Ok(code) => code,
         Err(error) => {
@@ -229,7 +229,13 @@ pub(super) fn report_manifest_failure<T>(
         match style {
             OutputStyle::Fancy => {
                 let stderr = std::io::stderr().lock();
-                render_manifest_field_error(&field, stderr.is_terminal(), stderr)?;
+                let source = output.manifest_sources.get(&field.path);
+                render_manifest_field_error(
+                    &field,
+                    source.as_deref().map(String::as_str),
+                    stderr.is_terminal(),
+                    stderr,
+                )?;
             }
             OutputStyle::Raw => output.user_log().error(field.to_string()),
             OutputStyle::Json => output.write_result(|writer| -> anyhow::Result<()> {
@@ -306,9 +312,7 @@ fn dispatch(
         }
         Info(command) => super::info::run_info(flags, command, output).map(Into::into),
         Explain(command) => super::explain::run_explain(&flags, command).map(Into::into),
-        Install(command) => {
-            super::deps::install_cli(flags, command, output.user_log()).map(Into::into)
-        }
+        Install(command) => super::deps::install_cli(flags, command, output).map(Into::into),
         Whoami(command) => super::whoami::run_whoami(&flags, command).map(Into::into),
         New(command) => super::new::run_new(&flags, command),
         Publish(command) => {

@@ -109,7 +109,7 @@ pub(super) fn tree_cli(
             &cli,
             cmd.target,
             output.user_log(),
-            &CommandDiagnostics::Terminal(output.user_log()),
+            &CommandDiagnostics::Terminal(output),
         )?;
         render_package_tree(&tree, dedupe)
     } else {

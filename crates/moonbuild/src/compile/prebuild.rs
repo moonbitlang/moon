@@ -89,7 +89,7 @@ pub(super) fn run_prebuild_config(
         .artifact_root()
         .join("prebuild");
     let mut output = PrebuildOutput::default();
-    for (m, ms) in resolved_project.module_graph.all_modules_and_id() {
+    for (m, _) in resolved_project.module_graph.all_modules_and_id() {
         let m_info = resolved_project.module_info(m);
         let m_dir = resolved_project
             .module_dirs
@@ -116,7 +116,7 @@ pub(super) fn run_prebuild_config(
             },
         };
         let script_output =
-            run_build_script_for_module(ms, m_dir, input, prebuild, cx, jobs, frozen)
+            run_build_script_for_module(resolved_project, m, input, prebuild, cx, jobs, frozen)
                 .with_context(|| {
                     format!("Failed to run prebuild script for module {}", m_info.name)
                 })?;
@@ -166,6 +166,7 @@ fn run_script_cmd(
     dir: &Path,
     target_dir: &Path,
     frozen: bool,
+    sources: Option<&moonutil::diagnostic::ManifestSources>,
 ) -> anyhow::Result<Command> {
     if prebuild.ends_with(".js") || prebuild.ends_with(".cjs") || prebuild.ends_with(".mjs") {
         let Some(node) = moonutil::toolchain::BINARIES.node.as_ref() else {
@@ -198,7 +199,7 @@ fn run_script_cmd(
             target_dir: Some(target_dir.join("prebuild").join(script_id.as_str())),
         }
         .single_file_package_dirs(dir.join(prebuild))?;
-        let built = build_standalone_wasm(dirs, frozen, false)?;
+        let built = build_standalone_wasm(dirs, frozen, false, sources)?;
         let mut cmd = Command::new(dunce::simplified(&moonutil::toolchain::BINARIES.moonrun));
         if let Some(policy) = &built.policy_source {
             cmd.arg("--policy").arg(dunce::simplified(policy));
@@ -219,8 +220,8 @@ fn run_script_cmd(
 }
 
 fn run_build_script_for_module(
-    module: &moonutil::resolution::ModuleSource,
-    dir: &Path,
+    project: &ResolvedProject,
+    module_id: moonutil::resolution::ModuleId,
     input: BuildScriptEnvironment,
     prebuild: &str,
     cx: &CompileConfig,
@@ -234,10 +235,23 @@ fn run_build_script_for_module(
         "Running external prebuild config at `{}`. The script can execute arbitrary code.",
         prebuild
     );
+    let module = project.module_graph.module_source(module_id);
+    let dir = project
+        .module_dirs
+        .get(module_id)
+        .expect("resolved module has a directory");
     let (manifest_path, _) = preferred_manifest_in_dir(dir, MOON_MOD, MOON_MOD_JSON)
         .with_context(|| format!("failed to locate module manifest for `{module}`"))?;
     let target_dir = cx.artifact_paths().target_layout().target_base_dir();
-    let mut cmd = run_script_cmd(prebuild, module.name(), dir, target_dir, frozen)?
+    let mut cmd = run_script_cmd(
+        prebuild,
+        module.name(),
+        dir,
+        target_dir,
+        frozen,
+        project.pkg_dirs.manifest_sources.as_ref(),
+    )?;
+    let mut cmd = cmd
         .current_dir(dir)
         .envs(&input.env)
         .env("MOON_MOD", manifest_path)

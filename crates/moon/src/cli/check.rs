@@ -648,7 +648,10 @@ fn run_check_impl(
                 args: vec![],
             },
             &fmt_output,
-            &moonutil::diagnostic::IgnoreDiagnostics,
+            &moonutil::diagnostic::WithManifestSources {
+                sources: reporter.sources(),
+                reporter: &moonutil::diagnostic::IgnoreDiagnostics,
+            },
         )?;
         if fmt_exit_code != 0 {
             user_log.warn("formatting code failed");
@@ -923,6 +926,7 @@ fn run_check_normal_internal(
     if cmd.watch {
         watching(
             || {
+                output.manifest_sources.clear();
                 super::runtime::report_manifest_failure(
                     run_once(),
                     cmd.build_flags.output_style(),

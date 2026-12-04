@@ -31,12 +31,14 @@ use crate::user_log::{UserLog, UserLogCapture};
 #[derive(Debug)]
 pub struct CommandOutput {
     user_log: UserLog,
+    pub manifest_sources: crate::diagnostic::ManifestSources,
 }
 
 impl CommandOutput {
     pub fn new(user_log_level: LevelFilter) -> Self {
         Self {
             user_log: UserLog::new(user_log_level),
+            manifest_sources: Default::default(),
         }
     }
 
@@ -44,7 +46,13 @@ impl CommandOutput {
     /// inclusion in a structured Command Result.
     pub fn captured(user_log_level: LevelFilter) -> (Self, UserLogCapture) {
         let (user_log, capture) = UserLog::captured(user_log_level);
-        (Self { user_log }, capture)
+        (
+            Self {
+                user_log,
+                manifest_sources: Default::default(),
+            },
+            capture,
+        )
     }
 
     pub fn user_log(&self) -> &UserLog {

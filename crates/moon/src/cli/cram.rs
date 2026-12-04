@@ -153,7 +153,7 @@ fn run_cram_test(
         &preparation_config,
         &dirs,
         user_log,
-        &CommandDiagnostics::Terminal(user_log),
+        &CommandDiagnostics::Terminal(output),
     )?;
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
 
