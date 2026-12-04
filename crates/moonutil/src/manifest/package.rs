@@ -32,7 +32,7 @@ use crate::{
     moon_pkg,
     package::{
         BoolOrLink, Import, Link, MoonPkg, MoonPkgFormatterJSON, MoonPkgGenerate, MoonPkgJSON,
-        PkgJSONImport, PkgJSONImportItem, PkgType, SupportedTargetsDeclKind,
+        PackageKind, PkgJSONImport, PkgJSONImportItem, PkgType, SupportedTargetsDeclKind,
         pkg_json_imports_to_imports,
     },
     supported_targets::resolve_supported_targets,
@@ -412,6 +412,34 @@ impl ManifestOptions {
 }
 
 impl ManifestFieldError {
+    fn pkgtype_conflict(
+        kind: PackageKind,
+        flag: &str,
+        value: bool,
+        fields: &[moon_pkg::FieldLocation],
+        path: &Path,
+    ) -> Self {
+        use super::ManifestFieldLabel::Key;
+
+        let setting = checks::setting_name(flag);
+        Self {
+            error_code: crate::diagnostic::INVALID_MOON_PKG_CONFIG,
+            message: format!(
+                "`pkgtype(kind: \"{}\")` conflicts with `{flag}: {value}`",
+                kind.as_str()
+            ),
+            path: path.to_owned(),
+            declarations: fields
+                .iter()
+                .filter(|field| {
+                    field.name == "pkgtype" || checks::setting_name(&field.name) == setting
+                })
+                .map(|field| (Key(field.name.clone()), field.key.clone()))
+                .collect(),
+            source_text: None,
+        }
+    }
+
     /// Look up the written spelling after declaration checks have established uniqueness.
     fn invalid_type(path: &Path, dsl: &moon_pkg::Dsl, spelling: &str, expected: &str) -> Self {
         use super::ManifestFieldLabel::{Key, Value};
@@ -495,7 +523,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         pkgtype.as_ref(),
         is_main,
         link.as_ref(),
-        dsl.field_keys(),
+        &dsl.field_locations,
         path,
         is_project_owned,
         |migration| {
@@ -566,7 +594,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         j.pkgtype.as_ref(),
         j.is_main,
         j.link.as_ref(),
-        std::iter::empty(),
+        &[],
         path,
         is_project_owned,
         |migration| {
@@ -610,18 +638,18 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
 
 // TODO(1.0): Remove the is-main and boolean link compatibility paths after the
 // deprecation window. Keep structured link configuration and pkgtype resolution.
-fn resolve_package_kind<'a>(
+fn resolve_package_kind(
     pkgtype: Option<&PkgType>,
     is_main: Option<bool>,
     link: Option<&BoolOrLink>,
-    field_keys: impl Iterator<Item = (&'a str, &'a moon_pkg::Span)>,
+    fields: &[moon_pkg::FieldLocation],
     path: &Path,
     is_project_owned: bool,
     report: impl Fn(migration::Migration) -> anyhow::Result<()>,
 ) -> anyhow::Result<(bool, bool)> {
     let kind = pkgtype.map(|pkgtype| pkgtype.kind);
-    let (is_main, main_migration) = is_main::resolve(kind, is_main, field_keys, path)?;
-    let (force_link, link_migration) = deprecated_link::resolve(kind, is_main, link, path)?;
+    let (is_main, main_migration) = is_main::resolve(kind, is_main, fields, path)?;
+    let (force_link, link_migration) = deprecated_link::resolve(kind, is_main, link, fields, path)?;
     if is_project_owned {
         for migration in [main_migration, link_migration].into_iter().flatten() {
             report(migration)?;

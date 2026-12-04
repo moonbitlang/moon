@@ -26,12 +26,16 @@ import items, and `#cfg` expressions. Manifest decoding projects the tree into
 ordered entries. This projection retains the spans of top-level declaration
 keys, assignment values, and the keys and values of direct `options` members.
 When `is-main` (also spelled `is_main`) disagrees with `pkgtype`, Moon reports
-the compiler's invalid package configuration code (`E4192`).
+the compiler's invalid package configuration code (`E4192`). The same error
+applies to `pkgtype(kind: "library")` with `link: true` and
+`pkgtype(kind: "foreign_library")` with `link: false`.
 The terminal report labels both declaration keys in `moon.pkg`, even
 with `--quiet`. `moon check --output-json` emits one error with the first key's
 location and a child pointing to the second. `moon check --json` includes the
-same diagnostic and counts it once. Legacy `moon.pkg.json` field checks retain
-the error code and manifest path.
+same diagnostic and counts it once. For a project with only `moon.pkg.json`,
+`moon check` requests migration with `moon fmt` before checking fields.
+Callers that enable legacy JSON decoding get the error code and manifest path
+without source locations.
 
 Each deprecated `is-main` or boolean `link` in a project's `moon.pkg` gets
 warning 27 (`deprecated_syntax`) at its key. A structured `link` without a
