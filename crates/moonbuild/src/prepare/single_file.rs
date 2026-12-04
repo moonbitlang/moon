@@ -187,7 +187,7 @@ fn parse_front_matter_imports(imports: Option<PkgJSONImport>) -> anyhow::Result<
             None => module.clone(),
         };
         let normalized_import = match import {
-            Import::Simple(_) => Import::Simple(normalized_path),
+            Import::Simple(_) => Import::Simple(normalized_path.into()),
             Import::Alias {
                 path: _,
                 alias,
@@ -195,7 +195,7 @@ fn parse_front_matter_imports(imports: Option<PkgJSONImport>) -> anyhow::Result<
                 import_all,
                 targets,
             } => Import::Alias {
-                path: normalized_path,
+                path: normalized_path.into(),
                 alias,
                 sub_package,
                 import_all,

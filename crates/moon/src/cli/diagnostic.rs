@@ -16,17 +16,51 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! Command destinations for warnings emitted while reading manifests.
+//! Command destinations for manifest diagnostics.
 use std::io::{self, IsTerminal};
 
 use moonbuild::execution::{JsonBuildDiagnostic, OutputStyle, render_manifest_warning};
+use moonbuild_rupes_recta::{pkg_solve::PackageResolutionError, resolve::ProjectResolutionError};
 use moonutil::{
     command_output::CommandOutput,
-    diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning},
+    diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, INVALID_MOON_PKG_CONFIG, ManifestWarning},
+    manifest::{ManifestFieldError, ManifestFieldLabel},
     user_log::UserLog,
 };
 
 use super::BuildFlags;
+
+/// Both field validation and package resolution can point to a manifest declaration.
+pub(super) fn manifest_error(error: &anyhow::Error) -> Option<ManifestFieldError> {
+    if let Some(field) = ManifestFieldError::in_chain(error) {
+        return Some(field.clone());
+    }
+    let ProjectResolutionError::PackageResolutionError(resolution) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<ProjectResolutionError>())?
+    else {
+        return None;
+    };
+    let PackageResolutionError::ImportNotFound {
+        import,
+        location: Some(location),
+        ..
+    } = resolution.as_ref()
+    else {
+        return None;
+    };
+    let (path, location) = location.as_ref();
+    Some(ManifestFieldError {
+        error_code: INVALID_MOON_PKG_CONFIG,
+        message: resolution.to_string(),
+        path: path.clone(),
+        declarations: vec![(
+            ManifestFieldLabel::ImportPath(import.clone()),
+            location.span.clone(),
+        )],
+        source_text: Some(std::sync::Arc::clone(&location.source)),
+    })
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("manifest warning treated as an error")]

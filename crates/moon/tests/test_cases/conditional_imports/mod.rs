@@ -17,6 +17,54 @@ fn test_conditional_imports_cli_planning() {
 }
 
 #[test]
+fn missing_import_points_to_the_active_declaration() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/ranges\"\n").unwrap();
+    std::fs::write(dir.join("lib.mbt"), "pub fn answer() -> Int { 42 }\n").unwrap();
+    let manifest = dir.join("moon.pkg");
+    std::fs::write(
+        &manifest,
+        "#cfg(target = \"native\")\r\nimport { \"demo/ranges/猫\" @one }\r\n\
+         #cfg(target = \"js\")\r\nimport {\r\n  \"demo/ranges/猫\" @two\r\n}\r\n",
+    )
+    .unwrap();
+
+    for (target, loc) in [("native", "2:10-2:25"), ("js", "5:3-5:18")] {
+        let output = moon_cmd(&dir)
+            .args(["check", "--target", target, "--json"])
+            .assert()
+            .code(1)
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(report["summary"]["diagnostic_errors"], 1);
+        assert_eq!(report["messages"], serde_json::json!([]));
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1, "{report}");
+        let diagnostic = &diagnostics[0];
+        assert_eq!(diagnostic["level"], "error");
+        assert_eq!(diagnostic["error_code"], 4192);
+        assert_eq!(diagnostic["loc"], loc);
+        assert_eq!(
+            dunce::simplified(Path::new(diagnostic["path"].as_str().unwrap())),
+            dunce::canonicalize(&manifest).unwrap()
+        );
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .contains("demo/ranges/猫")
+        );
+    }
+
+    moon_cmd(&dir)
+        .args(["check", "--target", "wasm-gc", "--quiet"])
+        .assert()
+        .success()
+        .stderr_eq("");
+}
+
+#[test]
 fn test_conditional_import_errors_only_fail_requested_backends() {
     let dir = TestDir::new("conditional_imports/fixture");
     for (broken, valid) in [("js", "native"), ("native", "js")] {
@@ -51,6 +99,7 @@ import {{ "example/conditional/missing" }}
                 .stderr_eq(snapbox::str![[r#"
 ...
 [..]Cannot find import 'example/conditional/missing' in example/conditional/app[..]
+...
 "#]]);
         }
     }
@@ -82,6 +131,7 @@ import { "missing/conditional/package" }
         .stderr_eq(snapbox::str![[r#"
 ...
 [..]Cannot find import 'missing/conditional/package' in [..]
+...
 "#]]);
 }
 

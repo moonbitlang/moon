@@ -103,6 +103,31 @@ fn object(fields: Vec<Field>) -> Result<Value, ParseError> {
     Ok(Value::Object(result))
 }
 
+// Compatibility import options accept a path-to-alias map or a list of strings and objects.
+fn option_import_paths(field: &Field) -> Vec<Span> {
+    if !matches!(
+        field.key.inner.as_str(),
+        "import" | "test-import" | "test_import" | "wbtest-import" | "wbtest_import"
+    ) {
+        return Vec::new();
+    }
+    match &field.value.inner {
+        Expr::Object(entries) => entries.iter().map(|entry| entry.key.span.clone()).collect(),
+        Expr::Array(entries) => entries
+            .iter()
+            .filter_map(|entry| match &entry.inner {
+                Expr::String(_) => Some(entry.span.clone()),
+                Expr::Object(fields) => fields
+                    .iter()
+                    .find(|field| field.key.inner == "path")
+                    .map(|field| field.value.span.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn option_locations(source: &str, declaration: &Span, fields: &[Field]) -> Vec<FieldLocation> {
     fields
         .iter()
@@ -135,6 +160,7 @@ fn option_locations(source: &str, declaration: &Span, fields: &[Field]) -> Vec<F
                 key: key.span.clone(),
                 value: Some(field.value.span.clone()),
                 removal: Some(removal),
+                import_paths: option_import_paths(field),
             }
         })
         .collect()
@@ -153,6 +179,7 @@ fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl
     let mut dsl = Dsl::default();
     for declaration in declarations {
         let mut options = Vec::new();
+        let mut import_paths = Vec::new();
         let value_span = match &declaration.inner {
             Declaration::Assign { value, .. } => Some(value.span.clone()),
             Declaration::Call { .. } | Declaration::Import { .. } => None,
@@ -184,6 +211,7 @@ fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl
                     .into_iter()
                     .map(|item| {
                         let item = item.inner;
+                        import_paths.push(item.path.span);
                         if item.alias.is_none() && item.star.is_none() && allowed.is_none() {
                             return Value::String(item.path.inner);
                         }
@@ -210,6 +238,7 @@ fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl
             key: key.span,
             value: value_span,
             removal: None,
+            import_paths,
         });
         dsl.field_locations.extend(options);
         dsl.entries.push((key.inner, val));

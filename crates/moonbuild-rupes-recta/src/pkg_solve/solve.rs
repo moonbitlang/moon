@@ -136,7 +136,7 @@ fn solve_one_package_virtual_impl(
 
     let v_impl = pkg_data.raw.implement.as_deref();
     if let Some(v_impl) = v_impl {
-        let (impl_pid, impl_data) = resolve_import_raw(builder, mid, pid, v_impl)?;
+        let (impl_pid, impl_data) = resolve_import_raw(builder, mid, pid, v_impl, None)?;
 
         if !impl_data.is_virtual() {
             return Err(PackageResolutionError::ImplementTargetNotVirtual {
@@ -316,15 +316,15 @@ fn resolve_import<'a>(
     pid: PackageId,
     import: &'a moonutil::package::Import,
 ) -> Result<ResolvedImport<'a>, PackageResolutionError> {
-    let import_source = import.get_path();
-
-    let (import_pid, imported) = resolve_import_raw(builder, mid, pid, import_source)?;
+    let path = import.path();
+    let (import_pid, imported) =
+        resolve_import_raw(builder, mid, pid, &path.text, path.location.as_deref())?;
 
     // A virtual package implementation cannot be imported
     if imported.is_virtual_impl() {
         debug!(
             "Import '{}' is a virtual package, cannot be imported directly",
-            import_source
+            path.text
         );
         return Err(PackageResolutionError::CannotImportVirtualImplementation {
             package: builder.packages.fqn(pid).clone().into(),
@@ -366,6 +366,7 @@ fn resolve_import_raw<'a>(
     mid: ModuleId,
     pid: PackageId,
     import_source: &str,
+    location: Option<&moonutil::package::ImportLocation>,
 ) -> Result<(PackageId, &'a DiscoveredPackage), PackageResolutionError> {
     trace!("Resolving import '{}' for package {:?}", import_source, pid);
 
@@ -377,6 +378,9 @@ fn resolve_import_raw<'a>(
         return Err(PackageResolutionError::ImportNotFound {
             import: import_source.to_owned(),
             package_fqn: builder.packages.fqn(pid).into(),
+            location: location
+                .zip(builder.packages.get_package(pid).manifest_path.as_ref())
+                .map(|(location, path)| Box::new((path.clone(), location.clone()))),
         });
     };
 
@@ -480,7 +484,7 @@ fn resolve_virtual_usages(
     // For each override, check its implementation
     let mut v_user: Option<VirtualUser> = None;
     for over in pkg.raw.overrides.iter().flatten() {
-        let (over_pid, over_pkg) = resolve_import_raw(builder, pkg.module, pid, over)?;
+        let (over_pid, over_pkg) = resolve_import_raw(builder, pkg.module, pid, over, None)?;
 
         // Check if it's implementing a virtual package
         let Some(&over_target) = builder.relations.virt_impl.get(over_pid) else {

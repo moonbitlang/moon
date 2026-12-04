@@ -56,7 +56,7 @@ pub(super) fn read_mbtx_config(
         }
 
         match &mut import {
-            Import::Simple(path) | Import::Alias { path, .. } => *path = package,
+            Import::Simple(path) | Import::Alias { path, .. } => *path = package.into(),
         }
         imports.push(import);
     }

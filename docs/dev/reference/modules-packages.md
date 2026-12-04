@@ -373,7 +373,10 @@ traversal rather than querying the registry again.
 Within one resolution, the context retains each successfully read exact registry
 version's manifest and advisory status. Shared dependencies reuse the same manifest,
 and deprecation warnings use that observation without another registry call.
-Package imports are resolved separately after package discovery.
+Package imports are resolved separately after package discovery. When an active
+import in `moon.pkg` names a package that cannot be found, Moon reports E4192
+at the quoted path. If several `#cfg` declarations name the same path, the
+diagnostic points to the declaration selected for the requested backend.
 
 Modules are versioned using [SemVer][] (Semantic Versioning),
 with the (common) extension of breaking change happens on the first non-zero version component.

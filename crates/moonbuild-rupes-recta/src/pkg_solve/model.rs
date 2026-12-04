@@ -16,7 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, path::PathBuf};
 
 use moonutil::resolution::ModuleSource;
 use petgraph::prelude::DiGraphMap;
@@ -95,6 +95,7 @@ pub enum PackageResolutionError {
     ImportNotFound {
         import: String,
         package_fqn: PackageFQNWithSource,
+        location: Option<Box<(PathBuf, moonutil::package::ImportLocation)>>,
     },
 
     #[error(

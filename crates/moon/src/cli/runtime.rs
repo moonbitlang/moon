@@ -27,7 +27,6 @@ use clap::CommandFactory;
 use moonbuild::execution::{JsonBuildDiagnostic, OutputStyle, render_manifest_field_error};
 use moonutil::{
     command_output::CommandOutput,
-    manifest::ManifestFieldError,
     user_log::{UserLogCapture, user_log_level},
 };
 use tracing_subscriber::{Layer, layer::SubscriberExt};
@@ -224,17 +223,17 @@ pub(super) fn report_manifest_failure<T>(
         {
             return Ok(failure);
         }
-        let Some(field) = ManifestFieldError::in_chain(&error) else {
+        let Some(field) = super::diagnostic::manifest_error(&error) else {
             return Err(error);
         };
         match style {
             OutputStyle::Fancy => {
                 let stderr = std::io::stderr().lock();
-                render_manifest_field_error(field, stderr.is_terminal(), stderr)?;
+                render_manifest_field_error(&field, stderr.is_terminal(), stderr)?;
             }
             OutputStyle::Raw => output.user_log().error(field.to_string()),
             OutputStyle::Json => output.write_result(|writer| -> anyhow::Result<()> {
-                serde_json::to_writer(&mut *writer, &JsonBuildDiagnostic::from(field).value)?;
+                serde_json::to_writer(&mut *writer, &JsonBuildDiagnostic::from(&field).value)?;
                 writeln!(writer)?;
                 Ok(())
             })?,

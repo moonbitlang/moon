@@ -31,9 +31,9 @@ use crate::{
     module::MoonModRule,
     moon_pkg,
     package::{
-        BoolOrLink, Import, Link, MoonPkg, MoonPkgFormatterJSON, MoonPkgGenerate, MoonPkgJSON,
-        PackageKind, PkgJSONImport, PkgJSONImportItem, PkgType, SupportedTargetsDeclKind,
-        pkg_json_imports_to_imports,
+        BoolOrLink, Import, ImportLocation, Link, MoonPkg, MoonPkgFormatterJSON, MoonPkgGenerate,
+        MoonPkgJSON, PackageKind, PkgJSONImport, PkgJSONImportItem, PkgType,
+        SupportedTargetsDeclKind, pkg_json_imports_to_imports,
     },
     supported_targets::resolve_supported_targets,
     target::TargetBackend,
@@ -280,7 +280,7 @@ impl Import {
             && (*import_all || alias.as_deref() == Some("*"))
         {
             user_log.warn(format!(
-                "Importing all symbols from `{path}` with `*` is deprecated. Use qualified names or explicit `using` declarations."
+                "Importing all symbols from `{}` with `*` is deprecated. Use qualified names or explicit `using` declarations.", path.text
             ));
         }
     }
@@ -331,6 +331,7 @@ fn warn_about_imports(imports: &[Import], kind: &str, user_log: &UserLog) {
 /// Project the checked declarations into the fields consumed by the package decoder.
 fn normalize_pkg_dsl(
     dsl: &moon_pkg::Dsl,
+    source: &str,
     path: &Path,
     is_project_owned: bool,
     user_log: &UserLog,
@@ -387,6 +388,35 @@ fn normalize_pkg_dsl(
     }
     if let Some(value) = map.remove("dev_build") {
         map.insert(String::from("pre_build"), value);
+    }
+    // Both import decoders preserve item order. Pair occurrences before backend selection
+    // so identical paths in separate #cfg blocks keep distinct locations.
+    let mut import_source = None;
+    for (name, group) in [
+        ("import", &mut imports.regular),
+        ("wbtest-import", &mut imports.whitebox),
+        ("test-import", &mut imports.blackbox),
+    ] {
+        if group.is_empty() {
+            continue;
+        }
+        let source = import_source.get_or_insert_with(|| std::sync::Arc::<str>::from(source));
+        let mut spans = dsl
+            .field_locations
+            .iter()
+            .filter(|field| checks::setting_name(&field.name) == name)
+            .flat_map(|field| &field.import_paths);
+        for import in group {
+            let (Import::Simple(path) | Import::Alias { path, .. }) = import;
+            path.location = Some(Box::new(ImportLocation {
+                span: spans
+                    .next()
+                    .expect("each DSL import has a path token")
+                    .clone(),
+                source: std::sync::Arc::clone(source),
+            }));
+        }
+        debug_assert!(spans.next().is_none());
     }
     Ok((map, imports))
 }
@@ -472,7 +502,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     user_log: &UserLog,
     reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let (map, imports) = normalize_pkg_dsl(&dsl, path, is_project_owned, user_log)?;
+    let (map, imports) = normalize_pkg_dsl(&dsl, source, path, is_project_owned, user_log)?;
     let mut options = ManifestOptions {
         fields: map,
         manifest: "moon.pkg",

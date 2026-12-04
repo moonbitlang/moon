@@ -18,7 +18,7 @@
 
 use moonutil::diagnostic::{IgnoreDiagnostics, ManifestWarning};
 
-fn run(source: &str) -> String {
+fn parse(source: &str) -> anyhow::Result<moonutil::manifest::MoonPkg> {
     moonutil::manifest::parse_package(
         source,
         std::path::Path::new("moon.pkg"),
@@ -26,8 +26,12 @@ fn run(source: &str) -> String {
         &moonutil::user_log::UserLog::new(log::LevelFilter::Error),
         &IgnoreDiagnostics,
     )
-    .map(|pkg| format!("{:#?}", pkg))
-    .unwrap_or_else(|e| format!("Error: {:?}", e))
+}
+
+fn run(source: &str) -> String {
+    parse(source)
+        .map(|pkg| format!("{pkg:#?}"))
+        .unwrap_or_else(|e| format!("Error: {e:?}"))
 }
 
 #[test]
@@ -78,7 +82,8 @@ fn in_memory_package_warnings_follow_the_callers_context() {
 
 #[test]
 fn expect_import() {
-    let actual = run(r#"
+    let pkg = parse(
+        r#"
       import {
         "path/to/pkg1",
         "path/to/another1" @another1,
@@ -94,89 +99,52 @@ fn expect_import() {
         "path/to/pkg3",
         "path/to/another3" @another3,
       } for "wbtest"
-    "#);
+    "#,
+    )
+    .unwrap();
+    // Snapshot the normalized imports. The source ranges have their own tests.
+    let imports = serde_json_lenient::json!({
+        "import": pkg.imports,
+        "wbtest-import": pkg.wbtest_imports,
+        "test-import": pkg.test_imports,
+    });
     expect_test::expect![[r#"
-        MoonPkg {
-            experimental: false,
-            allow_experimental_packages: None,
-            is_main: false,
-            force_link: false,
-            sub_package: None,
-            imports: [
-                Simple(
-                    "path/to/pkg1",
-                ),
-                Alias {
-                    path: "path/to/another1",
-                    alias: Some(
-                        "another1",
-                    ),
-                    sub_package: false,
-                    import_all: false,
-                    targets: None,
-                },
-                Alias {
-                    path: "path/to/all1",
-                    alias: Some(
-                        "all1",
-                    ),
-                    sub_package: false,
-                    import_all: true,
-                    targets: None,
-                },
-            ],
-            wbtest_imports: [
-                Simple(
-                    "path/to/pkg3",
-                ),
-                Alias {
-                    path: "path/to/another3",
-                    alias: Some(
-                        "another3",
-                    ),
-                    sub_package: false,
-                    import_all: false,
-                    targets: None,
-                },
-            ],
-            test_imports: [
-                Simple(
-                    "path/to/pkg2",
-                ),
-                Alias {
-                    path: "path/to/another2",
-                    alias: Some(
-                        "another2",
-                    ),
-                    sub_package: false,
-                    import_all: false,
-                    targets: None,
-                },
-            ],
-            formatter: MoonPkgFormatter {
-                ignore: {},
+        {
+          "import": [
+            "path/to/pkg1",
+            {
+              "path": "path/to/another1",
+              "alias": "another1",
+              "sub_package": false,
+              "import_all": false
             },
-            link: None,
-            warn_list: None,
-            proof_enabled: false,
-            targets: None,
-            pre_build: None,
-            supported_targets: {
-                Wasm,
-                WasmGC,
-                Js,
-                Native,
-                LLVM,
-            },
-            native_stub: None,
-            virtual_pkg: None,
-            implement: None,
-            overrides: None,
-            max_concurrent_tests: None,
-            regex_backend: None,
-            local_rules: None,
+            {
+              "path": "path/to/all1",
+              "alias": "all1",
+              "sub_package": false,
+              "import_all": true
+            }
+          ],
+          "wbtest-import": [
+            "path/to/pkg3",
+            {
+              "path": "path/to/another3",
+              "alias": "another3",
+              "sub_package": false,
+              "import_all": false
+            }
+          ],
+          "test-import": [
+            "path/to/pkg2",
+            {
+              "path": "path/to/another2",
+              "alias": "another2",
+              "sub_package": false,
+              "import_all": false
+            }
+          ]
         }"#]]
-    .assert_eq(&actual);
+    .assert_eq(&serde_json_lenient::to_string_pretty(&imports).unwrap());
 }
 
 #[test]
