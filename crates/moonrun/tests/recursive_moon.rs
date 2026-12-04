@@ -24,12 +24,20 @@ mod test_init;
 
 use moonrun::{Engine, RunOptions, RunOutcome, WorkingDirectory};
 use std::fs::{self, File};
-use std::io::{Read, Seek};
+use std::io::{BufRead, BufReader, Read, Seek, Write};
+#[cfg(unix)]
+use std::os::fd::OwnedFd as OwnedFile;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as OwnedFile;
 use std::path::Path;
 use std::time::Duration;
 
 #[test]
 fn recursive_moon_processes() {
+    if let Some(root) = std::env::var_os("MOONRUN_TEST_HOST_TEMP_ROOT") {
+        check_host_temp_dir(Path::new(&root));
+        return;
+    }
     let Ok(moon) = std::env::var("MOONRUN_RECURSIVE_TEST_MOON") else {
         let moon = escargot::CargoBuild::new()
             .manifest_path(Path::new(env!("CARGO_MANIFEST_DIR")).join("../moon/Cargo.toml"))
@@ -104,6 +112,21 @@ fn recursive_moon_processes() {
         )),
     )
     .unwrap();
+    // Only this subprocess has an unusable system temporary directory.
+    let unavailable = root.join("missing");
+    snapbox::cmd::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "recursive_moon_processes", "--nocapture"])
+        .env("MOONRUN_TEST_HOST_TEMP_ROOT", root)
+        .env("TMPDIR", &unavailable)
+        .env("TMP", &unavailable)
+        .env("TEMP", &unavailable)
+        .env("PATH", &path)
+        .env("MOON_HOME", &moon_home)
+        .env("MOON_TOOLCHAIN_ROOT", moonutil::toolchain::toolchain_root())
+        .env("MOONRUN_OVERRIDE", snapbox::cmd::cargo_bin!("moonrun"))
+        .timeout(Duration::from_secs(30))
+        .assert()
+        .success();
     // The child may launch its moonx grandchild but no arbitrary program.
     fs::write(
         project.join("child-policy.toml"),
@@ -224,7 +247,6 @@ arg with spaces
 
     #[cfg(unix)]
     {
-        use std::io::{BufRead, BufReader};
         use std::os::unix::process::{CommandExt, ExitStatusExt};
         use std::process::{Child, Command, Stdio};
         use std::sync::mpsc;
@@ -313,6 +335,98 @@ arg with spaces
             "CLI exited before cleaning its adopted child's handoff: {handoffs:?}",
         );
     }
+}
+
+fn check_host_temp_dir(root: &Path) {
+    let host = tempfile::tempdir_in(root).unwrap();
+    let guest = tempfile::tempdir_in(root).unwrap();
+    let wasm = root.join("project/_build/wasm/debug/build/virtual_parent/virtual_parent.wasm");
+    let tree = Engine::default();
+    let module = tree.load_file(wasm).unwrap();
+    let policy = root.join("temp-policy.json");
+    fs::write(
+        &policy,
+        serde_json::to_vec(&serde_json::json!({
+            "env": { "from_host": ["*"], "set": {
+                "TMPDIR": root, "TMP": root, "TEMP": root
+            }},
+            "process": { "allow": [{"program":"moonx", "args_prefix":["test/virtual/main@0.0.1"]}] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let options = || {
+        RunOptions::default()
+            .with_policy_file(&policy)
+            .unwrap()
+            .with_host_temp_dir(host.path())
+    };
+    // The native moonx can run the cached guest, whose attempt to run
+    // moonx --version is denied by the policy it received from its parent.
+    let stderr = tempfile::tempfile_in(root).unwrap();
+    let output = tempfile::tempfile_in(root).unwrap();
+    assert_eq!(
+        tree.run(
+            &module,
+            options().with_args(["native-policy"]).with_stdio(
+                tempfile::tempfile_in(root).unwrap(),
+                output.try_clone().unwrap(),
+                stderr.try_clone().unwrap()
+            )
+        )
+        .unwrap(),
+        RunOutcome::Completed,
+        "{}",
+        contents(stderr.try_clone().unwrap())
+    );
+    assert_eq!(contents(output), "spawn denied\n");
+
+    // Reap the parent before letting the adopted child start its grandchild.
+    let (input, mut release) = std::io::pipe().unwrap();
+    let (ready, output) = std::io::pipe().unwrap();
+    let parent = tree
+        .spawn(
+            None,
+            &module,
+            options()
+                .with_virtualize(true)
+                .with_args(["host-temp-parent", guest.path().to_str().unwrap()])
+                .with_stdio(
+                    File::from(OwnedFile::from(input)),
+                    File::from(OwnedFile::from(output)),
+                    stderr.try_clone().unwrap(),
+                ),
+        )
+        .unwrap();
+    assert_eq!(tree.wait(parent).unwrap(), RunOutcome::Completed);
+    let children = tree.snapshot();
+    let [child] = children.as_slice() else {
+        panic!("expected one adopted child: {children:?}")
+    };
+    assert_eq!(child.parent, None);
+    release.write_all(b"go").unwrap();
+    let mut marker = String::new();
+    BufReader::new(ready).read_line(&mut marker).unwrap();
+    assert_eq!(
+        marker,
+        "ready\n",
+        "{}",
+        contents(stderr.try_clone().unwrap())
+    );
+    // Both artifacts are still live while the grandchild waits for its input.
+    let handoffs = fs::read_dir(host.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.join("result.json").is_file())
+        .collect::<Vec<_>>();
+    assert_eq!(handoffs.len(), 2);
+    #[cfg(unix)]
+    for path in handoffs {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    release.write_all(b"go").unwrap();
+    assert_eq!(tree.wait(child.pid).unwrap(), RunOutcome::Completed);
 }
 
 fn contents(mut file: File) -> String {

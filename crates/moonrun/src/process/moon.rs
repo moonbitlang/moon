@@ -22,9 +22,8 @@
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::File;
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::lookup::LookupPlan;
 use super::spawn::SpawnRequest;
@@ -54,6 +53,7 @@ impl Spawn {
         plan: LookupPlan,
         #[cfg(windows)] mut args: Vec<OsString>,
         policy: Option<Policy>,
+        host_temp_dir: Option<Arc<Path>>,
     ) -> AsyncHostResult<Self> {
         #[cfg(unix)]
         let (program, args, env) = {
@@ -190,6 +190,7 @@ impl Spawn {
                 duplicate(stdout, StdioStream::Stdout)?,
                 duplicate(stderr, StdioStream::Stderr)?,
             );
+        run.runtime.host_temp_dir = host_temp_dir;
         if let Some(policy) = policy {
             run = run.with_parent_policy(policy);
         }
