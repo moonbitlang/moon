@@ -56,10 +56,33 @@ pub struct ManifestFieldError {
     pub error_code: u32,
     pub message: String,
     pub path: PathBuf,
-    /// The primary declaration followed by related declarations. Legacy JSON provides no key spans.
-    pub declarations: Vec<(String, moon_pkg::Span)>,
+    /// The primary key or value followed by related source locations, when available.
+    pub declarations: Vec<(ManifestFieldLabel, moon_pkg::Span)>,
     /// The DSL text these spans refer to, retained only for a failed field check.
     pub source_text: Option<Box<str>>,
+}
+
+#[derive(Debug)]
+pub enum ManifestFieldLabel {
+    Key(String),
+    Value(String),
+}
+
+impl ManifestFieldLabel {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Key(name) | Self::Value(name) => name,
+        }
+    }
+}
+
+impl fmt::Display for ManifestFieldLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Key(name) => write!(f, "`{name}` declared here"),
+            Self::Value(name) => write!(f, "value of `{name}`"),
+        }
+    }
 }
 
 impl ManifestFieldError {
@@ -82,7 +105,8 @@ impl fmt::Display for ManifestFieldError {
             let start = span.loc.start;
             write!(
                 f,
-                "\n  `{key}` at {}:{}:{}",
+                "\n  `{}` at {}:{}:{}",
+                key.name(),
                 self.path.display(),
                 start.line,
                 start.column,

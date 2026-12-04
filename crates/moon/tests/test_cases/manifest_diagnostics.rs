@@ -340,22 +340,68 @@ Finished. moon: ran 2 tasks, now up to date
         .assert()
         .success()
         .stderr_eq("");
+}
 
-    std::fs::write(dir.join("moon.pkg"), "warnings = 123").unwrap();
-    moon_cmd(&dir)
-        .args(["check", "--quiet"])
-        .assert()
-        .failure()
-        .stderr_eq(snapbox::str![[r#"
-Error: Failed to calculate build plan
+#[test]
+fn invalid_package_warning_values_reach_terminal_and_json() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    for (source, key, loc, terminal) in [
+        (
+            "warnings = 123",
+            "warnings",
+            "1:12-1:15",
+            snapbox::str![[r#"
+[E4192] Error: `warnings` must be a string
+   ╭─[ [..]moon.pkg:1:12 ]
+   │
+ 1 │ warnings = 123
+   │            ─┬─[..]
+   │             ╰─── value of `warnings`
+───╯
 
-Caused by:
-    0: Failed when discovering packages
-    1: Unable to read `moon.pkg` for module 'test/diagnostics@0.0.0 (local [..])' package '' at path '[..]'
-    2: `warnings` in moon.pkg must be a string
-    3: invalid type: integer `123`, expected a string
+"#]],
+        ),
+        (
+            r#"options("warn-list": 123)"#,
+            "warn-list",
+            "1:22-1:25",
+            snapbox::str![[r#"
+[E4192] Error: `warn-list` must be a string
+   ╭─[ [..]moon.pkg:1:22 ]
+   │
+ 1 │ options("warn-list": 123)
+   │                      ─┬─[..]
+   │                       ╰─── value of `warn-list`
+───╯
 
-"#]]);
+"#]],
+        ),
+    ] {
+        std::fs::write(dir.join("moon.pkg"), source).unwrap();
+        moon_cmd(&dir)
+            .args(["check", "--quiet"])
+            .assert()
+            .code(1)
+            .stdout_eq("")
+            .stderr_eq(terminal);
+        let report = moon_cmd(&dir)
+            .args(["check", "--json", "--quiet"])
+            .assert()
+            .code(1)
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&report.get_output().stdout).unwrap();
+        assert_eq!(report["summary"]["diagnostic_errors"], 1);
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0]["error_code"], 4192);
+        assert_eq!(diagnostics[0]["loc"], loc);
+        assert_eq!(
+            diagnostics[0]["message"],
+            format!("`{key}` must be a string")
+        );
+    }
 }
 
 #[test]

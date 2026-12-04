@@ -25,7 +25,7 @@ use std::{
 
 use crate::{
     diagnostic::INVALID_MOON_PKG_CONFIG,
-    manifest::ManifestFieldError,
+    manifest::{ManifestFieldError, ManifestFieldLabel::Key},
     moon_pkg::{Declaration, Expr, Located, Span},
 };
 
@@ -95,8 +95,8 @@ pub(super) fn check_declarations<'a>(
             message: format!("Duplicate key '{label}'"),
             path: path.into(),
             declarations: vec![
-                (spelling.into(), span.clone()),
-                (first.into(), first_span.clone()),
+                (Key(spelling.into()), span.clone()),
+                (Key(first.into()), first_span.clone()),
             ],
             source_text: Some(source.into()),
         })
@@ -156,7 +156,7 @@ pub(super) fn check_declarations<'a>(
                     error_code: INVALID_MOON_PKG_CONFIG,
                     message: format!("Unexpected key '{name}'"),
                     path: path.into(),
-                    declarations: vec![(name.into(), key.span.clone())],
+                    declarations: vec![(Key(name.into()), key.span.clone())],
                     source_text: Some(source.into()),
                 });
             }

@@ -83,11 +83,11 @@ impl From<&ManifestFieldError> for JsonBuildDiagnostic {
             message: error.message.clone(),
             error_code: error.error_code,
             children: declarations
-                .map(|(key, span)| MooncDiagnostic {
+                .map(|(label, span)| MooncDiagnostic {
                     path: path.to_string(),
                     loc: Loc::from(&span.loc),
                     level: "info".into(),
-                    message: format!("`{key}` declared here"),
+                    message: label.to_string(),
                     error_code: error.error_code,
                     children: Vec::new(),
                 })

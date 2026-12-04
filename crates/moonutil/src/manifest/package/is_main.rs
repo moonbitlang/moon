@@ -21,7 +21,11 @@
 use std::path::Path;
 
 use super::migration::{Fix, Migration};
-use crate::{manifest::ManifestFieldError, moon_pkg::Span, package::PackageKind};
+use crate::{
+    manifest::{ManifestFieldError, ManifestFieldLabel::Key},
+    moon_pkg::Span,
+    package::PackageKind,
+};
 
 pub(super) fn resolve<'a>(
     kind: Option<PackageKind>,
@@ -48,7 +52,7 @@ pub(super) fn resolve<'a>(
                 path: path.to_owned(),
                 declarations: field_keys
                     .filter(|(key, _)| matches!(*key, "pkgtype" | "is-main" | "is_main"))
-                    .map(|(key, span)| (key.to_owned(), span.clone()))
+                    .map(|(key, span)| (Key(key.to_owned()), span.clone()))
                     .collect(),
             }
             .into());

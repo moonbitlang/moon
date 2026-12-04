@@ -23,8 +23,8 @@ UTF-8 bytes and in line/column coordinates. Both ranges include the quotes and
 escape spelling of a string literal. EOF follows trailing whitespace and comments.
 The syntax tree retains these spans for declarations, field keys, nested values,
 import items, and `#cfg` expressions. Manifest decoding projects the tree into
-ordered entries. This projection retains top-level declaration keys and direct
-keys inside `options` for diagnostics and fixes.
+ordered entries. This projection retains the spans of top-level declaration
+keys, assignment values, and the keys and values of direct `options` members.
 When `is-main` (also spelled `is_main`) disagrees with `pkgtype`, Moon reports
 the compiler's invalid package configuration code (`E4192`).
 The terminal report labels both declaration keys in `moon.pkg`, even
@@ -112,8 +112,10 @@ first. This includes aliases inside `options(...)`, such as `"warn-list"` for
 and `rule` may repeat.
 
 Moon lowers the checked declarations to ordered DSL entries and converts them
-to `MoonPkg`, using JSON-shaped values to decode individual fields. Legacy
-`moon.pkg.json` files use their own `MoonPkgJSON` converter. Both converters
+to `MoonPkg`, using JSON-shaped values to decode individual fields. When the
+package warning list has the wrong type, the field reader reports E4192 at its
+value in terminal and JSON diagnostics, including for `options("warn-list": ...)`.
+Legacy `moon.pkg.json` files use their own `MoonPkgJSON` converter. Both converters
 share package-kind resolution, import warnings, formatter defaults, and rule
 validation. Both readers warn about unknown option keys, including nested keys.
 Module diagnostics are retained with the parsed manifest until its role in
