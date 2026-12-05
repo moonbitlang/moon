@@ -23,8 +23,19 @@ fn main() {
         std::fs::canonicalize(args.next().unwrap()).unwrap(),
         std::fs::canonicalize(toolchain.join("bin/moon_new.wasm")).unwrap()
     );
+    let args = args.collect::<Vec<_>>();
+    let code = std::env::var("MOON_NEW_EXIT_CODE").unwrap().parse().unwrap();
+    if args == ["--", "--completion-spec"] {
+        if code == 0 {
+            println!(
+                "{}",
+                r#"{"version":"1.0.0","destination":"PATH","options":[{"long":"sdk-template","short":"T","about":"Select a local template","value":"directory"}]}"#
+            );
+        }
+        std::process::exit(code);
+    }
     assert_eq!(
-        args.collect::<Vec<_>>(),
+        args,
         [
             "--",
             "--template",
@@ -44,5 +55,5 @@ fn main() {
     );
     println!("generator stdout");
     eprintln!("generator stderr");
-    std::process::exit(std::env::var("MOON_NEW_EXIT_CODE").unwrap().parse().unwrap());
+    std::process::exit(code);
 }
