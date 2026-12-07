@@ -495,6 +495,12 @@ import { "example/conditional/other/app" @app } for "test"
     // Resolution uses the declarations from discovery, even if the file disappears.
     let path = dir.path().join("app/moon.pkg");
     std::fs::remove_file(&path).unwrap();
+    let app = discovered
+        .pkg_dirs
+        .get_package_id_by_name("example/conditional/app")
+        .unwrap();
+    // Preserve discovery's path spelling, including Windows verbatim prefixes.
+    let app_root = discovered.pkg_dirs.get_package(app).root_path.clone();
     let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
     let warning = std::sync::OnceLock::new();
     let error = discovered
@@ -520,9 +526,7 @@ import { "example/conditional/other/app" @app } for "test"
             "Package `example/conditional/app` depends on executable package `example/conditional/b` via `import` in package directory \"{}\". \
 This dependency will become an error in a future release. \
 Move reusable APIs into a library package and keep executable packages as entrypoints.",
-            dunce::canonicalize(dir.path().join("app"))
-                .unwrap()
-                .display(),
+            app_root.display(),
         )
     );
     assert_eq!(
