@@ -24,14 +24,13 @@ use moonutil::resolution::{ModuleDependencyGraph, ModuleId};
 use moonutil::target::TargetBackend;
 use tracing::info;
 
-use super::model::{DepEdge, PackageRelations, PackageResolutionError};
+use super::model::{DepEdge, PackageRelations, PackageResolutionError, PackageWarning};
 use crate::{
     discover::{DiscoverResult, DiscoveredPackage},
     model::{PackageId, TargetKind},
     pkg_solve::model::VirtualUser,
     special_cases::{CORE_MODULE_TUPLE, self_coverage},
 };
-use moonutil::diagnostic::{ManifestWarning, UNUSED_PACKAGE};
 
 /// Working state for constructing package imports and virtual-package relationships.
 struct PackageGraphBuilder<'a> {
@@ -40,7 +39,7 @@ struct PackageGraphBuilder<'a> {
     relations: PackageRelations,
     inject_coverage: bool,
     backend: TargetBackend,
-    warnings: &'a mut Vec<ManifestWarning>,
+    warnings: &'a mut Vec<PackageWarning>,
 }
 
 pub(super) fn solve_only(
@@ -48,7 +47,7 @@ pub(super) fn solve_only(
     packages: &DiscoverResult,
     enable_coverage: bool,
     backend: TargetBackend,
-    warnings: &mut Vec<ManifestWarning>,
+    warnings: &mut Vec<PackageWarning>,
 ) -> Result<PackageRelations, PackageResolutionError> {
     // Injected toolchains must supply the implicit imports. Local core
     // development can intentionally contain only a subset of core packages.
@@ -247,37 +246,25 @@ fn insert_black_box_dep(
         }
     }
 
-    // Print about the violation and replace
+    // Record the violation before replacing the conflicting alias.
     //
     // Note: If there are multiple violations, we only handle one of them.
     // This is because multiple packages with the same short alias is already
     // an error, so resolving it doesn't make much sense (and it fixes/hides the
     // error instead).
     if let Some((f, t, edge)) = violating {
-        let violating_pkg = builder.packages.get_package(t.package);
         if builder.modules.is_project_owned(pkg_data.module) {
             let declaration = edge.declaration.as_deref();
-            let module = builder.packages.module_info(pkg_data.module);
-            builder.warnings.push(ManifestWarning {
-                code: UNUSED_PACKAGE,
-                path: match builder.modules.module_source(pkg_data.module).source() {
-                    moonutil::resolution::ModuleSourceKind::SingleFile(path) => path.clone(),
-                    _ => pkg_data.config_path(),
-                },
-                span: declaration.map(|decl| decl.alias.as_ref().unwrap_or(&decl.path).clone()),
-                message: format!(
-                    "Blackbox tests implicitly import `{}` as `@{}`. Give `{}` a different alias.",
-                    pkg_data.fqn, short_alias, violating_pkg.fqn
-                ),
-                warn_list: format!(
-                    "{}{}",
-                    module.warn_list.as_deref().unwrap_or_default(),
-                    pkg_data.raw.warn_list.as_deref().unwrap_or_default()
-                ),
-                fix: None,
-            });
+            builder
+                .warnings
+                .push(PackageWarning::ImplicitBlackboxAlias {
+                    importer: pid,
+                    dependency: t.package,
+                    span: declaration.map(|decl| decl.alias.as_ref().unwrap_or(&decl.path).clone()),
+                });
         }
         // replace the existing one's alias with its full name
+        let violating_pkg = builder.packages.get_package(t.package);
         let new_alias = arcstr::format!("{}", violating_pkg.fqn);
         trace!(
             "Replacing existing alias '{}' with '{}' for package {:?}",

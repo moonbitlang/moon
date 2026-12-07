@@ -482,15 +482,20 @@ import { "example/conditional/js" @blackbox } for "test"
 }
 
 #[test]
-fn alias_warning_survives_graph_validation_failure() {
+fn package_warnings_survive_graph_validation_failure() {
     let source = r#"import { "example/conditional/b" @x, "example/conditional/c" @x }
 import { "example/conditional/other/app" @app } for "test"
 "#;
-    let (dir, discovered) = discover(&[("app", source), ("other/app", ""), ("b", ""), ("c", "")]);
+    let (dir, discovered) = discover(&[
+        ("app", source),
+        ("other/app", ""),
+        ("b", "pkgtype(kind: \"executable\")\nexperimental = true\n"),
+        ("c", ""),
+    ]);
     // Resolution uses the declarations from discovery, even if the file disappears.
     let path = dir.path().join("app/moon.pkg");
     std::fs::remove_file(&path).unwrap();
-    let log = UserLog::new(log::LevelFilter::Error);
+    let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
     let warning = std::sync::OnceLock::new();
     let error = discovered
         .resolve_packages(&[Js], &log, &|diagnostic| {
@@ -506,6 +511,25 @@ import { "example/conditional/other/app" @app } for "test"
     assert_eq!(warning.code, 29);
     assert!(warning.path.ends_with("app/moon.pkg"));
     assert_eq!(&source[warning.span.unwrap().bytes], "@app");
+    // Both unnumbered warnings are delivered even though graph validation failed.
+    let messages = capture.take();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(
+        messages[0].message,
+        format!(
+            "Package `example/conditional/app` depends on main package `example/conditional/b` via `import` in package directory \"{}\". \
+This dependency will become an error in a future release. \
+Move reusable APIs into a non-main package and keep main packages as entrypoints.",
+            dunce::canonicalize(dir.path().join("app"))
+                .unwrap()
+                .display(),
+        )
+    );
+    assert_eq!(
+        messages[1].message,
+        "Package `example/conditional/app` depends on experimental package `example/conditional/b`. \
+Set `options(\"allow-experimental-packages\": [\"example/conditional/b\"])` in the importing package's moon.pkg to acknowledge this dependency."
+    );
 }
 
 #[test]

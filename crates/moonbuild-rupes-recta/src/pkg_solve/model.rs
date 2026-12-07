@@ -18,12 +18,7 @@
 
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
-use moonutil::{
-    diagnostic::INVALID_MOON_PKG_CONFIG,
-    manifest::{ManifestFieldError, ManifestFieldLabel},
-    moon_pkg::ImportSpans,
-    resolution::ModuleSource,
-};
+use moonutil::{moon_pkg::ImportSpans, resolution::ModuleSource};
 use petgraph::prelude::DiGraphMap;
 use slotmap::SparseSecondaryMap;
 
@@ -88,6 +83,26 @@ pub struct PackageRelations {
     /// Other backends may activate different imports and must be checked using
     /// their own package relationships.
     pub unsupported_targets: HashSet<BuildTarget>,
+}
+
+/// Nonfatal problems found while resolving package relationships.
+/// Package identities refer to the declarations supplied to the solver.
+#[derive(Debug)]
+pub(crate) enum PackageWarning {
+    ImplicitBlackboxAlias {
+        importer: PackageId,
+        dependency: PackageId,
+        span: Option<moonutil::moon_pkg::Span>,
+    },
+    MainDependency {
+        importer: PackageId,
+        dependency: PackageId,
+        import_kind: TargetKind,
+    },
+    ExperimentalDependency {
+        importer: PackageId,
+        dependency: PackageId,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -190,51 +205,6 @@ pub enum PackageResolutionError {
 
     #[error("Multiple errors occurred during package solving:\n{0}")]
     Multiple(MultipleError),
-}
-
-impl PackageResolutionError {
-    pub fn manifest_diagnostic(&self) -> Option<ManifestFieldError> {
-        let (path, declarations) = match self {
-            Self::ImportNotFound {
-                import,
-                location: Some(location),
-                ..
-            } => {
-                let (path, span) = location.as_ref();
-                (
-                    path,
-                    vec![(ManifestFieldLabel::ImportPath(import.clone()), span.clone())],
-                )
-            }
-            Self::ConflictingImportAlias {
-                alias,
-                declarations: Some(bindings),
-                ..
-            } => {
-                let (path, [earlier, later]) = bindings.as_ref();
-                let labels = [later, earlier]
-                    .into_iter()
-                    .map(|decl| match &decl.alias {
-                        Some(span) => {
-                            (ManifestFieldLabel::ImportAlias(alias.clone()), span.clone())
-                        }
-                        None => (
-                            ManifestFieldLabel::DefaultImportAlias(alias.clone()),
-                            decl.path.clone(),
-                        ),
-                    })
-                    .collect();
-                (path, labels)
-            }
-            _ => return None,
-        };
-        Some(ManifestFieldError {
-            error_code: INVALID_MOON_PKG_CONFIG,
-            message: self.to_string(),
-            path: path.clone(),
-            declarations,
-        })
-    }
 }
 
 #[derive(Debug, thiserror::Error)]

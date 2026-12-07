@@ -24,15 +24,16 @@
 
 use crate::{
     discover::{DiscoverError, DiscoverResult, SingleFileSourceKind, discover_for_build},
-    pkg_solve::{self, PackageRelations},
+    model::TargetKind,
+    pkg_solve::{self, PackageRelations, PackageWarning},
     special_cases::self_coverage,
 };
 use log::{debug, info};
 use moonutil::{
-    diagnostic::DiagnosticReporter,
+    diagnostic::{DiagnosticReporter, ManifestWarning, UNUSED_PACKAGE},
     manifest::MoonMod,
     package::Import,
-    resolution::{DirSyncResult, ModuleDependencyGraph, ModuleId},
+    resolution::{DirSyncResult, ModuleDependencyGraph, ModuleId, ModuleSourceKind},
     target::TargetBackend,
     user_log::UserLog,
 };
@@ -86,40 +87,48 @@ impl DiscoveredProject {
         reporter: &dyn DiagnosticReporter,
     ) -> Result<ResolvedProject, ProjectResolutionError> {
         let mut package_relations = BTreeMap::new();
-        let mut warnings = HashSet::new();
         // A written import can be active on several backends. Report its warning once,
         // while preserving separate occurrences in different conditional imports.
-        let mut reported = HashSet::new();
-        let (graph_log, capture) = UserLog::captured(log::LevelFilter::Warn);
+        let mut implicit_aliases = HashSet::new();
+        let mut main_dependencies = HashSet::new();
+        let mut experimental_dependencies = HashSet::new();
         for &backend in backends {
             if package_relations.contains_key(&backend) {
                 continue;
             }
-            let mut structured = Vec::new();
+            let mut warnings = Vec::new();
             let result = pkg_solve::resolve_packages(
                 &self.module_graph,
                 &self.pkg_dirs,
                 self.enable_coverage,
                 backend,
-                &graph_log,
-                &mut structured,
+                &mut warnings,
             );
             // Drain warnings even if a later package in this backend failed.
-            for warning in structured {
-                if reported.insert((
-                    warning.code,
-                    warning.path.clone(),
-                    warning.span.as_ref().map(|span| span.bytes.clone()),
-                    warning.message.clone(),
-                )) {
-                    reporter
-                        .report(warning)
+            for warning in warnings {
+                let first = match &warning {
+                    PackageWarning::ImplicitBlackboxAlias {
+                        importer,
+                        dependency,
+                        span,
+                    } => implicit_aliases.insert((
+                        *importer,
+                        *dependency,
+                        span.as_ref().map(|span| span.bytes.clone()),
+                    )),
+                    PackageWarning::MainDependency {
+                        importer,
+                        dependency,
+                        import_kind,
+                    } => main_dependencies.insert((*importer, *dependency, *import_kind)),
+                    PackageWarning::ExperimentalDependency {
+                        importer,
+                        dependency,
+                    } => experimental_dependencies.insert((*importer, *dependency)),
+                };
+                if first {
+                    self.report_warning(warning, user_log, reporter)
                         .map_err(ProjectResolutionError::ReportWarning)?;
-                }
-            }
-            for entry in capture.take() {
-                if warnings.insert(entry.message.clone()) {
-                    user_log.warn(entry.message);
                 }
             }
             let relations =
@@ -135,6 +144,79 @@ impl DiscoveredProject {
             discovered: self,
             package_relations,
         })
+    }
+
+    // TODO: Move this adapter to build orchestration when project resolution
+    // exposes diagnostics independently of the current reporter/log interface.
+    fn report_warning(
+        &self,
+        warning: PackageWarning,
+        user_log: &UserLog,
+        reporter: &dyn DiagnosticReporter,
+    ) -> anyhow::Result<()> {
+        match warning {
+            PackageWarning::ImplicitBlackboxAlias {
+                importer,
+                dependency,
+                span,
+            } => {
+                let package = self.pkg_dirs.get_package(importer);
+                let dependency = self.pkg_dirs.get_package(dependency);
+                let module = self.pkg_dirs.module_info(package.module);
+                reporter.report(ManifestWarning {
+                    code: UNUSED_PACKAGE,
+                    path: match self.module_graph.module_source(package.module).source() {
+                        ModuleSourceKind::SingleFile(path) => path.clone(),
+                        _ => package.config_path(),
+                    },
+                    span,
+                    message: format!(
+                        "Blackbox tests implicitly import `{}` as `@{}`. Give `{}` a different alias.",
+                        package.fqn, package.fqn.short_alias_owned(), dependency.fqn
+                    ),
+                    warn_list: format!(
+                        "{}{}",
+                        module.warn_list.as_deref().unwrap_or_default(),
+                        package.raw.warn_list.as_deref().unwrap_or_default()
+                    ),
+                    fix: None,
+                })?;
+            }
+            // These warnings have no compiler diagnostic code or deny-warn policy.
+            PackageWarning::MainDependency {
+                importer,
+                dependency,
+                import_kind,
+            } => {
+                let importer = self.pkg_dirs.get_package(importer);
+                let dependency = self.pkg_dirs.get_package(dependency);
+                let import_field = match import_kind {
+                    TargetKind::Source => "import",
+                    TargetKind::WhiteboxTest => "wbtest-import",
+                    TargetKind::BlackboxTest => "test-import",
+                    _ => unreachable!("only package import fields should reach this warning"),
+                };
+                user_log.warn(format!(
+                    "Package `{}` depends on main package `{}` via `{}` in package directory \"{}\". \
+This dependency will become an error in a future release. \
+Move reusable APIs into a non-main package and keep main packages as entrypoints.",
+                    importer.fqn, dependency.fqn, import_field, importer.root_path.display(),
+                ));
+            }
+            PackageWarning::ExperimentalDependency {
+                importer,
+                dependency,
+            } => {
+                let importer = self.pkg_dirs.get_package(importer);
+                let dependency = &self.pkg_dirs.get_package(dependency).fqn;
+                user_log.warn(format!(
+                    "Package `{}` depends on experimental package `{dependency}`. \
+Set `options(\"allow-experimental-packages\": [\"{dependency}\"])` in the importing package's moon.pkg to acknowledge this dependency.",
+                    importer.fqn,
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Returns the input/root modules of the project.

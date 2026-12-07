@@ -585,8 +585,10 @@ The importing package can acknowledge dependencies through
 omission allows none, and a string list allows exact fully qualified package names.
 Import aliases and package prefixes do not match. The allowance is local to the
 importer and does not propagate through the graph. Legacy JSON uses the same key
-at the top level. These warnings use `UserLog`, so `--quiet` suppresses them and
-they do not fail package resolution.
+at the top level. The package solver collects these warnings as domain data.
+Project resolution deduplicates them across backends and converts them to
+`UserLog` messages, so `--quiet` suppresses their display and they do not fail
+package resolution.
 
 ## Internal packages
 
