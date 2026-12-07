@@ -38,7 +38,7 @@
 //!    package's `pkg.generated.mbti` are copied over it.
 //!
 use crate::cli::UniversalFlags;
-use crate::cli::diagnostic::CommandDiagnostics;
+use crate::cli::diagnostic::{CommandDiagnostics, ManifestDiagnostics, ManifestErrorPolicy};
 use crate::cli::target::lower_surface_targets;
 use anyhow::Context;
 use log::LevelFilter;
@@ -485,7 +485,13 @@ pub(super) fn run_check_collecting(
         ..Default::default()
     };
     // Ordinary compiler errors may propose fixes; execution failures may not.
-    let exit_code = collect_check_diagnostics(cli, &cmd, output, &mut accumulator)?;
+    let exit_code = collect_check_diagnostics(
+        cli,
+        &cmd,
+        output,
+        &mut accumulator,
+        ManifestErrorPolicy::ContinueForFixes,
+    )?;
     Ok(CollectedCheck {
         manifest_diagnostics: accumulator.manifest_diagnostics,
         diagnostics: accumulator.diagnostics,
@@ -500,14 +506,14 @@ fn collect_check_diagnostics(
     cmd: &CheckSubcommand,
     output: &CommandOutput,
     accumulator: &mut CheckJsonAccumulator,
+    policy: ManifestErrorPolicy,
 ) -> anyhow::Result<i32> {
-    let for_fix = accumulator.source_selection.is_some();
-    let sources = for_fix.then(moonutil::diagnostic::ManifestSources::default);
+    let sources = accumulator
+        .source_selection
+        .as_ref()
+        .map(|_| moonutil::diagnostic::ManifestSources::default());
     let records = std::sync::Mutex::new(Vec::new());
-    let collect = |warning: ManifestWarning| {
-        let Some(level) = super::diagnostic::warning_level(&warning, Some(&cmd.build_flags)) else {
-            return Ok(());
-        };
+    let collect = |warning: ManifestWarning, level| {
         let denied = level == log::Level::Error;
         let diagnostic = moonbuild::execution::JsonBuildDiagnostic::manifest_warning(
             &warning,
@@ -526,9 +532,6 @@ fn collect_check_diagnostics(
             diagnostic,
             original,
         });
-        if denied && !for_fix {
-            return Err(super::diagnostic::ReportedManifestError.into());
-        }
         Ok(())
     };
     let result = run_check_impl(
@@ -536,10 +539,7 @@ fn collect_check_diagnostics(
         cmd,
         output,
         Some(accumulator),
-        &moonutil::diagnostic::WithManifestSources {
-            sources: sources.as_ref(),
-            reporter: &collect,
-        },
+        &ManifestDiagnostics::new(&cmd.build_flags, sources.as_ref(), &collect, policy),
     );
     accumulator.manifest_diagnostics = records.into_inner().unwrap();
     accumulator.manifest_diagnostics.sort_by(|a, b| {
@@ -575,7 +575,13 @@ fn run_check_json(
     let mut json_cmd = cmd.clone();
     json_cmd.build_flags.output_json = true;
     let mut accumulator = CheckJsonAccumulator::default();
-    let result = collect_check_diagnostics(cli, &json_cmd, output, &mut accumulator);
+    let result = collect_check_diagnostics(
+        cli,
+        &json_cmd,
+        output,
+        &mut accumulator,
+        ManifestErrorPolicy::StopBeforeBuild,
+    );
     let mut field_errors = Vec::new();
     let exit_code = match result {
         Ok(code) => code,
@@ -638,12 +644,19 @@ pub(super) fn run_check(
     cmd: &CheckSubcommand,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
+    let destination = CommandDiagnostics::Build(output, &cmd.build_flags);
+    let emit = |warning, level| destination.emit(&warning, level);
     run_check_impl(
         cli,
         cmd,
         output,
         None,
-        &CommandDiagnostics::Build(output, &cmd.build_flags),
+        &ManifestDiagnostics::new(
+            &cmd.build_flags,
+            destination.sources(),
+            &emit,
+            ManifestErrorPolicy::StopBeforeBuild,
+        ),
     )
 }
 
@@ -652,7 +665,7 @@ fn run_check_impl(
     cmd: &CheckSubcommand,
     output: &CommandOutput,
     mut json: Option<&mut CheckJsonAccumulator>,
-    reporter: &dyn DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<i32> {
     let user_log = output.user_log();
     if cmd.fmt {
@@ -820,7 +833,7 @@ fn run_check_for_single_file_rr(
     selected_target_backends: &[TargetBackend],
     output: &CommandOutput,
     json: Option<&mut CheckJsonAccumulator>,
-    reporter: &dyn DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<i32> {
     let user_log = output.user_log();
     let PackageDirs { target_dir, .. } = dirs;
@@ -836,14 +849,15 @@ fn run_check_for_single_file_rr(
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs);
-    let (discovered, backend) = moonbuild::prepare::discover_single_file_project(
+    let discovery = moonbuild::prepare::discover_single_file_project(
         &preparation_config,
         dirs,
         single_file_path,
         false,
         user_log,
         reporter,
-    )?;
+    );
+    let (discovered, backend) = reporter.finish(discovery.map_err(Into::into))?;
     let target_backends = super::selection::single_file_target_backends(
         &discovered,
         selected_target_backends,
@@ -854,7 +868,8 @@ fn run_check_for_single_file_rr(
         .iter()
         .map(|&backend| cmd.build_flags.configuration(backend, RunMode::Check))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let resolved = discovered.resolve_packages(&target_backends, user_log, reporter)?;
+    let resolution = discovered.resolve_packages(&target_backends, user_log, reporter);
+    let resolved = reporter.finish(resolution.map_err(Into::into))?;
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log).with_context(|| {
         format!(
@@ -919,7 +934,7 @@ fn run_check_normal_internal(
     selected_target_backend: Option<TargetBackend>,
     output: &CommandOutput,
     json: Option<&mut CheckJsonAccumulator>,
-    reporter: &dyn DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<i32> {
     if let Some(json) = json {
         return run_check_normal_internal_rr(
@@ -975,7 +990,7 @@ fn run_check_normal_internal_rr(
     selected_target_backend: Option<TargetBackend>,
     output: &CommandOutput,
     json: Option<&mut CheckJsonAccumulator>,
-    reporter: &dyn DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<WatchOutput> {
     let user_log = output.user_log();
     let discovered = sync_and_discover_check_project(cmd, dirs, user_log, reporter)
@@ -1015,7 +1030,7 @@ fn run_check_normal_rr_from_discovered(
     discovered: moonbuild_rupes_recta::DiscoveredProject,
     output: &CommandOutput,
     json: Option<&mut CheckJsonAccumulator>,
-    reporter: &dyn DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<WatchOutput> {
     let source_dir = &dirs.source_dir;
     let prebuild_list = if watch {
@@ -1174,14 +1189,20 @@ fn sync_and_discover_check_project(
     cmd: &CheckSubcommand,
     dirs: &PackageDirs,
     user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<moonbuild_rupes_recta::DiscoveredProject> {
     let preparation_config = moonbuild::prepare::ProjectPreparationConfig::new(
         cmd.auto_sync_flags.frozen,
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs);
-    moonbuild::prepare::sync_and_discover_project(&preparation_config, dirs, user_log, reporter)
+    let discovery = moonbuild::prepare::sync_and_discover_project(
+        &preparation_config,
+        dirs,
+        user_log,
+        reporter,
+    );
+    reporter.finish(discovery)
 }
 
 /// Selects backend plans, resolves packages, then plans each selected backend.
@@ -1192,7 +1213,7 @@ pub(super) fn plan_check_rr_from_discovered(
     source_dir: &Path,
     selected_target_backends: &[TargetBackend],
     discovered: moonbuild_rupes_recta::DiscoveredProject,
-    reporter: &dyn DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<Vec<(BuildMeta, BuildInput)>> {
     let user_log = session.user_log();
     let selections = select_check_plans(
@@ -1213,7 +1234,8 @@ pub(super) fn plan_check_rr_from_discovered(
         .iter()
         .map(|configuration| configuration.backend)
         .collect::<Vec<_>>();
-    let resolved_project = discovered.resolve_packages(&target_backends, user_log, reporter)?;
+    let resolution = discovered.resolve_packages(&target_backends, user_log, reporter);
+    let resolved_project = reporter.finish(resolution.map_err(Into::into))?;
     selections
         .into_iter()
         .zip(configurations)

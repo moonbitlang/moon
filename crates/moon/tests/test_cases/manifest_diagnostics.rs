@@ -19,6 +19,89 @@
 use super::*;
 
 #[test]
+fn denied_manifest_warnings_are_all_reported_before_stopping_check() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    std::fs::write(dir.join("moon.pkg"), "options(is_main: true, link: true)\n").unwrap();
+    // Compilation must not start after discovery reports denied warnings.
+    std::fs::write(dir.join("main.mbt"), "this is deliberately invalid\n").unwrap();
+
+    for format in ["--json", "--output-json"] {
+        let output = moon_cmd(&dir)
+            .args(["check", format, "--quiet", "--deny-warn"])
+            .assert()
+            .code(1)
+            .stderr_eq("");
+        let diagnostics: Vec<serde_json::Value> = if format == "--json" {
+            let report: serde_json::Value =
+                serde_json::from_slice(&output.get_output().stdout).unwrap();
+            assert_eq!(report["messages"], serde_json::json!([]));
+            assert_eq!(report["summary"]["diagnostic_errors"], 2);
+            assert!(report["summary"]["tasks_executed"].is_null());
+            report["diagnostics"].as_array().unwrap().clone()
+        } else {
+            serde_json::Deserializer::from_slice(&output.get_output().stdout)
+                .into_iter()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(diagnostics.len(), 2);
+        for diagnostic in diagnostics {
+            assert_eq!(diagnostic["error_code"], 27);
+            assert_eq!(diagnostic["level"], "error");
+        }
+    }
+}
+
+#[test]
+fn denied_package_warning_does_not_hide_a_resolution_error() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    for (package, manifest) in [
+        (
+            "app",
+            "import { \"test/diagnostics/b\" @x, \"test/diagnostics/c\" @x }\nimport { \"test/diagnostics/other/app\" @app } for \"test\"\n",
+        ),
+        ("other/app", ""),
+        ("b", ""),
+        ("c", ""),
+    ] {
+        let root = dir.join(package);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("moon.pkg"), manifest).unwrap();
+    }
+    // Resolution discovers both the implicit blackbox alias warning and the
+    // conflicting @x imports. Promoting the former must not replace the latter.
+    for format in ["--json", "--output-json"] {
+        let output = moon_cmd(&dir)
+            .args(["check", format, "--quiet", "--deny-warn", "--target", "js"])
+            .assert()
+            .code(1)
+            .stderr_eq("");
+        let diagnostics: Vec<serde_json::Value> = if format == "--json" {
+            let report: serde_json::Value =
+                serde_json::from_slice(&output.get_output().stdout).unwrap();
+            assert_eq!(report["messages"], serde_json::json!([]));
+            report["diagnostics"].as_array().unwrap().clone()
+        } else {
+            serde_json::Deserializer::from_slice(&output.get_output().stdout)
+                .into_iter()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let mut codes = diagnostics
+            .iter()
+            .map(|diagnostic| {
+                assert_eq!(diagnostic["level"], "error");
+                diagnostic["error_code"].as_u64().unwrap()
+            })
+            .collect::<Vec<_>>();
+        codes.sort_unstable();
+        assert_eq!(codes, [29, 4192]);
+    }
+}
+
+#[test]
 fn conflicting_package_fields_reach_terminal_and_json() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/conflict\"\n").unwrap();
@@ -254,24 +337,32 @@ rule(name: "duplicate", command: "second")
     )
     .unwrap();
 
-    let result = moon_cmd(&dir)
-        .args(["check", "--json", "--quiet"])
-        .assert()
-        .failure()
-        .stderr_eq("");
-    let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert_eq!(report["status"], "failure");
-    let diagnostics = report["diagnostics"].as_array().unwrap();
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0]["error_code"], 27);
-    assert_eq!(diagnostics[0]["loc"], "1:9-1:13");
-    assert_eq!(report["summary"]["diagnostic_warnings"], 1);
-    assert!(report["messages"].as_array().unwrap().iter().any(|entry| {
-        entry["message"]
-            .as_str()
-            .unwrap()
-            .contains("Duplicate rule name `duplicate`")
-    }));
+    for denied in [false, true] {
+        let result = moon_cmd(&dir)
+            .args(["check", "--json", "--quiet"])
+            .args(denied.then_some("--deny-warn"))
+            .assert()
+            .failure()
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(report["status"], "failure");
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0]["error_code"], 27);
+        assert_eq!(diagnostics[0]["loc"], "1:9-1:13");
+        assert_eq!(
+            report["summary"]["diagnostic_warnings"],
+            usize::from(!denied)
+        );
+        assert_eq!(report["summary"]["diagnostic_errors"], usize::from(denied));
+        assert!(report["messages"].as_array().unwrap().iter().any(|entry| {
+            entry["message"]
+                .as_str()
+                .unwrap()
+                .contains("Duplicate rule name `duplicate`")
+        }));
+    }
 }
 
 #[test]

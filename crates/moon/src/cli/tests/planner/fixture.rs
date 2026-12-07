@@ -385,7 +385,13 @@ impl PlanningFixture {
         cmd: &CheckSubcommand,
         selected_target_backend: Option<moonutil::target::TargetBackend>,
     ) -> anyhow::Result<Vec<PlannedGraph>> {
+        use crate::cli::diagnostic::{ManifestDiagnostics, ManifestErrorPolicy};
+
         let user_log = UserLog::new(cli.user_log_level());
+        let emit = |warning: moonutil::diagnostic::ManifestWarning, _| {
+            user_log.warn(warning.message);
+            Ok(())
+        };
         let session = BuildSession::new(&self.target_dir, true, &user_log)?;
         crate::cli::check::plan_check_rr_from_discovered(
             &session,
@@ -394,7 +400,12 @@ impl PlanningFixture {
             &self.source_dir,
             selected_target_backend.as_slice(),
             self.discovered.clone(),
-            &user_log,
+            &ManifestDiagnostics::new(
+                &cmd.build_flags,
+                None,
+                &emit,
+                ManifestErrorPolicy::StopBeforeBuild,
+            ),
         )
         .map(|plans| {
             plans
