@@ -33,7 +33,6 @@ runs:
     - name: Cargo cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        # Start Windows from a clean cache after fixing stale dependency pruning.
-        shared-key: ${{ runner.os == 'Windows' && 'moon-debug-v2' || 'moon-debug-v1' }}
+        shared-key: moon-debug-v2
         # Consumers stay parallel and read the last successful main cache.
         save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'nightly-test' }}
