@@ -36,8 +36,6 @@ pub(crate) struct MoondocCommand<'a> {
     pub source_dir: Cow<'a, Path>,
     /// Output directory for generated documentation
     pub output_dir: Cow<'a, Path>,
-    /// Path to the standard library core bundle
-    pub std_path: Option<Cow<'a, Path>>,
     /// Path to the packages.json metadata file
     pub packages_json: Cow<'a, Path>,
     /// Whether to enable serve mode (outputs HTML)
@@ -49,14 +47,12 @@ impl<'a> MoondocCommand<'a> {
     pub(crate) fn new(
         source_dir: impl Into<Cow<'a, Path>>,
         output_dir: impl Into<Cow<'a, Path>>,
-        std_path: Option<impl Into<Cow<'a, Path>>>,
         packages_json: impl Into<Cow<'a, Path>>,
         serve_mode: bool,
     ) -> Self {
         Self {
             source_dir: source_dir.into(),
             output_dir: output_dir.into(),
-            std_path: std_path.map(Into::into),
             packages_json: packages_json.into(),
             serve_mode,
         }
@@ -74,12 +70,6 @@ impl<'a> CmdlineAbstraction for MoondocCommand<'a> {
         // moondoc appends package names to this directory internally.
         args.push("-o".to_string());
         args.push(dunce::simplified(&self.output_dir).display().to_string());
-
-        // Standard library path
-        if let Some(std_path) = &self.std_path {
-            args.push("-std-path".to_string());
-            args.push(dunce::simplified(std_path).display().to_string());
-        }
 
         // Packages metadata file
         args.push("-packages-json".to_string());
