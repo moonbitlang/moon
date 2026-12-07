@@ -12,7 +12,7 @@ fn test_mbtx_symlink_preserves_script_semantics() {
         .args(["test", "alias.mbtx"])
         .assert()
         .failure()
-        .stderr_eq("Error: [4067] Missing main function in the main package.\n");
+        .stderr_eq("Error: [4067] Executable packages must define a `fn main` entry point.\n");
 
     std::fs::write(
         dir.join("sources/source.mbt"),
@@ -64,7 +64,7 @@ fn test_mbtx_requires_main() {
         .args(["test", "script.mbtx"])
         .assert()
         .failure()
-        .stderr_eq("Error: [4067] Missing main function in the main package.\n");
+        .stderr_eq("Error: [4067] Executable packages must define a `fn main` entry point.\n");
 }
 
 #[test]

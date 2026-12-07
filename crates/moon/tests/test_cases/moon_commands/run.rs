@@ -185,7 +185,7 @@ fn test_moon_run_command_string_invalid_source_keeps_diagnostics_on_stderr() {
         .stdout_eq("");
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     assert!(
-        stderr.contains("Missing main function in the main package"),
+        stderr.contains("Executable packages must define a `fn main` entry point."),
         "stderr: {stderr}"
     );
     assert!(
@@ -205,7 +205,7 @@ fn test_moon_run_command_string_invalid_source_shows_failed_command_on_stderr_in
         .stdout_eq("")
         .stderr_eq(snapbox::str![[r#"
 Failed command: [..]moonc[..] build-package [..]
-Error: [4067] Missing main function in the main package.
+Error: [4067] Executable packages must define a `fn main` entry point.
 Error: [3002]
 ...
 
