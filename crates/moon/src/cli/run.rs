@@ -40,7 +40,6 @@ use moonutil::{
     cache::{CacheKind, resolve_cache_root},
     constants::is_moon_pkg_exist,
     target::TargetBackend,
-    user_log::UserLog,
 };
 use tracing::{Level, instrument};
 
@@ -510,10 +509,9 @@ fn build_package_executable(
         &session,
         cli,
         cmd,
-        target_dir,
         selected_target_backend,
         discovered,
-        user_log,
+        &CommandDiagnostics::Build(output, &cmd.build_flags),
     )?;
     build_executable_from_plan(
         cli,
@@ -532,16 +530,15 @@ fn build_package_executable(
 }
 
 /// Selects the run package and backend, resolves packages, then plans the run.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn plan_run_rr_from_discovered(
     session: &BuildSession,
     cli: &UniversalFlags,
     cmd: &RunSubcommand,
-    target_dir: &Path,
     selected_target_backend: Option<TargetBackend>,
     discovered: DiscoveredProject,
-    user_log: &UserLog,
+    reporter: &dyn moonutil::diagnostic::DiagnosticReporter,
 ) -> anyhow::Result<(BuildMeta, BuildInput)> {
+    let user_log = session.user_log();
     let input_path = cmd
         .package_or_mbt_file
         .as_deref()
@@ -556,11 +553,12 @@ pub(super) fn plan_run_rr_from_discovered(
     let configuration = cmd
         .build_flags
         .configuration(target_backend, RunMode::Run)?;
-    let resolved_project = discovered.resolve_packages(&[configuration.backend], user_log)?;
+    let resolved_project =
+        discovered.resolve_packages(&[configuration.backend], user_log, reporter)?;
     let compile_config = cmd.build_flags.compile_config(
         cli,
         configuration,
-        target_dir,
+        session.target_dir(),
         RunMode::Run,
         user_log,
         &resolved_project,
@@ -719,7 +717,11 @@ fn build_single_file_executable(
     let configuration = cmd
         .build_flags
         .configuration(selected_target_backend, RunMode::Run)?;
-    let resolved = discovered.resolve_packages(&[configuration.backend], user_log)?;
+    let resolved = discovered.resolve_packages(
+        &[configuration.backend],
+        user_log,
+        &CommandDiagnostics::Build(output, &cmd.build_flags),
+    )?;
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
     let compile_config = cmd.build_flags.compile_config(

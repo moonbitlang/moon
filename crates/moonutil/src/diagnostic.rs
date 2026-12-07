@@ -16,7 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! Located package-manifest warnings emitted during discovery.
+//! Package-manifest warnings from discovery and package resolution.
 
 use crate::moon_pkg::{Loc, Span};
 use std::{
@@ -51,6 +51,7 @@ impl ManifestSources {
 }
 
 pub const DEPRECATED_SYNTAX: u32 = 27;
+pub const UNUSED_PACKAGE: u32 = 29;
 /// `invalid_moon_pkg_config` in the compiler's diagnostic catalog.
 pub const INVALID_MOON_PKG_CONFIG: u32 = 4192;
 
@@ -58,7 +59,8 @@ pub const INVALID_MOON_PKG_CONFIG: u32 = 4192;
 pub struct ManifestWarning {
     pub code: u32,
     pub path: PathBuf,
-    pub span: Span,
+    /// Legacy JSON manifests have no token locations.
+    pub span: Option<Span>,
     pub message: String,
     /// Module and package warning options, in precedence order.
     pub warn_list: String,

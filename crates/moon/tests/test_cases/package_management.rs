@@ -305,43 +305,54 @@ fn major_version_modules_coexist_in_projects_and_scripts() {
     assert!(dir.join(".mooncakes/a/b/moon.mod").is_file());
     assert!(dir.join(".mooncakes/a/b+v2/moon.mod").is_file());
 
-    // Both default aliases and explicitly duplicated aliases are rejected
-    // during dependency solving, before any compiler command is emitted.
-    for imports in [
-        r#"
-import {
-  "a/b",
-  "a/b/v2",
-}
-"#,
-        r#"
-import {
-  "a/b" @b,
-  "a/b/v2" @b,
-}
-"#,
+    // Each build target inherits the same two declarations. Report the conflict once,
+    // pointing at the later binding and relating it to the original binding.
+    for (first, second, original, repeated) in [
+        (r#""a/b""#, r#""a/b/v2""#, "2:3-2:8", "3:3-3:11"),
+        (r#""a/b" @b"#, r#""a/b/v2" @b"#, "2:9-2:11", "3:12-3:14"),
+        (r#""a/b" @b"#, r#""a/b/v2""#, "2:9-2:11", "3:3-3:11"),
     ] {
         std::fs::write(
             dir.join("moon.pkg"),
-            format!("{imports}\npkgtype(kind: \"executable\")\n"),
+            format!("import {{\n  {first},\n  {second},\n}}\npkgtype(kind: \"executable\")\n"),
         )
         .unwrap();
-        moon_cmd(&dir)
+        let output = moon_cmd(&dir)
             .env("MOON_HOME", moon_home.path())
-            .args(["check", "--dry-run"])
+            .args(["check", "--json"])
             .assert()
             .failure()
-            .stdout_eq("")
-            .stderr_eq(snapbox::str![[r#"
-Error: Failed to calculate build plan
-
-Caused by:
-    0: Failed to solve package relationship
-    1: Multiple errors occurred during package solving:
-       Error 1: Conflicting import alias: Both a/b@1.0.0 (Source) and a/b/v2@2.0.0 (Source) are imported into test/app@0.0.0 with the same alias 'b'.
-...
-"#]]);
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(report["summary"]["diagnostic_errors"], 1, "{report}");
+        assert_eq!(report["messages"], serde_json::json!([]));
+        let diag = &report["diagnostics"][0];
+        assert_eq!(diag["error_code"], 4192);
+        assert_eq!(diag["loc"], repeated);
+        assert_eq!(diag["children"][0]["loc"], original);
+        assert!(diag["message"].as_str().unwrap().contains("same alias 'b'"));
     }
+
+    moon_cmd(&dir)
+        .env("MOON_HOME", moon_home.path())
+        .args(["check", "--dry-run"])
+        .assert()
+        .code(1)
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+[E4192] Error: Conflicting import alias: Both a/b@1.0.0 (Source) and a/b/v2@2.0.0 (Source) are imported into test/app@0.0.0 with the same alias 'b'.
+   ╭─[ [..]moon.pkg:3:3 ]
+   │
+ 2 │   "a/b" @b,
+   │         ─┬[..]
+   │          ╰── declares alias `@b`
+ 3 │   "a/b/v2",
+   │   ────┬───[..]
+   │       ╰───── defaults to `@b`
+───╯
+
+"#]]);
 
     std::fs::write(
         dir.join("moon.pkg"),

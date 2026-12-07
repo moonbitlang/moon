@@ -422,19 +422,23 @@ options(
         .map(|import| {
             let path = import.path();
             let location = path.location.as_ref().unwrap();
-            let token = &source[location.bytes.clone()];
+            let token = &source[location.path.bytes.clone()];
             assert_eq!(token, format!(r#""{}""#, path.text));
-            token
+            let alias = location
+                .alias
+                .as_ref()
+                .map(|span| &source[span.bytes.clone()]);
+            (token, alias)
         })
         .collect();
     assert_eq!(
         tokens,
         [
-            r#""z/regular""#,
-            r#""z/last""#,
-            r#""a/first""#,
-            r#""w/simple""#,
-            r#""w/aliased""#
+            (r#""z/regular""#, Some("@alias")),
+            (r#""z/last""#, Some(r#""z""#)),
+            (r#""a/first""#, Some(r#""a""#)),
+            (r#""w/simple""#, None),
+            (r#""w/aliased""#, Some(r#""w""#)),
         ]
     );
 }

@@ -41,7 +41,11 @@ use moonutil::{
 fn resolve(packages: &[(&str, &str)]) -> (tempfile::TempDir, ResolvedProject) {
     let (dir, discovered) = discover(packages);
     let resolved = discovered
-        .resolve_packages(TargetBackend::all(), &UserLog::new(log::LevelFilter::Error))
+        .resolve_packages(
+            TargetBackend::all(),
+            &UserLog::new(log::LevelFilter::Error),
+            &IgnoreDiagnostics,
+        )
         .unwrap();
     (dir, resolved)
 }
@@ -114,7 +118,7 @@ fn test_drivers_select_async_runtime_from_active_imports() {
         &IgnoreDiagnostics,
     )
     .unwrap()
-    .resolve_packages(&[Js, TargetBackend::WasmGC], &log)
+    .resolve_packages(&[Js, TargetBackend::WasmGC], &log, &IgnoreDiagnostics)
     .unwrap();
     let target_dir = tempfile::tempdir().unwrap();
     for backend in [BackendConfig::Js, BackendConfig::WasmGc { use_wat: false }] {
@@ -478,6 +482,33 @@ import { "example/conditional/js" @blackbox } for "test"
 }
 
 #[test]
+fn alias_warning_survives_graph_validation_failure() {
+    let source = r#"import { "example/conditional/b" @x, "example/conditional/c" @x }
+import { "example/conditional/other/app" @app } for "test"
+"#;
+    let (dir, discovered) = discover(&[("app", source), ("other/app", ""), ("b", ""), ("c", "")]);
+    // Resolution uses the declarations from discovery, even if the file disappears.
+    let path = dir.path().join("app/moon.pkg");
+    std::fs::remove_file(&path).unwrap();
+    let log = UserLog::new(log::LevelFilter::Error);
+    let warning = std::sync::OnceLock::new();
+    let error = discovered
+        .resolve_packages(&[Js], &log, &|diagnostic| {
+            warning.set(diagnostic).unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+    let ProjectResolutionError::PackageResolutionError(error) = error else {
+        panic!("expected the conflicting @x imports");
+    };
+    assert!(error.to_string().contains("same alias 'x'"));
+    let warning = warning.into_inner().unwrap();
+    assert_eq!(warning.code, 29);
+    assert!(warning.path.ends_with("app/moon.pkg"));
+    assert_eq!(&source[warning.span.unwrap().bytes], "@app");
+}
+
+#[test]
 fn resolution_only_solves_requested_backends() {
     let (_dir, discovered) = discover(&[(
         "app",
@@ -491,7 +522,7 @@ import { "example/conditional/never" }
     let log = UserLog::new(log::LevelFilter::Error);
     let resolved = discovered
         .clone()
-        .resolve_packages(&[Native, Native], &log)
+        .resolve_packages(&[Native, Native], &log, &IgnoreDiagnostics)
         .unwrap();
     assert_eq!(
         resolved
@@ -507,7 +538,7 @@ import { "example/conditional/never" }
     for backends in [&[Js][..], &[Native, Js], &[Js, Native]] {
         let error = discovered
             .clone()
-            .resolve_packages(backends, &log)
+            .resolve_packages(backends, &log, &IgnoreDiagnostics)
             .unwrap_err();
         assert!(
             matches!(error, ProjectResolutionError::PackageResolutionError(source)
@@ -558,10 +589,14 @@ fn overlapping_conditional_imports_still_report_errors() {
         assert!(
             discovered
                 .clone()
-                .resolve_packages(&[Native], &log)
+                .resolve_packages(&[Native], &log, &IgnoreDiagnostics)
                 .is_err()
         );
-        assert!(discovered.resolve_packages(&[Js], &log).is_ok());
+        assert!(
+            discovered
+                .resolve_packages(&[Js], &log, &IgnoreDiagnostics)
+                .is_ok()
+        );
     }
 }
 
@@ -582,7 +617,11 @@ options("overrides": ["example/conditional/implementation"])
         ),
     ]);
     let resolved = discovered
-        .resolve_packages(&[Native, Js], &UserLog::new(log::LevelFilter::Error))
+        .resolve_packages(
+            &[Native, Js],
+            &UserLog::new(log::LevelFilter::Error),
+            &IgnoreDiagnostics,
+        )
         .unwrap();
     let app = target(&resolved, "app", TargetKind::Source);
     let contract = target(&resolved, "contract", TargetKind::Source);

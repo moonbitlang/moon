@@ -576,6 +576,7 @@ fn run_check_json(
     json_cmd.build_flags.output_json = true;
     let mut accumulator = CheckJsonAccumulator::default();
     let result = collect_check_diagnostics(cli, &json_cmd, output, &mut accumulator);
+    let mut field_errors = Vec::new();
     let exit_code = match result {
         Ok(code) => code,
         Err(error)
@@ -586,9 +587,11 @@ fn run_check_json(
             1
         }
         Err(error) => {
-            if let Some(field) = super::diagnostic::manifest_error(&error) {
-                accumulator.diagnostics.push((&field).into());
-                accumulator.diagnostic_errors += 1;
+            if let Some(failures) = super::diagnostic::manifest_failures(&error) {
+                field_errors = failures.diagnostics;
+                for other in failures.other_errors {
+                    accumulator.error(other);
+                }
                 1
             } else {
                 accumulator.error(format!("{error:#}"));
@@ -597,8 +600,15 @@ fn run_check_json(
         }
     };
     // The executor has already selected compiler diagnostics under its limit.
-    for record in std::mem::take(&mut accumulator.manifest_diagnostics) {
-        let is_error = record.diagnostic.value["level"] == "error";
+    let warnings = std::mem::take(&mut accumulator.manifest_diagnostics)
+        .into_iter()
+        .map(|record| record.diagnostic);
+    for diagnostic in field_errors
+        .iter()
+        .map(moonbuild::execution::JsonBuildDiagnostic::from)
+        .chain(warnings)
+    {
+        let is_error = diagnostic.value["level"] == "error";
         if is_error {
             accumulator.diagnostic_errors += 1;
         } else {
@@ -609,7 +619,7 @@ fn run_check_json(
             .diagnostic_limit
             .is_none_or(|limit| accumulator.diagnostics.len() < limit)
         {
-            accumulator.diagnostics.push(record.diagnostic);
+            accumulator.diagnostics.push(diagnostic);
         } else if is_error {
             accumulator.hidden_diagnostic_errors += 1;
         } else {
@@ -790,7 +800,7 @@ fn run_check_impl(
             )
         })?;
     let result = run_check_normal_rr_from_discovered(
-        &session, cli, cmd, &dirs, false, &targets, discovered, output, json,
+        &session, cli, cmd, &dirs, false, &targets, discovered, output, json, reporter,
     )
     .with_context(|| match targets.as_slice() {
         [target] => format!("failed to run check for target {target:?}"),
@@ -844,7 +854,7 @@ fn run_check_for_single_file_rr(
         .iter()
         .map(|&backend| cmd.build_flags.configuration(backend, RunMode::Check))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let resolved = discovered.resolve_packages(&target_backends, user_log)?;
+    let resolved = discovered.resolve_packages(&target_backends, user_log, reporter)?;
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log).with_context(|| {
         format!(
@@ -987,6 +997,7 @@ fn run_check_normal_internal_rr(
         discovered,
         output,
         json,
+        reporter,
     )
 }
 
@@ -1004,13 +1015,9 @@ fn run_check_normal_rr_from_discovered(
     discovered: moonbuild_rupes_recta::DiscoveredProject,
     output: &CommandOutput,
     json: Option<&mut CheckJsonAccumulator>,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<WatchOutput> {
-    let user_log = output.user_log();
-    let PackageDirs {
-        source_dir,
-        target_dir,
-        ..
-    } = dirs;
+    let source_dir = &dirs.source_dir;
     let prebuild_list = if watch {
         rr_get_prebuild_watch_paths(&discovered)
     } else {
@@ -1024,10 +1031,9 @@ fn run_check_normal_rr_from_discovered(
         cli,
         cmd,
         source_dir,
-        target_dir,
         selected_target_backends,
         discovered,
-        user_log,
+        reporter,
     )
     .context("Failed to calculate build plan")?;
 
@@ -1179,17 +1185,16 @@ fn sync_and_discover_check_project(
 }
 
 /// Selects backend plans, resolves packages, then plans each selected backend.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn plan_check_rr_from_discovered(
     session: &BuildSession,
     cli: &UniversalFlags,
     cmd: &CheckSubcommand,
     source_dir: &Path,
-    target_dir: &Path,
     selected_target_backends: &[TargetBackend],
     discovered: moonbuild_rupes_recta::DiscoveredProject,
-    user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<Vec<(BuildMeta, BuildInput)>> {
+    let user_log = session.user_log();
     let selections = select_check_plans(
         &discovered,
         cmd,
@@ -1208,7 +1213,7 @@ pub(super) fn plan_check_rr_from_discovered(
         .iter()
         .map(|configuration| configuration.backend)
         .collect::<Vec<_>>();
-    let resolved_project = discovered.resolve_packages(&target_backends, user_log)?;
+    let resolved_project = discovered.resolve_packages(&target_backends, user_log, reporter)?;
     selections
         .into_iter()
         .zip(configurations)
@@ -1217,7 +1222,7 @@ pub(super) fn plan_check_rr_from_discovered(
                 session,
                 cli,
                 cmd,
-                target_dir,
+                session.target_dir(),
                 (configuration, selection.packages),
                 resolved_project.clone(),
                 user_log,

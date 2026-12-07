@@ -23,16 +23,25 @@ use moonbuild::execution::{JsonBuildDiagnostic, OutputStyle, render_manifest_war
 use moonbuild_rupes_recta::{pkg_solve::PackageResolutionError, resolve::ProjectResolutionError};
 use moonutil::{
     command_output::CommandOutput,
-    diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, INVALID_MOON_PKG_CONFIG, ManifestWarning},
-    manifest::{ManifestFieldError, ManifestFieldLabel},
+    diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning, UNUSED_PACKAGE},
+    manifest::ManifestFieldError,
 };
 
 use super::BuildFlags;
 
-/// Both field validation and package resolution can point to a manifest declaration.
-pub(super) fn manifest_error(error: &anyhow::Error) -> Option<ManifestFieldError> {
+/// A graph verification failure can carry located diagnostics alongside other errors.
+#[derive(Default)]
+pub(super) struct ManifestFailures<'a> {
+    pub diagnostics: Vec<ManifestFieldError>,
+    pub other_errors: Vec<&'a PackageResolutionError>,
+}
+
+pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailures<'_>> {
     if let Some(field) = ManifestFieldError::in_chain(error) {
-        return Some(field.clone());
+        return Some(ManifestFailures {
+            diagnostics: vec![field.clone()],
+            other_errors: Vec::new(),
+        });
     }
     let ProjectResolutionError::PackageResolutionError(resolution) = error
         .chain()
@@ -40,24 +49,19 @@ pub(super) fn manifest_error(error: &anyhow::Error) -> Option<ManifestFieldError
     else {
         return None;
     };
-    let PackageResolutionError::ImportNotFound {
-        import,
-        location: Some(location),
-        ..
-    } = resolution.as_ref()
-    else {
-        return None;
+    let errors = match resolution.as_ref() {
+        PackageResolutionError::Multiple(group) => group.0.as_slice(),
+        single => std::slice::from_ref(single),
     };
-    let (path, location) = location.as_ref();
-    Some(ManifestFieldError {
-        error_code: INVALID_MOON_PKG_CONFIG,
-        message: resolution.to_string(),
-        path: path.clone(),
-        declarations: vec![(
-            ManifestFieldLabel::ImportPath(import.clone()),
-            location.clone(),
-        )],
-    })
+    let mut failures = ManifestFailures::default();
+    for err in errors {
+        if let Some(diagnostic) = err.manifest_diagnostic() {
+            failures.diagnostics.push(diagnostic);
+        } else {
+            failures.other_errors.push(err);
+        }
+    }
+    (!failures.diagnostics.is_empty()).then_some(failures)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -99,6 +103,7 @@ pub(super) fn warning_level(
             let applies = match selector {
                 "a" | "A" | "all" => true,
                 "deprecated_syntax" => warning.code == DEPRECATED_SYNTAX,
+                "unused_package" => warning.code == UNUSED_PACKAGE,
                 _ => {
                     let (start, end) = selector.split_once("..").unwrap_or((selector, selector));
                     start
@@ -160,15 +165,21 @@ impl DiagnosticReporter for CommandDiagnostics<'_> {
                 })?;
             }
             Self::Build(_, flags) if flags.output_style() == OutputStyle::Raw => {
-                let start = diagnostic.span.loc.start;
-                let end = diagnostic.span.loc.end;
+                let range = diagnostic
+                    .span
+                    .as_ref()
+                    .map(|span| {
+                        let start = span.loc.start;
+                        let end = span.loc.end;
+                        format!(
+                            ":{}:{}-{}:{}",
+                            start.line, start.column, end.line, end.column
+                        )
+                    })
+                    .unwrap_or_default();
                 let msg = format!(
-                    "{}:{}:{}-{}:{} [E{:04}] {}",
+                    "{}{range} [E{:04}] {}",
                     diagnostic.path.display(),
-                    start.line,
-                    start.column,
-                    end.line,
-                    end.column,
                     diagnostic.code,
                     diagnostic.message
                 );

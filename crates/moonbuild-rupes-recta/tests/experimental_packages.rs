@@ -53,7 +53,7 @@ fn warnings(packages: &[(&str, &str)], backends: &[TargetBackend]) -> Vec<String
         &IgnoreDiagnostics,
     )
     .unwrap()
-    .resolve_packages(backends, &log)
+    .resolve_packages(backends, &log, &IgnoreDiagnostics)
     .unwrap();
     capture
         .take()
@@ -232,7 +232,7 @@ fn experimental_warnings_only_report_imports_from_root_modules() {
                 &IgnoreDiagnostics,
             )
             .unwrap()
-            .resolve_packages(TargetBackend::all(), &log)
+            .resolve_packages(TargetBackend::all(), &log, &IgnoreDiagnostics)
             .unwrap();
             let mut messages: Vec<_> = capture
                 .take()

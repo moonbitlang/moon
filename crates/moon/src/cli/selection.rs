@@ -750,7 +750,7 @@ pkgtype(kind: "executable")"#,
         );
 
         let ProjectResolutionError::PackageResolutionError(error) = discovered
-            .resolve_packages(&[TargetBackend::default()], &user_log)
+            .resolve_packages(&[TargetBackend::default()], &user_log, &IgnoreDiagnostics)
             .unwrap_err()
         else {
             panic!("missing imports must be reported during package solving");

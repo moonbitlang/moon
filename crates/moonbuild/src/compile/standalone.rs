@@ -34,6 +34,7 @@ use moonbuild_rupes_recta::{
 use moonutil::{
     cache::{CacheKind, resolve_cache_root},
     cond_expr::OptLevel,
+    diagnostic::IgnoreDiagnostics,
     front_matter::MbtxFrontMatter,
     project::SingleFilePackageDirs,
     target::TargetBackend,
@@ -98,11 +99,12 @@ pub fn build_standalone_wasm(
         &user_log,
         &moonutil::diagnostic::WithManifestSources {
             sources,
-            reporter: &moonutil::diagnostic::IgnoreDiagnostics,
+            reporter: &IgnoreDiagnostics,
         },
     )?;
     let configuration = BuildConfiguration::new(TargetBackend::Wasm, OptLevel::Debug);
-    let resolved = discovered.resolve_packages(&[configuration.backend], &user_log)?;
+    let resolved =
+        discovered.resolve_packages(&[configuration.backend], &user_log, &IgnoreDiagnostics)?;
     let session = BuildSession::new(&dirs.target_dir, false, &user_log)?;
     let mut config = prepare_config(
         &resolved,

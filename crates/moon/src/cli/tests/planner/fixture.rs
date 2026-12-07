@@ -190,10 +190,11 @@ impl PlanningFixture {
             crate::cli::selection::local_modules_preferred_target(&self.discovered, user_log)
                 .unwrap_or_default()
         });
-        let resolved_project = self
-            .discovered
-            .clone()
-            .resolve_packages(&[target_backend], user_log)?;
+        let resolved_project = self.discovered.clone().resolve_packages(
+            &[target_backend],
+            user_log,
+            &IgnoreDiagnostics,
+        )?;
         Ok((target_backend, resolved_project))
     }
 
@@ -232,7 +233,6 @@ impl PlanningFixture {
             &session,
             cli,
             &borrowed,
-            &self.target_dir,
             selected_target_backend.as_slice(),
             self.discovered.clone(),
             &user_log,
@@ -271,7 +271,6 @@ impl PlanningFixture {
             &session,
             cli,
             &borrowed,
-            &self.target_dir,
             cmd.build_flags.resolve_single_target_backend()?.as_slice(),
             self.discovered.clone(),
             &user_log,
@@ -326,7 +325,6 @@ impl PlanningFixture {
             &session,
             cli,
             cmd,
-            &self.target_dir,
             selected_target_backend.as_slice(),
             self.discovered.clone(),
             &user_log,
@@ -351,7 +349,6 @@ impl PlanningFixture {
             &session,
             cli,
             cmd,
-            &self.target_dir,
             selected_target_backend.as_slice(),
             self.discovered.clone(),
             &user_log,
@@ -395,7 +392,6 @@ impl PlanningFixture {
             cli,
             cmd,
             &self.source_dir,
-            &self.target_dir,
             selected_target_backend.as_slice(),
             self.discovered.clone(),
             &user_log,
@@ -436,7 +432,6 @@ impl PlanningFixture {
             &session,
             cli,
             &cmd,
-            &self.target_dir,
             cmd.build_flags.resolve_single_target_backend()?,
             self.discovered.clone(),
             &user_log,

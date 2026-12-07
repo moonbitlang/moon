@@ -569,7 +569,11 @@ fn prepare_native_build(
         moonutil::cond_expr::OptLevel::Release,
         RunMode::Build,
     )?;
-    let resolved_project = discovered.resolve_packages(&[configuration.backend], user_log)?;
+    let resolved_project = discovered.resolve_packages(
+        &[configuration.backend],
+        user_log,
+        &CommandDiagnostics::Terminal(output),
+    )?;
     let target_dir = package_dirs.target_dir;
 
     let main_module_id = resolved_project

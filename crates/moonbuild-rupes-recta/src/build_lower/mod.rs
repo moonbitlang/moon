@@ -367,6 +367,7 @@ mod tests {
                     crate::pkg_solve::DepEdge {
                         alias: Some(arcstr::Substr::from(alias)),
                         import_all: false,
+                        declaration: None,
                         kind: TargetKind::Source,
                     },
                 );
