@@ -153,7 +153,7 @@ Blocked by: CO-6, CO-7
 
 ## Remaining Diagnostic Ownership Work
 
-- Separate diagnostic reporting from the decision to continue a check; fix collection must not be inferred from whether source paths are being collected.
+- Extend `moon check`'s phase-boundary warning policy to the remaining commands. Reporting failures must stay distinct from promoted warnings; preserve domain errors alongside already delivered diagnostics. Check and fix collection now select their continuation policy explicitly, independently of source retention.
 - Give each check attempt ownership of its parsed manifest inputs, independently of output lifetime and format.
 - Remove output reconstruction in nested operations such as standalone builds and check's formatting pass. Keep output setup at the invocation owner.
 - Let callers convert package warnings once RR project resolution exposes domain warnings independently of its reporter and User Log, including on failure. The package solver already produces domain warnings without either output interface.

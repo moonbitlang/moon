@@ -41,9 +41,12 @@ fn fix_migrates_is_main_to_an_executable_package() {
         .success()
         .stdout_eq("");
 
-    // These two declarations may both propose edits in one round.
+    // Fix still collects both proposals when manifest warnings are errors.
     std::fs::write(&path, "options(is_main: true, link: true)\n").unwrap();
-    moon_cmd(&dir).args(["fix", "."]).assert().success();
+    moon_cmd(&dir)
+        .args(["fix", ".", "--warn-list=@27"])
+        .assert()
+        .success();
     let fixed = std::fs::read_to_string(&path).unwrap();
     assert!(fixed.contains("pkgtype(kind: \"executable\")"), "{fixed}");
     assert!(

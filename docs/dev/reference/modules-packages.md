@@ -52,6 +52,14 @@ order. For example, `--warn-list=-27` suppresses the warning and its fix.
 A structured `link` with no explicit package kind requires the author to
 choose the kind. Boolean migrations can supply edits to [`moon fix`](fix.md).
 
+`moon check` delivers manifest diagnostics during discovery and package
+resolution. Promoting a warning to an error stops the command after the current
+phase, before build planning or execution; it does not interrupt delivery of
+other diagnostics or replace that phase's own error. This applies to terminal
+output and both JSON formats. Fix collection explicitly continues after promoted
+warnings so it can obtain the edits needed to repair them. Output failures still
+propagate immediately.
+
 The optional module field `private = true` (or `"private": true` in JSON)
 requests private visibility for the published module: only authorized users may
 access it. This is a module visibility policy, not a registry selection or a

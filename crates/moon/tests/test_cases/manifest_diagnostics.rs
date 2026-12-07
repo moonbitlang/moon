@@ -337,24 +337,32 @@ rule(name: "duplicate", command: "second")
     )
     .unwrap();
 
-    let result = moon_cmd(&dir)
-        .args(["check", "--json", "--quiet"])
-        .assert()
-        .failure()
-        .stderr_eq("");
-    let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert_eq!(report["status"], "failure");
-    let diagnostics = report["diagnostics"].as_array().unwrap();
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0]["error_code"], 27);
-    assert_eq!(diagnostics[0]["loc"], "1:9-1:13");
-    assert_eq!(report["summary"]["diagnostic_warnings"], 1);
-    assert!(report["messages"].as_array().unwrap().iter().any(|entry| {
-        entry["message"]
-            .as_str()
-            .unwrap()
-            .contains("Duplicate rule name `duplicate`")
-    }));
+    for denied in [false, true] {
+        let result = moon_cmd(&dir)
+            .args(["check", "--json", "--quiet"])
+            .args(denied.then_some("--deny-warn"))
+            .assert()
+            .failure()
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(report["status"], "failure");
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0]["error_code"], 27);
+        assert_eq!(diagnostics[0]["loc"], "1:9-1:13");
+        assert_eq!(
+            report["summary"]["diagnostic_warnings"],
+            usize::from(!denied)
+        );
+        assert_eq!(report["summary"]["diagnostic_errors"], usize::from(denied));
+        assert!(report["messages"].as_array().unwrap().iter().any(|entry| {
+            entry["message"]
+                .as_str()
+                .unwrap()
+                .contains("Duplicate rule name `duplicate`")
+        }));
+    }
 }
 
 #[test]
