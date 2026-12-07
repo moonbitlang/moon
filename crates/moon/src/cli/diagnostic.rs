@@ -23,8 +23,11 @@ use moonbuild::execution::{JsonBuildDiagnostic, OutputStyle, render_manifest_war
 use moonbuild_rupes_recta::{pkg_solve::PackageResolutionError, resolve::ProjectResolutionError};
 use moonutil::{
     command_output::CommandOutput,
-    diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning, UNUSED_PACKAGE},
-    manifest::ManifestFieldError,
+    diagnostic::{
+        DEPRECATED_SYNTAX, DiagnosticReporter, INVALID_MOON_PKG_CONFIG, ManifestWarning,
+        UNUSED_PACKAGE,
+    },
+    manifest::{ManifestFieldError, ManifestFieldLabel},
 };
 
 use super::BuildFlags;
@@ -55,13 +58,54 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
     };
     let mut failures = ManifestFailures::default();
     for err in errors {
-        if let Some(diagnostic) = err.manifest_diagnostic() {
+        if let Some(diagnostic) = package_manifest_diagnostic(err) {
             failures.diagnostics.push(diagnostic);
         } else {
             failures.other_errors.push(err);
         }
     }
     (!failures.diagnostics.is_empty()).then_some(failures)
+}
+
+fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<ManifestFieldError> {
+    let (path, declarations) = match error {
+        PackageResolutionError::ImportNotFound {
+            import,
+            location: Some(location),
+            ..
+        } => {
+            let (path, span) = location.as_ref();
+            (
+                path,
+                vec![(ManifestFieldLabel::ImportPath(import.clone()), span.clone())],
+            )
+        }
+        PackageResolutionError::ConflictingImportAlias {
+            alias,
+            declarations: Some(bindings),
+            ..
+        } => {
+            let (path, [earlier, later]) = bindings.as_ref();
+            let labels = [later, earlier]
+                .into_iter()
+                .map(|decl| match &decl.alias {
+                    Some(span) => (ManifestFieldLabel::ImportAlias(alias.clone()), span.clone()),
+                    None => (
+                        ManifestFieldLabel::DefaultImportAlias(alias.clone()),
+                        decl.path.clone(),
+                    ),
+                })
+                .collect();
+            (path, labels)
+        }
+        _ => return None,
+    };
+    Some(ManifestFieldError {
+        error_code: INVALID_MOON_PKG_CONFIG,
+        message: error.to_string(),
+        path: path.clone(),
+        declarations,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]

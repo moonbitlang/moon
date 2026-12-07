@@ -1,20 +1,20 @@
 use super::*;
 
 #[test]
-fn test_warn_on_dependencies_to_main_packages() {
+fn test_warn_on_dependencies_to_executable_packages() {
     let dir = TestDir::new("main_package_release_n/import_main_pkg.in");
     let stderr = get_stderr(&dir, ["check", "--dry-run"]);
 
     assert!(
-        stderr.contains("depends on main package `username/hello/main` via `import`"),
+        stderr.contains("depends on executable package `username/hello/main` via `import`"),
         "stderr: {stderr}"
     );
     assert!(
-        stderr.contains("depends on main package `username/hello/main` via `wbtest-import`"),
+        stderr.contains("depends on executable package `username/hello/main` via `wbtest-import`"),
         "stderr: {stderr}"
     );
     assert!(
-        stderr.contains("depends on main package `username/hello/main` via `test-import`"),
+        stderr.contains("depends on executable package `username/hello/main` via `test-import`"),
         "stderr: {stderr}"
     );
     assert!(

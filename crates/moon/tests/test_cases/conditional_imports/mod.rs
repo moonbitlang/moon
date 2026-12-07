@@ -269,7 +269,7 @@ import { "example/conditional/native" }
         .assert()
         .success()
         .stderr_eq(snapbox::str![[r#"
-Warning: Package `example/conditional/app` depends on main package `example/conditional/native` via `import` in package directory "[..]/app". This dependency will become an error in a future release. Move reusable APIs into a non-main package and keep main packages as entrypoints.
+Warning: Package `example/conditional/app` depends on executable package `example/conditional/native` via `import` in package directory "[..]/app". This dependency will become an error in a future release. Move reusable APIs into a library package and keep executable packages as entrypoints.
 
 "#]]);
 }
@@ -293,7 +293,7 @@ fn test_unconditional_import_warning_is_not_repeated_for_each_backend() {
         .assert()
         .success()
         .stderr_eq(snapbox::str![[r#"
-Warning: Package `example/conditional/app` depends on main package `example/conditional/main` via `import` in package directory "[..]/app". This dependency will become an error in a future release. Move reusable APIs into a non-main package and keep main packages as entrypoints.
+Warning: Package `example/conditional/app` depends on executable package `example/conditional/main` via `import` in package directory "[..]/app". This dependency will become an error in a future release. Move reusable APIs into a library package and keep executable packages as entrypoints.
 
 "#]]);
 }

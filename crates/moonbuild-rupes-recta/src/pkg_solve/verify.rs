@@ -27,6 +27,7 @@ use moonutil::resolution::ModuleId;
 use moonutil::target::TargetBackend;
 use petgraph::visit::IntoNodeIdentifiers;
 
+use super::model::{MultipleError, PackageWarning};
 use crate::{
     discover::DiscoverResult,
     model::{BuildTarget, PackageId, TargetKind},
@@ -35,9 +36,6 @@ use crate::{
         model::{ImportLoop, PackageRelations, PackageResolutionError},
     },
 };
-use moonutil::user_log::UserLog;
-
-use super::model::MultipleError;
 
 /// Verify this dependency graph and collect targets unsupported by the selected backend.
 ///
@@ -49,7 +47,7 @@ pub(super) fn verify_and_compute_support(
     packages: &DiscoverResult,
     root_modules: &[ModuleId],
     backend: TargetBackend,
-    user_log: &UserLog,
+    warnings: &mut Vec<PackageWarning>,
 ) -> Result<HashSet<BuildTarget>, PackageResolutionError> {
     debug!("Verifying package dependency graph integrity");
 
@@ -68,9 +66,9 @@ pub(super) fn verify_and_compute_support(
     debug!("Done uniqueness verification");
     verify_no_forbidden_internal_imports(dep, packages, &mut errs);
     debug!("Done internal import verification");
-    warn_main_package_dependencies(dep, packages, user_log);
-    debug!("Done main package deprecation warnings");
-    warn_experimental_package_dependencies(dep, packages, root_modules, user_log);
+    warn_executable_package_dependencies(dep, packages, warnings);
+    debug!("Done executable package dependency warnings");
+    warn_experimental_package_dependencies(dep, packages, root_modules, warnings);
     debug!("Done experimental package warnings");
 
     debug!("Package dependency graph verification completed successfully");
@@ -297,7 +295,7 @@ fn warn_experimental_package_dependencies(
     dep: &PackageRelations,
     packages: &DiscoverResult,
     root_modules: &[ModuleId],
-    user_log: &UserLog,
+    warnings: &mut Vec<PackageWarning>,
 ) {
     // Source imports also create test-target edges. Warn once per package pair,
     // excluding the implicit dependency from a package's tests to its own source.
@@ -322,19 +320,18 @@ fn warn_experimental_package_dependencies(
             None => false,
         };
         if !allowed {
-            user_log.warn(format!(
-                "Package `{}` depends on experimental package `{dependency_name}`. \
-Set `options(\"allow-experimental-packages\": [\"{dependency_name}\"])` in the importing package's moon.pkg to acknowledge this dependency.",
-                importer.fqn,
-            ));
+            warnings.push(PackageWarning::ExperimentalDependency {
+                importer: from.package,
+                dependency: to.package,
+            });
         }
     }
 }
 
-fn warn_main_package_dependencies(
+fn warn_executable_package_dependencies(
     dep: &PackageRelations,
     packages: &DiscoverResult,
-    user_log: &UserLog,
+    warnings: &mut Vec<PackageWarning>,
 ) {
     let mut seen: HashSet<(PackageId, PackageId, TargetKind)> = HashSet::new();
 
@@ -363,23 +360,11 @@ fn warn_main_package_dependencies(
                 continue;
             }
 
-            let importer_pkg = packages.get_package(from.package);
-            let import_field = match edge.kind {
-                TargetKind::Source => "import",
-                TargetKind::WhiteboxTest => "wbtest-import",
-                TargetKind::BlackboxTest => "test-import",
-                _ => unreachable!("only package import fields should reach this warning"),
-            };
-
-            user_log.warn(format!(
-                "Package `{}` depends on main package `{}` via `{}` in package directory \"{}\". \
-This dependency will become an error in a future release. \
-Move reusable APIs into a non-main package and keep main packages as entrypoints.",
-                importer_pkg.fqn,
-                dependency_pkg.fqn,
-                import_field,
-                importer_pkg.root_path.display(),
-            ));
+            warnings.push(PackageWarning::ExecutableDependency {
+                importer: from.package,
+                dependency: to.package,
+                import_kind: edge.kind,
+            });
         }
     }
 }
