@@ -241,6 +241,22 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: cargo xtask ci
 
+      - name: Upgrade the installed nightly toolchain
+        # Re-enable Windows when self-upgrade handles the installed moonx.exe hard link.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && runner.os != 'Windows'
+        shell: bash
+        run: |
+          candidate="target/debug/moon"
+          installed="$HOME/.moon/bin/moon"
+          cp "$candidate" "$installed"
+          "$installed" version --all
+          "$installed" upgrade --force --non-interactive --base-url https://cli.moonbitlang.com
+          if cmp -s "$candidate" "$installed"; then
+            echo "Upgrade left the original moon in place"
+            exit 1
+          fi
+          "$installed" version --all
+
   verification-test:
     needs: [typo-check, license-header-check]
     strategy:

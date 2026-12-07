@@ -129,6 +129,7 @@ mod testcli;
 // moon.mod and moon.pkg instead of JSON manifests.
 // mod third_party;
 mod tool_commands;
+mod upgrade;
 mod value_tracing;
 mod virtual_pkg;
 mod virtual_pkg2;
