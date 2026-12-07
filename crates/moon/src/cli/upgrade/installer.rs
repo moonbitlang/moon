@@ -275,30 +275,29 @@ mod windows {
             self_replace::self_delete().context("failed to delete current moon.exe")?;
         }
 
-        let mut script = String::new();
+        let exe = which::which("pwsh.exe").unwrap_or_else(|_| "powershell.exe".into());
+        let url = format!("{root}/install/powershell.ps1");
+        let mut command = std::process::Command::new(&exe);
+        command
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "RemoteSigned",
+                "-Command",
+                "Invoke-RestMethod -Uri $env:MOON_INSTALLER_URL -ErrorAction Stop | Invoke-Expression",
+            ])
+            .env("MOON_INSTALLER_URL", &url)
+            // Let each PowerShell edition load its own modules, including Expand-Archive.
+            .env_remove("PSModulePath");
         if cmd.dev {
-            script.push_str("$env:MOONBIT_INSTALL_DEV=1\n");
+            command.env("MOONBIT_INSTALL_DEV", "1");
         }
-        script.push_str("Set-ExecutionPolicy RemoteSigned -Scope CurrentUser\n");
-        script.push_str(&format!("irm {}/install/powershell.ps1 | iex\n", root));
-        if cmd.dev {
-            script.push_str("Remove-Item Env:\\MOONBIT_INSTALL_DEV")
-        }
-        let script_path = tmp_dir.join("script.ps1");
-        std::fs::write(&script_path, &script).context("failed to write install script")?;
-        let exe = "powershell";
-        let status = std::process::Command::new(exe)
-            .arg(&script_path)
-            // Let Windows PowerShell rebuild its module paths; a parent PowerShell 7
-            // session can otherwise make it load incompatible modules through Moon.
-            .env_remove("PSModulePath")
+        let status = command
             .status()
-            .with_context(|| format!("failed to execute command:\n{}", script))?;
-        match status.code() {
-            Some(0) => Ok(0),
-            _ => {
-                bail!("failed to execute command:\n{}", script)
-            }
+            .with_context(|| format!("failed to launch {}", exe.display()))?;
+        if !status.success() {
+            bail!("{} failed to run {url} ({status})", exe.display());
         }
+        Ok(0)
     }
 }
