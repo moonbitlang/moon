@@ -90,6 +90,36 @@ fn synchronous_panic_tests_distinguish_raised_errors_from_backend_failures() {
 }
 
 #[test]
+fn native_panic_tests_are_unsupported() {
+    let dir = Fixture::readonly("panic.in");
+    for target in [
+        "native",
+        #[cfg(not(windows))]
+        "llvm",
+    ] {
+        // One panic case returns and another aborts. Only the ordinary sibling runs.
+        moon_cmd(&dir)
+            .args(["test", "--target", target])
+            .assert()
+            .success()
+            .stdout_eq("ordinary test ran\nTotal tests: 5, passed: 1, failed: 0, skipped: 2, unsupported: 2.\n");
+        moon_cmd(&dir)
+            .args([
+                "test",
+                "--target",
+                target,
+                "--build-only",
+                "--filter",
+                "panic*",
+            ])
+            .assert()
+            .success()
+            .stdout_eq("{\"artifacts_path\":[]}\n");
+    }
+}
+
+#[test]
+#[ignore = "requires native panic test execution"]
 fn native_panic_tests_run_in_isolation() {
     let dir = Fixture::readonly("precise_panic");
     for target in [
@@ -140,6 +170,7 @@ fn native_panic_tests_run_in_isolation() {
 }
 
 #[test]
+#[ignore = "requires native panic test execution"]
 fn ordinary_packages_finish_before_isolated_panics() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), r#"name = "test/order""#).unwrap();
@@ -185,7 +216,7 @@ fn native_panic_tests_respect_skip_selection() {
         ),
         (
             vec!["--include-skipped"],
-            "Total tests: 1, passed: 1, failed: 0.\n",
+            "Total tests: 1, passed: 0, failed: 0, unsupported: 1.\n",
         ),
     ] {
         moon_cmd(&dir)
@@ -256,7 +287,7 @@ extern "C" fn stop(code : Int) -> Unit = "_exit"
 #cfg(target="js")
 extern "js" fn stop(code : Int) -> Unit = "(code) => process.exit(code)"
 fn init { stop(0) }
-test "panic never started" { panic() }
+test "never started" { panic() }
 "#,
     )
     .unwrap();
@@ -267,13 +298,14 @@ test "panic never started" { panic() }
             .failure();
         let stderr = std::str::from_utf8(&output.get_output().stderr).unwrap();
         assert!(
-            stderr.contains("without reporting a result") && stderr.contains("panic never started"),
+            stderr.contains("without reporting a result") && stderr.contains("never started"),
             "{stderr}"
         );
     }
 }
 
 #[test]
+#[ignore = "requires native panic test execution"]
 fn native_exit_after_return_does_not_satisfy_a_panic_test() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/cleanup_exit\"").unwrap();
