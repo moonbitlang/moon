@@ -19,6 +19,33 @@
 use super::*;
 
 #[test]
+fn build_commands_finish_manifest_diagnostics_before_stopping() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    std::fs::write(dir.join("moon.pkg"), "options(is_main: true, link: true)\n").unwrap();
+    // No command may reach the compiler after the discovery phase is rejected.
+    std::fs::write(dir.join("main.mbt"), "this is deliberately invalid\n").unwrap();
+    for command in ["build", "run", "test", "bench", "bundle"] {
+        let output = moon_cmd(&dir)
+            .arg(command)
+            .args((command == "run").then_some("."))
+            .args(["--output-json", "--quiet", "--deny-warn"])
+            .assert()
+            .code(1)
+            .stderr_eq("");
+        let diagnostics = serde_json::Deserializer::from_slice(&output.get_output().stdout)
+            .into_iter::<serde_json::Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(diagnostics.len(), 2, "{command}: {diagnostics:?}");
+        for diagnostic in diagnostics {
+            assert_eq!(diagnostic["error_code"], 27);
+            assert_eq!(diagnostic["level"], "error");
+        }
+    }
+}
+
+#[test]
 fn denied_manifest_warnings_are_all_reported_before_stopping_check() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
