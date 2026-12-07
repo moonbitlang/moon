@@ -94,7 +94,7 @@ pub(crate) enum PackageWarning {
         dependency: PackageId,
         span: Option<moonutil::moon_pkg::Span>,
     },
-    MainDependency {
+    ExecutableDependency {
         importer: PackageId,
         dependency: PackageId,
         import_kind: TargetKind,

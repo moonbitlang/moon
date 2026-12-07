@@ -66,8 +66,8 @@ pub(super) fn verify_and_compute_support(
     debug!("Done uniqueness verification");
     verify_no_forbidden_internal_imports(dep, packages, &mut errs);
     debug!("Done internal import verification");
-    warn_main_package_dependencies(dep, packages, warnings);
-    debug!("Done main package deprecation warnings");
+    warn_executable_package_dependencies(dep, packages, warnings);
+    debug!("Done executable package dependency warnings");
     warn_experimental_package_dependencies(dep, packages, root_modules, warnings);
     debug!("Done experimental package warnings");
 
@@ -328,7 +328,7 @@ fn warn_experimental_package_dependencies(
     }
 }
 
-fn warn_main_package_dependencies(
+fn warn_executable_package_dependencies(
     dep: &PackageRelations,
     packages: &DiscoverResult,
     warnings: &mut Vec<PackageWarning>,
@@ -360,7 +360,7 @@ fn warn_main_package_dependencies(
                 continue;
             }
 
-            warnings.push(PackageWarning::MainDependency {
+            warnings.push(PackageWarning::ExecutableDependency {
                 importer: from.package,
                 dependency: to.package,
                 import_kind: edge.kind,

@@ -126,9 +126,9 @@ mod tests {
                     dependency,
                     span: Some(span),
                 },
-                PackageWarning::MainDependency {
-                    importer: main_importer,
-                    dependency: main_dependency,
+                PackageWarning::ExecutableDependency {
+                    importer: executable_importer,
+                    dependency: executable_dependency,
                     import_kind: TargetKind::Source,
                 },
                 PackageWarning::ExperimentalDependency {
@@ -148,13 +148,13 @@ mod tests {
                 "test/warnings/other/app"
             );
             assert_eq!(&app[span.bytes.clone()], "@app");
-            assert_eq!(main_importer, importer);
+            assert_eq!(executable_importer, importer);
             assert_eq!(experimental_importer, importer);
             assert_eq!(
-                project.pkg_dirs.fqn(*main_dependency).to_string(),
+                project.pkg_dirs.fqn(*executable_dependency).to_string(),
                 "test/warnings/entry"
             );
-            assert_eq!(experimental_dependency, main_dependency);
+            assert_eq!(experimental_dependency, executable_dependency);
         }
         Ok(())
     }

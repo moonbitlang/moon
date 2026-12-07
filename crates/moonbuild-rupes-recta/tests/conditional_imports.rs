@@ -517,9 +517,9 @@ import { "example/conditional/other/app" @app } for "test"
     assert_eq!(
         messages[0].message,
         format!(
-            "Package `example/conditional/app` depends on main package `example/conditional/b` via `import` in package directory \"{}\". \
+            "Package `example/conditional/app` depends on executable package `example/conditional/b` via `import` in package directory \"{}\". \
 This dependency will become an error in a future release. \
-Move reusable APIs into a non-main package and keep main packages as entrypoints.",
+Move reusable APIs into a library package and keep executable packages as entrypoints.",
             dunce::canonicalize(dir.path().join("app"))
                 .unwrap()
                 .display(),

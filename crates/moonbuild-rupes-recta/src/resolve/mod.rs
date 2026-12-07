@@ -90,7 +90,7 @@ impl DiscoveredProject {
         // A written import can be active on several backends. Report its warning once,
         // while preserving separate occurrences in different conditional imports.
         let mut implicit_aliases = HashSet::new();
-        let mut main_dependencies = HashSet::new();
+        let mut executable_dependencies = HashSet::new();
         let mut experimental_dependencies = HashSet::new();
         for &backend in backends {
             if package_relations.contains_key(&backend) {
@@ -116,11 +116,11 @@ impl DiscoveredProject {
                         *dependency,
                         span.as_ref().map(|span| span.bytes.clone()),
                     )),
-                    PackageWarning::MainDependency {
+                    PackageWarning::ExecutableDependency {
                         importer,
                         dependency,
                         import_kind,
-                    } => main_dependencies.insert((*importer, *dependency, *import_kind)),
+                    } => executable_dependencies.insert((*importer, *dependency, *import_kind)),
                     PackageWarning::ExperimentalDependency {
                         importer,
                         dependency,
@@ -146,8 +146,8 @@ impl DiscoveredProject {
         })
     }
 
-    // TODO: Move this adapter to build orchestration when project resolution
-    // exposes diagnostics independently of the current reporter/log interface.
+    // TODO: Move output conversion to the caller once project resolution exposes
+    // its domain warnings independently, including warnings collected before failure.
     fn report_warning(
         &self,
         warning: PackageWarning,
@@ -183,7 +183,7 @@ impl DiscoveredProject {
                 })?;
             }
             // These warnings have no compiler diagnostic code or deny-warn policy.
-            PackageWarning::MainDependency {
+            PackageWarning::ExecutableDependency {
                 importer,
                 dependency,
                 import_kind,
@@ -197,9 +197,9 @@ impl DiscoveredProject {
                     _ => unreachable!("only package import fields should reach this warning"),
                 };
                 user_log.warn(format!(
-                    "Package `{}` depends on main package `{}` via `{}` in package directory \"{}\". \
+                    "Package `{}` depends on executable package `{}` via `{}` in package directory \"{}\". \
 This dependency will become an error in a future release. \
-Move reusable APIs into a non-main package and keep main packages as entrypoints.",
+Move reusable APIs into a library package and keep executable packages as entrypoints.",
                     importer.fqn, dependency.fqn, import_field, importer.root_path.display(),
                 ));
             }
