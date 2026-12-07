@@ -38,7 +38,7 @@
 //!    package's `pkg.generated.mbti` are copied over it.
 //!
 use crate::cli::UniversalFlags;
-use crate::cli::diagnostic::{CommandDiagnostics, ManifestDiagnostics, ManifestErrorPolicy};
+use crate::cli::diagnostic::{ManifestDiagnostics, ManifestErrorPolicy};
 use crate::cli::target::lower_surface_targets;
 use anyhow::Context;
 use log::LevelFilter;
@@ -490,7 +490,7 @@ pub(super) fn run_check_collecting(
         &cmd,
         output,
         &mut accumulator,
-        ManifestErrorPolicy::ContinueForFixes,
+        ManifestErrorPolicy::Continue,
     )?;
     Ok(CollectedCheck {
         manifest_diagnostics: accumulator.manifest_diagnostics,
@@ -539,7 +539,12 @@ fn collect_check_diagnostics(
         cmd,
         output,
         Some(accumulator),
-        &ManifestDiagnostics::new(&cmd.build_flags, sources.as_ref(), &collect, policy),
+        &ManifestDiagnostics::collecting(
+            Some(&cmd.build_flags),
+            sources.as_ref(),
+            &collect,
+            policy,
+        ),
     );
     accumulator.manifest_diagnostics = records.into_inner().unwrap();
     accumulator.manifest_diagnostics.sort_by(|a, b| {
@@ -580,7 +585,7 @@ fn run_check_json(
         &json_cmd,
         output,
         &mut accumulator,
-        ManifestErrorPolicy::StopBeforeBuild,
+        ManifestErrorPolicy::StopAfterPhase,
     );
     let mut field_errors = Vec::new();
     let exit_code = match result {
@@ -644,19 +649,12 @@ pub(super) fn run_check(
     cmd: &CheckSubcommand,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
-    let destination = CommandDiagnostics::Build(output, &cmd.build_flags);
-    let emit = |warning, level| destination.emit(&warning, level);
     run_check_impl(
         cli,
         cmd,
         output,
         None,
-        &ManifestDiagnostics::new(
-            &cmd.build_flags,
-            destination.sources(),
-            &emit,
-            ManifestErrorPolicy::StopBeforeBuild,
-        ),
+        &ManifestDiagnostics::rendered(output, Some(&cmd.build_flags)),
     )
 }
 
@@ -684,10 +682,12 @@ fn run_check_impl(
                 args: vec![],
             },
             &fmt_output,
-            &moonutil::diagnostic::WithManifestSources {
-                sources: reporter.sources(),
-                reporter: &moonutil::diagnostic::IgnoreDiagnostics,
-            },
+            &ManifestDiagnostics::collecting(
+                None,
+                reporter.sources(),
+                &|_, _| Ok(()),
+                ManifestErrorPolicy::Continue,
+            ),
         )?;
         if fmt_exit_code != 0 {
             user_log.warn("formatting code failed");

@@ -32,7 +32,7 @@ use moonbuild_rupes_recta::{
 use mooncake::pkg::tree::ResolvedTree;
 use moonutil::{
     command_output::CommandOutput,
-    diagnostic::{DiagnosticReporter, ManifestWarning},
+    diagnostic::ManifestWarning,
     project::PackageDirs,
     resolution::{ModuleDependencyGraph, ModuleId, ModuleSourceKind},
     target::TargetBackend,
@@ -42,7 +42,7 @@ use serde::Serialize;
 
 use super::{
     deps::require_selected_module,
-    diagnostic::CommandDiagnostics,
+    diagnostic::{ManifestDiagnostics, ManifestErrorPolicy, ReportedManifestError},
     invocation::{JsonCommand, JsonCommandOutcome},
 };
 
@@ -109,7 +109,7 @@ pub(super) fn tree_cli(
             &cli,
             cmd.target,
             output.user_log(),
-            &CommandDiagnostics::Terminal(output),
+            &ManifestDiagnostics::rendered(output, None),
         )?;
         render_package_tree(&tree, dedupe)
     } else {
@@ -149,11 +149,12 @@ fn resolve_selected_package_graph(
     cli: &UniversalFlags,
     target: Option<TargetBackend>,
     user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<ResolvedPackageTree> {
     let (module_dir, dirs) = selected_tree_project(cli, user_log)?;
     let preparation_config = ProjectPreparationConfig::new(false, false);
-    let discovered = sync_and_discover_project(&preparation_config, &dirs, user_log, reporter)?;
+    let discovery = sync_and_discover_project(&preparation_config, &dirs, user_log, reporter);
+    let discovered = reporter.finish(discovery)?;
     let selected_module = discovered
         .local_modules()
         .iter()
@@ -168,7 +169,8 @@ fn resolve_selected_package_graph(
     let target = target
         .or(discovered.module_info(selected_module).preferred_target)
         .unwrap_or_default();
-    let project = discovered.resolve_packages(&[target], user_log, reporter)?;
+    let resolution = discovered.resolve_packages(&[target], user_log, reporter);
+    let project = reporter.finish(resolution.map_err(Into::into))?;
     Ok(ResolvedPackageTree {
         project,
         selected_module,
@@ -183,22 +185,37 @@ fn run_tree_json(
 ) -> TreeJsonOutcome {
     let user_log = output.user_log();
     if cmd.package {
+        // Package-tree JSON carries manifest errors in its existing `error`
+        // field. Keep all promoted warnings without interrupting resolution.
+        let errors = std::sync::Mutex::new(Vec::new());
+        let collect = |diagnostic: ManifestWarning, level| {
+            if level == log::Level::Error {
+                errors.lock().unwrap().push(diagnostic.message);
+            } else {
+                user_log.warn(diagnostic.message);
+            }
+            Ok(())
+        };
         TreeJsonOutcome::package(
             resolve_selected_package_graph(
                 cli,
                 cmd.target,
                 user_log,
-                &|diagnostic: ManifestWarning| {
-                    match super::diagnostic::warning_level(&diagnostic, None) {
-                        Some(log::Level::Error) => anyhow::bail!(diagnostic.message),
-                        Some(_) => user_log.warn(diagnostic.message),
-                        None => (),
-                    }
-                    Ok(())
-                },
+                &ManifestDiagnostics::collecting(
+                    None,
+                    None,
+                    &collect,
+                    ManifestErrorPolicy::StopAfterPhase,
+                ),
             )
             .map(Box::new)
-            .map_err(|error| format!("{error:#}")),
+            .map_err(|error| {
+                let mut errors = errors.into_inner().unwrap();
+                if !error.is::<ReportedManifestError>() {
+                    errors.push(format!("{error:#}"));
+                }
+                errors.join("\n")
+            }),
             cmd.target,
         )
     } else {

@@ -37,7 +37,7 @@ use moonutil::{
 
 use super::{
     BuildFlags,
-    diagnostic::CommandDiagnostics,
+    diagnostic::ManifestDiagnostics,
     selection::{
         canonicalize_with_filename, filter_pkg_by_dir, format_supported_backends,
         match_packages_with_fuzzy, package_supports_backend, select_packages,
@@ -264,12 +264,10 @@ pub(super) fn run_info(
     let build_flags = BuildFlags::default();
     let preparation_config =
         ProjectPreparationConfig::new(cmd.auto_sync_flags.frozen, build_flags.enable_coverage);
-    let discovered = sync_and_discover_project(
-        &preparation_config,
-        &dirs,
-        output.user_log(),
-        &CommandDiagnostics::Terminal(output),
-    )?;
+    let diagnostics = ManifestDiagnostics::rendered(output, None);
+    let discovery =
+        sync_and_discover_project(&preparation_config, &dirs, output.user_log(), &diagnostics);
+    let discovered = diagnostics.finish(discovery)?;
     let selection = PackageSelection::new(&cmd, &discovered, output.user_log())?;
 
     let requested_targets = cmd
@@ -287,11 +285,8 @@ pub(super) fn run_info(
         .iter()
         .map(|configuration| configuration.backend)
         .collect::<Vec<_>>();
-    let resolved_project = discovered.resolve_packages(
-        &target_backends,
-        output.user_log(),
-        &CommandDiagnostics::Terminal(output),
-    )?;
+    let resolution = discovered.resolve_packages(&target_backends, output.user_log(), &diagnostics);
+    let resolved_project = diagnostics.finish(resolution.map_err(Into::into))?;
     std::fs::create_dir_all(target_dir)?;
     let session = BuildSession::new(target_dir, false, output.user_log())?;
 

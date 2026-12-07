@@ -16,7 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use crate::cli::diagnostic::CommandDiagnostics;
+use crate::cli::diagnostic::ManifestDiagnostics;
 use moonbuild::execution::{BuildConfig, BuildInput};
 use std::{collections::HashSet, path::PathBuf};
 
@@ -24,9 +24,7 @@ use anyhow::Context;
 use moonbuild_rupes_recta::fmt::{
     FmtConfig, build_execution_plan_for_fmt, build_execution_plan_for_fmt_file,
 };
-use moonutil::{
-    command_output::CommandOutput, diagnostic::DiagnosticReporter, path_normalizer::PathNormalizer,
-};
+use moonutil::{command_output::CommandOutput, path_normalizer::PathNormalizer};
 
 use super::selection::select_fmt_packages;
 
@@ -65,14 +63,19 @@ pub(super) fn run_fmt(
     cmd: FmtSubcommand,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
-    run_fmt_with_reporter(cli, cmd, output, &CommandDiagnostics::Terminal(output))
+    run_fmt_with_reporter(
+        cli,
+        cmd,
+        output,
+        &ManifestDiagnostics::rendered(output, None),
+    )
 }
 
 pub(super) fn run_fmt_with_reporter(
     cli: &UniversalFlags,
     cmd: FmtSubcommand,
     output: &CommandOutput,
-    reporter: &dyn DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<i32> {
     let user_log = output.user_log();
     let fmt_config = FmtConfig {
@@ -127,13 +130,14 @@ pub(super) fn run_fmt_with_reporter(
             .query(cli.workspace_env.clone())?
             .select(user_log)?
             .package_dirs()?;
-        let resolved = moonbuild_rupes_recta::discover::discover_for_fmt(
+        let discovery = moonbuild_rupes_recta::discover::discover_for_fmt(
             &dirs.source_dir,
             &dirs.project_manifest,
             user_log,
             reporter,
         )
-        .context("Failed to discover project for formatting")?;
+        .context("Failed to discover project for formatting");
+        let resolved = reporter.finish(discovery)?;
         let selected_packages = select_fmt_packages(&resolved, &package_paths, user_log)?
             .into_iter()
             .map(|(_, pkg_id)| pkg_id)

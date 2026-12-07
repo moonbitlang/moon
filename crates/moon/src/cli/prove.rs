@@ -44,7 +44,7 @@ use tracing::instrument;
 
 use super::{
     BuildFlags,
-    diagnostic::CommandDiagnostics,
+    diagnostic::ManifestDiagnostics,
     selection::{
         canonicalize_with_filename, ensure_package_supports_backend, filter_pkg_by_dir,
         package_supports_backend,
@@ -167,12 +167,14 @@ pub(super) fn run_prove(
         build_flags.enable_coverage,
     )
     .with_jobs(build_flags.jobs);
-    let discovered = moonbuild::prepare::sync_and_discover_project(
+    let diagnostics = ManifestDiagnostics::rendered(output, Some(&build_flags));
+    let discovery = moonbuild::prepare::sync_and_discover_project(
         &preparation_config,
         &dirs,
         user_log,
-        &CommandDiagnostics::Build(output, &build_flags),
-    )?;
+        &diagnostics,
+    );
+    let discovered = diagnostics.finish(discovery)?;
     let target_backend =
         super::selection::local_modules_preferred_target(&discovered, user_log).unwrap_or_default();
     let intent = calc_user_intent(
@@ -183,11 +185,8 @@ pub(super) fn run_prove(
         user_log,
     )?;
     let configuration = build_flags.configuration(target_backend, RunMode::Prove)?;
-    let resolved_project = discovered.resolve_packages(
-        &[configuration.backend],
-        user_log,
-        &CommandDiagnostics::Build(output, &build_flags),
-    )?;
+    let resolution = discovered.resolve_packages(&[configuration.backend], user_log, &diagnostics);
+    let resolved_project = diagnostics.finish(resolution.map_err(Into::into))?;
     // Hold the target lock through both preparation and proof execution.
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
 

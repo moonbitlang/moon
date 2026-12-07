@@ -46,6 +46,69 @@ fn build_commands_finish_manifest_diagnostics_before_stopping() {
 }
 
 #[test]
+fn terminal_commands_finish_manifest_diagnostics_before_side_effects() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        "warnings = \"@27\"\noptions(is_main: true, link: true)\n",
+    )
+    .unwrap();
+    let source = "fn main{println(\"hello\")}\n";
+    std::fs::write(dir.join("main.mbt"), source).unwrap();
+    for args in [
+        &["fmt"][..],
+        &["info"][..],
+        &["doc"][..],
+        &["tree", "--package"][..],
+    ] {
+        moon_cmd(&dir)
+            .args(args)
+            .arg("--quiet")
+            .assert()
+            .code(1)
+            .stdout_eq("")
+            .stderr_eq(snapbox::str![[r#"
+Error: [0027]
+   ╭─[ [..]moon.pkg:2:9 ]
+   │
+ 2 │ options(is_main: true, link: true)
+   │         ───┬───[..]
+   │            ╰───── `is-main: true` is deprecated; use `pkgtype(kind: "executable")` instead.
+───╯
+Error: [0027]
+   ╭─[ [..]moon.pkg:2:24 ]
+   │
+ 2 │ options(is_main: true, link: true)
+   │                        ──┬─[..]
+   │                          ╰─── `link: true` is deprecated; remove it from executable packages.
+───╯
+
+"#]]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("main.mbt")).unwrap(),
+            source
+        );
+        assert!(!dir.join("pkg.generated.mbti").exists());
+    }
+    // The aggregate format preserves errors in its existing field, including
+    // every promoted warning, without producing a partial dependency tree.
+    let output = moon_cmd(&dir)
+        .args(["tree", "--package", "--json", "--quiet"])
+        .assert()
+        .failure()
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["status"], "failure");
+    assert_eq!(
+        report["error"],
+        "`is-main: true` is deprecated; use `pkgtype(kind: \"executable\")` instead.\n`link: true` is deprecated; remove it from executable packages."
+    );
+    assert_eq!(report["logs"], serde_json::json!([]));
+    assert_eq!(report["nodes"], serde_json::json!([]));
+}
+
+#[test]
 fn denied_manifest_warnings_are_all_reported_before_stopping_check() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
@@ -99,9 +162,16 @@ fn denied_package_warning_does_not_hide_a_resolution_error() {
     }
     // Resolution discovers both the implicit blackbox alias warning and the
     // conflicting @x imports. Promoting the former must not replace the latter.
-    for format in ["--json", "--output-json"] {
+    for (command, format) in [
+        ("check", "--json"),
+        ("check", "--output-json"),
+        ("build", "--output-json"),
+        ("test", "--output-json"),
+        ("bench", "--output-json"),
+        ("bundle", "--output-json"),
+    ] {
         let output = moon_cmd(&dir)
-            .args(["check", format, "--quiet", "--deny-warn", "--target", "js"])
+            .args([command, format, "--quiet", "--deny-warn", "--target", "js"])
             .assert()
             .code(1)
             .stderr_eq("");
@@ -126,6 +196,27 @@ fn denied_package_warning_does_not_hide_a_resolution_error() {
         codes.sort_unstable();
         assert_eq!(codes, [29, 4192]);
     }
+
+    // Tree's aggregate JSON has no diagnostic array: both messages must survive
+    // in its error field even when resolution itself fails.
+    std::fs::write(
+        dir.join("moon.mod"),
+        "name = \"test/diagnostics\"\nwarnings = \"@29\"\n",
+    )
+    .unwrap();
+    let output = moon_cmd(&dir)
+        .args(["tree", "--package", "--json", "--quiet", "--target", "js"])
+        .assert()
+        .failure()
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    let error = report["error"].as_str().unwrap();
+    assert!(error.starts_with(
+        "Blackbox tests implicitly import `test/diagnostics/app` as `@app`. Give `test/diagnostics/other/app` a different alias.\n"
+    ));
+    assert!(error.contains("Conflicting import alias:"));
+    assert_eq!(report["logs"], serde_json::json!([]));
+    assert_eq!(report["nodes"], serde_json::json!([]));
 }
 
 #[test]

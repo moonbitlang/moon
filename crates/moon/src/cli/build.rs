@@ -16,7 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use crate::cli::diagnostic::CommandDiagnostics;
+use crate::cli::diagnostic::ManifestDiagnostics;
 mod selection;
 
 use crate::cli::target::lower_surface_targets;
@@ -152,14 +152,16 @@ fn run_build_for_single_file_rr(
         resolve_cache_root(CacheKind::DependencySources)
             .context("Failed to resolve the module dependency graph")?,
     );
-    let (discovered, backend) = moonbuild::prepare::discover_single_file_project(
+    let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
+    let discovery = moonbuild::prepare::discover_single_file_project(
         &preparation_config,
         dirs,
         single_file_path,
         true,
         user_log,
-        &CommandDiagnostics::Build(output, &cmd.build_flags),
-    )?;
+        &diagnostics,
+    );
+    let (discovered, backend) = diagnostics.finish(discovery.map_err(Into::into))?;
     let target_backends = super::selection::single_file_target_backends(
         &discovered,
         selected_target_backends,
@@ -170,11 +172,8 @@ fn run_build_for_single_file_rr(
         .iter()
         .map(|&backend| cmd.build_flags.configuration(backend, RunMode::Build))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let resolved = discovered.resolve_packages(
-        &target_backends,
-        user_log,
-        &CommandDiagnostics::Build(output, &cmd.build_flags),
-    )?;
+    let resolution = discovered.resolve_packages(&target_backends, user_log, &diagnostics);
+    let resolved = diagnostics.finish(resolution.map_err(Into::into))?;
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
 
@@ -244,12 +243,14 @@ fn sync_and_discover_build_project(
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs);
-    moonbuild::prepare::sync_and_discover_project(
+    let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
+    let discovery = moonbuild::prepare::sync_and_discover_project(
         &preparation_config,
         dirs,
         output.user_log(),
-        &CommandDiagnostics::Build(output, &cmd.build_flags),
-    )
+        &diagnostics,
+    );
+    diagnostics.finish(discovery)
 }
 
 /// Run the build routine in RR backend
@@ -308,7 +309,7 @@ fn run_build_rr_from_discovered(
         cmd,
         selected_target_backends,
         discovered,
-        &CommandDiagnostics::Build(output, &cmd.build_flags),
+        &ManifestDiagnostics::rendered(output, Some(&cmd.build_flags)),
     )?;
 
     if planned_runs.is_empty() {
@@ -477,7 +478,7 @@ pub(super) fn plan_build_rr_from_discovered(
     cmd: &BuildSubcommand,
     selected_target_backends: &[TargetBackend],
     discovered: moonbuild_rupes_recta::DiscoveredProject,
-    reporter: &dyn moonutil::diagnostic::DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<Vec<(BuildMeta, BuildInput)>> {
     let user_log = session.user_log();
     let requests =
@@ -490,7 +491,8 @@ pub(super) fn plan_build_rr_from_discovered(
         .iter()
         .map(|configuration| configuration.backend)
         .collect::<Vec<_>>();
-    let resolved_project = discovered.resolve_packages(&target_backends, user_log, reporter)?;
+    let resolution = discovered.resolve_packages(&target_backends, user_log, reporter);
+    let resolved_project = reporter.finish(resolution.map_err(Into::into))?;
     requests
         .into_iter()
         .zip(configurations)

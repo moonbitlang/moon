@@ -17,7 +17,7 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use crate::cli::UniversalFlags;
-use crate::cli::diagnostic::CommandDiagnostics;
+use crate::cli::diagnostic::ManifestDiagnostics;
 use anyhow::{Context, bail};
 use colored::Colorize;
 use moonbuild::compile::{BuildSession, MetadataOutput};
@@ -558,22 +558,21 @@ fn prepare_native_build(
         )
     })?;
     let preparation_config = ProjectPreparationConfig::new(false, false);
-    let discovered = moonbuild::prepare::sync_and_discover_project(
+    let diagnostics = ManifestDiagnostics::rendered(output, None);
+    let discovery = moonbuild::prepare::sync_and_discover_project(
         &preparation_config,
         &package_dirs,
         user_log,
-        &CommandDiagnostics::Terminal(output),
-    )?;
+        &diagnostics,
+    );
+    let discovered = diagnostics.finish(discovery)?;
     let configuration = moonbuild::compile::select_configuration(
         TargetBackend::Native,
         moonutil::cond_expr::OptLevel::Release,
         RunMode::Build,
     )?;
-    let resolved_project = discovered.resolve_packages(
-        &[configuration.backend],
-        user_log,
-        &CommandDiagnostics::Terminal(output),
-    )?;
+    let resolution = discovered.resolve_packages(&[configuration.backend], user_log, &diagnostics);
+    let resolved_project = diagnostics.finish(resolution.map_err(Into::into))?;
     let target_dir = package_dirs.target_dir;
 
     let main_module_id = resolved_project
