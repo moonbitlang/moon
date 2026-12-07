@@ -76,9 +76,7 @@ needs the generated driver, which a separate action renders from the same JSON.
    process with another. Cases that share a process share a runtime that the earlier
    ones have already warmed, grown and specialized, which makes a reported time depend
    on how many cases ran before it — around 10% on wasm-gc. `moon test` keeps one
-   invocation per test binary for ordinary cases. For native and LLVM, the runner waits
-   for every ordinary invocation on the selected backend to finish, then runs
-   each synchronous panic case in its own process using the same job limit.
+   invocation per test binary.
 5. Every invocation is launched through `run_one_test_executable`, which therefore
    starts a bench executable once per case. The runner:
    - Builds a backend-specific command (see below) and optionally prints it when
@@ -117,8 +115,7 @@ invocation fails, and stops launching queued invocations after shutdown is obser
 
 Collected test results are reported in invocation order, regardless of completion
 order. Output printed directly by test programs may interleave. Selected Target
-Backends execute one after another. The phase boundary for isolated native panics
-applies across all packages within one backend run.
+Backends execute one after another.
 
 The private `runtest::report` module owns per-test text and JSON output, including
 benchmark summary decoding and formatting. The runner owns test result data;
@@ -336,11 +333,8 @@ drivers additionally expand ranges into individual test entries, as before.
 ### Native and LLVM
 
 - The compiled executable is run directly.
-- Moon runs each selected synchronous test whose name starts with `panic` in a
-  fresh process. A matching start event followed by process termination counts
-  as a panic, including status zero or termination inside FFI. A normal return
-  or a raised error fails the expectation. Moon shows diagnostics from an
-  expected termination under `--verbose`.
+- Moon counts selected tests whose names start with `panic` as `unsupported`
+  before launching any test executable.
 - Direct callers of the executable select cases by file and index. A panic
   can terminate that process. Native profiling and benchmarks omit panic cases
   because their process exits are not graded by the test runner.
@@ -393,8 +387,8 @@ Filtering is handled by `TestFilter` (`runtest/filter.rs`). It stores allowed
   selection, so they produce no driver events. Snapshot promotion preserves
   the skip count from the original selection.
 - `--include-skipped` or an explicit index selects the marked test. Moon then
-  checks backend support and counts the outcome once. A marked synchronous
-  native panic test runs in isolation when explicitly selected.
+  checks backend support and counts the outcome once. A marked native panic
+  test counts as `skipped` by default and `unsupported` when explicitly selected.
 - The summary omits each of `skipped` and `unsupported` when its count is zero.
 
 By understanding the stages above you can reason about how a specific CLI invocation

@@ -16,8 +16,8 @@ Moon 会回退到生成 C 代码的方式。
 
 ## Panic 测试
 
-在 native 和 LLVM 后端，名称以 `panic` 开头的同步测试在测试体终止进程时通过。
-如果测试正常返回或抛出 MoonBit 错误（包括断言失败），用例就会失败。异步 panic 测试计为 `unsupported`。
+在 native 和 LLVM 后端，如果选中的测试名称以 `panic` 开头，`moon test` 会跳过测试体，
+并将该用例计为 `unsupported`。
 
 ## C 编译缓存
 

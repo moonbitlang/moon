@@ -1725,7 +1725,7 @@ fn print_test_artifacts(
             filter,
             include_skipped,
             bench,
-            crate::run::PanicTestSupport::for_test_run(build_meta.target_backend(), bench),
+            crate::run::PanicTestSupport::for_test_run(build_meta.target_backend()),
         )?
         .runnable;
         for invocation in invocations {
