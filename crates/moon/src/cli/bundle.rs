@@ -201,8 +201,8 @@ pub(super) fn plan_bundle_rr_from_discovered(
         .iter()
         .map(|&backend| cmd.build_flags.configuration(backend, RunMode::Bundle))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let resolution = discovered.resolve_packages(&target_backends, user_log, reporter);
-    let resolved_project = reporter.finish(resolution.map_err(Into::into))?;
+    let resolved_project =
+        reporter.finish_resolution(discovered.resolve_packages(&target_backends), user_log)?;
     configurations
         .into_iter()
         .map(|configuration| {

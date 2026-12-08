@@ -18,13 +18,15 @@
 
 #![allow(clippy::disallowed_methods)] // These tests exercise manifest discovery.
 
-use moonbuild_rupes_recta::{DiscoveryConfig, discover_synced_project};
+use moonbuild_rupes_recta::{
+    DiscoveryConfig, discover_synced_project, pkg_solve::PackageWarning, resolve::PackageResolution,
+};
 use moonutil::{
     diagnostic::IgnoreDiagnostics,
     manifest::read_module_desc_file_in_dir,
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSource, ResolvedModule},
     target::TargetBackend::{self, Js, Native},
-    user_log::{UserLog, UserLogEntryLevel},
+    user_log::UserLog,
 };
 
 fn warnings(packages: &[(&str, &str)], backends: &[TargetBackend]) -> Vec<String> {
@@ -44,25 +46,41 @@ fn warnings(packages: &[(&str, &str)], backends: &[TargetBackend]) -> Vec<String
     let (module_graph, mid) = ModuleDependencyGraph::only_one_module(source, module);
     let mut module_dirs = DirSyncResult::new();
     module_dirs.insert(mid, dir.path().to_owned());
-    let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
+    let log = UserLog::new(log::LevelFilter::Warn);
     let config = DiscoveryConfig::default();
-    discover_synced_project(
+    let resolution = discover_synced_project(
         &config,
         (module_graph, module_dirs),
         &log,
         &IgnoreDiagnostics,
     )
     .unwrap()
-    .resolve_packages(backends, &log, &IgnoreDiagnostics)
-    .unwrap();
-    capture
-        .take()
-        .into_iter()
-        .map(|entry| {
-            assert!(matches!(entry.level, UserLogEntryLevel::Warning));
-            entry.message
+    .resolve_packages(backends);
+    experimental_dependencies(resolution)
+}
+
+fn experimental_dependencies(resolution: PackageResolution) -> Vec<String> {
+    let packages = &resolution.discovered().pkg_dirs;
+    let dependencies = resolution
+        .warnings()
+        .iter()
+        .map(|warning| {
+            let PackageWarning::ExperimentalDependency {
+                importer,
+                dependency,
+            } = warning
+            else {
+                panic!("unexpected warning: {warning:?}");
+            };
+            format!(
+                "{} -> {}",
+                packages.fqn(*importer),
+                packages.fqn(*dependency)
+            )
         })
-        .collect()
+        .collect();
+    resolution.into_result().unwrap();
+    dependencies
 }
 
 #[test]
@@ -83,10 +101,7 @@ import { "example/experimental/unstable" @blackbox } for "test"
         );
         assert_eq!(
             messages,
-            [
-                "Package `example/experimental/app` depends on experimental package `example/experimental/unstable`. \
-Set `options(\"allow-experimental-packages\": [\"example/experimental/unstable\"])` in the importing package's moon.pkg to acknowledge this dependency."
-            ],
+            ["example/experimental/app -> example/experimental/unstable"],
             "{imports}"
         );
     }
@@ -129,9 +144,9 @@ import {{ "example/experimental/first" @renamed, "example/experimental/second", 
         );
         assert_eq!(messages.len(), expected_count, "{option}: {messages:?}");
         if expected_count == 1 {
-            assert!(
-                messages[0]
-                    .contains("depends on experimental package `example/experimental/second`")
+            assert_eq!(
+                messages,
+                ["example/experimental/app -> example/experimental/second"]
             );
         }
     }
@@ -166,8 +181,10 @@ fn experimental_status_and_allowances_do_not_propagate() {
             ],
             &[Native],
         );
-        assert_eq!(messages.len(), 1);
-        assert!(messages[0].starts_with("Package `example/experimental/wrapper` depends on"));
+        assert_eq!(
+            messages,
+            ["example/experimental/wrapper -> example/experimental/unstable"]
+        );
     }
     // Blackbox tests implicitly depend on their own source package.
     assert!(warnings(&[("unstable", "experimental = true")], &[Native]).is_empty());
@@ -223,30 +240,25 @@ fn experimental_warnings_only_report_imports_from_root_modules() {
             let mut module_dirs = DirSyncResult::new();
             module_dirs.insert(app_id, app_dir.clone());
             module_dirs.insert(dep_id, dep_dir.clone());
-            let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
+            let log = UserLog::new(log::LevelFilter::Warn);
             let config = DiscoveryConfig::default();
-            discover_synced_project(
+            let resolution = discover_synced_project(
                 &config,
                 (module_graph, module_dirs),
                 &log,
                 &IgnoreDiagnostics,
             )
             .unwrap()
-            .resolve_packages(TargetBackend::all(), &log, &IgnoreDiagnostics)
-            .unwrap();
-            let mut messages: Vec<_> = capture
-                .take()
-                .into_iter()
-                .map(|entry| entry.message)
-                .collect();
+            .resolve_packages(TargetBackend::all());
+            let mut messages = experimental_dependencies(resolution);
             messages.sort();
 
             let mut expected = Vec::new();
             if imported_package == "unstable" {
-                expected.push("Package `example/app` depends on experimental package `example/dep/unstable`. Set `options(\"allow-experimental-packages\": [\"example/dep/unstable\"])` in the importing package's moon.pkg to acknowledge this dependency.");
+                expected.push("example/app -> example/dep/unstable");
             }
             if workspace_member {
-                expected.push("Package `example/dep/wrapper` depends on experimental package `example/dep/unstable`. Set `options(\"allow-experimental-packages\": [\"example/dep/unstable\"])` in the importing package's moon.pkg to acknowledge this dependency.");
+                expected.push("example/dep/wrapper -> example/dep/unstable");
             }
             assert_eq!(
                 messages, expected,

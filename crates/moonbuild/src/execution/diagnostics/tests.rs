@@ -147,13 +147,15 @@ fn composed_build_input() -> BuildInput {
     let mut dirs = DirSyncResult::default();
     dirs.insert(module_id, dir.path().to_owned());
     let user_log = UserLog::new(user_log_level(false, true));
-    let resolved = moonbuild_rupes_recta::prepare_synced_project(
+    let resolved = moonbuild_rupes_recta::discover_synced_project(
         &DiscoveryConfig::default(),
         (modules, dirs),
-        &[TargetBackend::WasmGC, TargetBackend::Js],
         &user_log,
         &IgnoreDiagnostics,
     )
+    .unwrap()
+    .resolve_packages(&[TargetBackend::WasmGC, TargetBackend::Js])
+    .into_result()
     .unwrap();
     let package = resolved
         .pkg_dirs

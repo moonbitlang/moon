@@ -285,8 +285,10 @@ pub(super) fn run_info(
         .iter()
         .map(|configuration| configuration.backend)
         .collect::<Vec<_>>();
-    let resolution = discovered.resolve_packages(&target_backends, output.user_log(), &diagnostics);
-    let resolved_project = diagnostics.finish(resolution.map_err(Into::into))?;
+    let resolved_project = diagnostics.finish_resolution(
+        discovered.resolve_packages(&target_backends),
+        output.user_log(),
+    )?;
     std::fs::create_dir_all(target_dir)?;
     let session = BuildSession::new(target_dir, false, output.user_log())?;
 

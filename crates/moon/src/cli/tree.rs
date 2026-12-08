@@ -169,8 +169,7 @@ fn resolve_selected_package_graph(
     let target = target
         .or(discovered.module_info(selected_module).preferred_target)
         .unwrap_or_default();
-    let resolution = discovered.resolve_packages(&[target], user_log, reporter);
-    let project = reporter.finish(resolution.map_err(Into::into))?;
+    let project = reporter.finish_resolution(discovered.resolve_packages(&[target]), user_log)?;
     Ok(ResolvedPackageTree {
         project,
         selected_module,

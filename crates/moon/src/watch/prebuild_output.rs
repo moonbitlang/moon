@@ -110,11 +110,8 @@ name = "user/empty"
             sync_and_discover_project(&preparation_config, &dirs, &user_log, &IgnoreDiagnostics)
                 .unwrap();
         let resolved = discovered
-            .resolve_packages(
-                moonutil::target::TargetBackend::all(),
-                &user_log,
-                &IgnoreDiagnostics,
-            )
+            .resolve_packages(moonutil::target::TargetBackend::all())
+            .into_result()
             .unwrap();
 
         let watch_paths = rr_get_prebuild_watch_paths(&resolved);
@@ -166,11 +163,8 @@ dev_build(
             sync_and_discover_project(&preparation_config, &dirs, &user_log, &IgnoreDiagnostics)
                 .unwrap();
         let resolved = discovered
-            .resolve_packages(
-                moonutil::target::TargetBackend::all(),
-                &user_log,
-                &IgnoreDiagnostics,
-            )
+            .resolve_packages(moonutil::target::TargetBackend::all())
+            .into_result()
             .unwrap();
 
         let watch_paths = rr_get_prebuild_watch_paths(&resolved);

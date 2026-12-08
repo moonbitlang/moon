@@ -26,9 +26,10 @@
     modules and exposes the individual compilation stages:
 
     - [`resolve`] discovers packages in supplied modules as [`DiscoveredProject`], then
-      resolves the requested target backends. [`ResolvedProject`] contains complete
-      [`pkg_solve::PackageRelations`] for each requested backend. Any resolution
-      failure is returned immediately.
+      resolves the requested target backends. [`resolve::PackageResolution`] retains
+      domain warnings and their declaration context on success and failure. Only
+      a successful attempt produces a [`ResolvedProject`] with complete
+      [`pkg_solve::PackageRelations`] for each requested backend.
 
     - [`build_plan`] converts requested artifacts into a semantic Build Plan.
       After orchestration prepares the required external inputs, [`build_lower`]
@@ -124,7 +125,4 @@ pub mod util;
 
 // Reexports
 pub use compile::{BuildConfiguration, CompileConfig, RunMode};
-pub use resolve::{
-    DiscoveredProject, DiscoveryConfig, ResolvedProject, discover_synced_project,
-    prepare_synced_project,
-};
+pub use resolve::{DiscoveredProject, DiscoveryConfig, ResolvedProject, discover_synced_project};

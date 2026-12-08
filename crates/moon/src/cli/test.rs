@@ -603,8 +603,8 @@ fn run_test_in_single_file_rr(
         .map(|&backend| build_flags.configuration(backend, RunMode::Test))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let diagnostics = ManifestDiagnostics::rendered(output, Some(&build_flags));
-    let resolution = discovered.resolve_packages(&target_backends, user_log, &diagnostics);
-    let resolved = diagnostics.finish(resolution.map_err(Into::into))?;
+    let resolved =
+        diagnostics.finish_resolution(discovered.resolve_packages(&target_backends), user_log)?;
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
     let pkg = super::selection::local_packages(&resolved)
@@ -796,8 +796,8 @@ pub(super) fn plan_test_or_bench_rr_from_discovered(
         .iter()
         .map(|configuration| configuration.backend)
         .collect::<Vec<_>>();
-    let resolution = discovered.resolve_packages(&target_backends, user_log, reporter);
-    let resolved_project = reporter.finish(resolution.map_err(Into::into))?;
+    let resolved_project =
+        reporter.finish_resolution(discovered.resolve_packages(&target_backends), user_log)?;
     selections
         .into_iter()
         .zip(configurations)

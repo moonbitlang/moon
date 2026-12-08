@@ -641,9 +641,7 @@ mod tests {
     use super::{fuzzy_match, select_supported_packages};
     use log::LevelFilter;
     use moonbuild::prepare::ProjectPreparationConfig;
-    use moonbuild_rupes_recta::{
-        DiscoveredProject, pkg_solve::PackageResolutionError, resolve::ProjectResolutionError,
-    };
+    use moonbuild_rupes_recta::{DiscoveredProject, pkg_solve::PackageResolutionError};
     use moonutil::diagnostic::IgnoreDiagnostics;
     use moonutil::{
         constants::{MOON_MOD, MOON_PKG, MOON_WORK},
@@ -749,14 +747,12 @@ pkgtype(kind: "executable")"#,
             "test/app/main"
         );
 
-        let ProjectResolutionError::PackageResolutionError(error) = discovered
-            .resolve_packages(&[TargetBackend::default()], &user_log, &IgnoreDiagnostics)
-            .unwrap_err()
-        else {
-            panic!("missing imports must be reported during package solving");
-        };
+        let error = discovered
+            .resolve_packages(&[TargetBackend::default()])
+            .into_result()
+            .unwrap_err();
         assert!(matches!(
-            *error,
+            error,
             PackageResolutionError::ImportNotFound { import, .. } if import == "test/app/missing"
         ));
     }

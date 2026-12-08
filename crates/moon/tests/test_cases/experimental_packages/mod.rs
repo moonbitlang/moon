@@ -8,6 +8,7 @@ fn experimental_package_warnings_reach_build_commands() {
     for args in [
         vec!["check", "--target", "all", "--dry-run"],
         vec!["build", "--dry-run"],
+        vec!["build", "--dry-run", "--deny-warn"],
         vec!["test", "--dry-run"],
         vec!["run", "app", "--dry-run"],
     ] {

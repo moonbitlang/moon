@@ -88,7 +88,7 @@ pub struct PackageRelations {
 /// Nonfatal problems found while resolving package relationships.
 /// Package identities refer to the declarations supplied to the solver.
 #[derive(Debug)]
-pub(crate) enum PackageWarning {
+pub enum PackageWarning {
     ImplicitBlackboxAlias {
         importer: PackageId,
         dependency: PackageId,

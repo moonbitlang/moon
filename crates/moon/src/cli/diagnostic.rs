@@ -21,7 +21,9 @@ use std::io::{self, IsTerminal};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use moonbuild::execution::{JsonBuildDiagnostic, OutputStyle, render_manifest_warning};
-use moonbuild_rupes_recta::{pkg_solve::PackageResolutionError, resolve::ProjectResolutionError};
+use moonbuild_rupes_recta::{
+    ResolvedProject, pkg_solve::PackageResolutionError, resolve::PackageResolution,
+};
 use moonutil::{
     command_output::CommandOutput,
     diagnostic::{
@@ -29,6 +31,7 @@ use moonutil::{
         ManifestWarning, UNUSED_PACKAGE,
     },
     manifest::{ManifestFieldError, ManifestFieldLabel},
+    user_log::UserLog,
 };
 
 use super::BuildFlags;
@@ -47,13 +50,10 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
             other_errors: Vec::new(),
         });
     }
-    let ProjectResolutionError::PackageResolutionError(resolution) = error
+    let resolution = error
         .chain()
-        .find_map(|cause| cause.downcast_ref::<ProjectResolutionError>())?
-    else {
-        return None;
-    };
-    let errors = match resolution.as_ref() {
+        .find_map(|cause| cause.downcast_ref::<PackageResolutionError>())?;
+    let errors = match resolution {
         PackageResolutionError::Multiple(group) => group.0.as_slice(),
         single => std::slice::from_ref(single),
     };
@@ -129,6 +129,7 @@ pub(super) struct ManifestDiagnostics<'a> {
     denied: AtomicBool,
 }
 
+#[derive(Clone, Copy)]
 enum ManifestDestination<'a> {
     Render(&'a CommandOutput),
     Collect(&'a (dyn Fn(ManifestWarning, log::Level) -> anyhow::Result<()> + Sync)),
@@ -161,9 +162,31 @@ impl<'a> ManifestDiagnostics<'a> {
         }
     }
 
+    /// Handle one complete resolution attempt. Its warnings are delivered before
+    /// selecting the phase error or applying command policy. The attempt's status
+    /// stays local, including when diagnostic delivery fails.
+    pub(super) fn finish_resolution(
+        &self,
+        resolution: PackageResolution,
+        user_log: &UserLog,
+    ) -> anyhow::Result<ResolvedProject> {
+        let phase = Self {
+            flags: self.flags,
+            sources: self.sources,
+            destination: self.destination,
+            policy: self.policy,
+            denied: AtomicBool::new(false),
+        };
+        phase.finish(moonbuild::prepare::report_package_resolution(
+            resolution, user_log, &phase,
+        ))
+    }
+
     /// Preserve the phase's own error, including errors discovered alongside
     /// warnings. Consume its policy state even on failure so watch can retry.
     /// The caller must have joined any parallel diagnostic producers first.
+    // TODO: Give discovery its own attempt-scoped state when parsed manifest
+    // inputs stop belonging to the command's output. Resolution owns its batch.
     pub(super) fn finish<T>(&self, result: anyhow::Result<T>) -> anyhow::Result<T> {
         let denied = self.denied.swap(false, Ordering::Relaxed);
         let value = result?;

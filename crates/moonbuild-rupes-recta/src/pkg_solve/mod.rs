@@ -27,8 +27,7 @@ use log::info;
 use moonutil::{resolution::ModuleDependencyGraph, target::TargetBackend};
 use tracing::{Level, instrument};
 
-pub(crate) use model::PackageWarning;
-pub use model::{DepEdge, PackageRelations, PackageResolutionError};
+pub use model::{DepEdge, PackageRelations, PackageResolutionError, PackageWarning};
 use solve::solve_only;
 
 /// Resolve package imports and virtual-package references, validate their

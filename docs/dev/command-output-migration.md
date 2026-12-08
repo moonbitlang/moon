@@ -155,7 +155,6 @@ Blocked by: CO-6, CO-7
 
 - Give each check attempt ownership of its parsed manifest inputs, independently of output lifetime and format.
 - Remove output reconstruction in nested operations such as standalone builds and check's formatting pass. Keep output setup at the invocation owner.
-- Let callers convert package warnings once RR project resolution exposes domain warnings independently of its reporter and User Log, including on failure. The package solver already produces domain warnings without either output interface.
 
 For each slice, preserve diagnostic identity, warning policy, output channels, and diagnostics collected before a failure. Do not merge domain warnings into a universal logging model.
 
