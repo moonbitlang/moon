@@ -54,7 +54,6 @@ pub(crate) struct StoreData {
     runtime: Runtime,
     termination_request: TerminationRequest,
     print: Utf16Writer,
-    exception_tag: Option<Tag>,
     wasi: crate::wasi::WasiContext,
     host_imports: host_imports::State,
     memory_sanitizer: crate::memory_sanitizer::MemorySanitizer,
@@ -147,7 +146,6 @@ impl Engine {
                 runtime,
                 termination_request: termination_request.clone(),
                 print: Utf16Writer::default(),
-                exception_tag: None,
                 wasi,
                 host_imports: host_imports::State::new(),
                 memory_sanitizer: memory_sanitizer.clone(),
@@ -328,25 +326,22 @@ fn linker_for_module(
                     },
                 )?;
             }
-            ("exception", "tag", ExternType::Tag(_)) => {
+            ("exception", "tag", ExternType::Tag(_))
+            | ("exception", "throw", ExternType::Func(_)) => {
+                // The host throws with this tag even when the guest only imports throw.
                 let ty = TagType::new(FuncType::new(engine, [], []));
                 let tag = Tag::new(&mut *store, &ty)?;
-                if store.data_mut().exception_tag.replace(tag).is_some() {
-                    wt::bail!("duplicate `exception.tag` import");
-                }
                 linker.define(&mut *store, "exception", "tag", tag)?;
-            }
-            ("exception", "throw", ExternType::Func(_)) => {
-                linker.func_wrap("exception", "throw", |mut caller: Caller<'_, StoreData>| {
-                    let tag = caller
-                        .data()
-                        .exception_tag
-                        .ok_or_else(|| wt::format_err!("missing `exception.tag` import"))?;
-                    let exception_type = ExnType::from_tag_type(&tag.ty(caller.as_context()))?;
-                    let allocator = ExnRefPre::new(&mut caller, exception_type);
-                    let exception = ExnRef::new(&mut caller, &allocator, &tag, &[])?;
-                    caller.as_context_mut().throw::<()>(exception)
-                })?;
+                linker.func_wrap(
+                    "exception",
+                    "throw",
+                    move |mut caller: Caller<'_, StoreData>| {
+                        let exception_type = ExnType::from_tag_type(&tag.ty(caller.as_context()))?;
+                        let allocator = ExnRefPre::new(&mut caller, exception_type);
+                        let exception = ExnRef::new(&mut caller, &allocator, &tag, &[])?;
+                        caller.as_context_mut().throw::<()>(exception)
+                    },
+                )?;
             }
             (namespace, name, ty) => {
                 wt::bail!("unsupported Wasmtime import `{namespace}.{name}`: {ty:?}");
