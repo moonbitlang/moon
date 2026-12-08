@@ -17,9 +17,8 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use moonutil::manifest::{
-    read_dependency_module_manifest, read_module_manifest, warn_module_manifest,
+    module_manifest_warnings, read_dependency_module_manifest, read_module_manifest,
 };
-use moonutil::user_log::UserLog;
 
 #[test]
 fn module_target_aliases_reject_duplicate_declarations() {
@@ -126,9 +125,7 @@ rule(name: "generate", command: "echo", typo: true)
         std::fs::write(&path, source).unwrap();
         let (format, module) = read_module_manifest(dir.path(), true).unwrap();
         std::fs::remove_file(path).unwrap();
-        let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
-        warn_module_manifest(dir.path(), format, &module, &log);
-        let warnings = capture.take();
+        let warnings = module_manifest_warnings(dir.path(), format, &module);
         assert_eq!(warnings.len(), 5, "{warnings:?}");
         for key in [
             "future",
@@ -140,7 +137,7 @@ rule(name: "generate", command: "echo", typo: true)
             assert!(
                 warnings
                     .iter()
-                    .any(|warning| warning.message.contains(&format!("`{key}`"))),
+                    .any(|warning| warning.to_string().contains(&format!("`{key}`"))),
                 "{warnings:?}"
             );
         }

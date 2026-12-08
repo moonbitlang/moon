@@ -36,6 +36,7 @@ use moonutil::{
     manifest::preferred_manifest_in_dir,
     module_name::ModuleName,
     project::SourceTargetDirs,
+    user_log::UserLog,
 };
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -81,6 +82,7 @@ pub(super) fn run_prebuild_config(
     cx: &CompileConfig,
     jobs: usize,
     frozen: bool,
+    user_log: &UserLog,
 ) -> anyhow::Result<PrebuildOutput> {
     let environment: HashMap<String, String> = std::env::vars().collect();
     let build_dir = cx
@@ -95,9 +97,9 @@ pub(super) fn run_prebuild_config(
             .module_dirs
             .get(m)
             .expect("module not found");
-        let Some(prebuild) = &m_info.__moonbit_unstable_prebuild else {
+        if m_info.__moonbit_unstable_prebuild.is_none() {
             continue;
-        };
+        }
         // Keep generated files in caller-owned storage, separated by module and
         // the build configuration selected by the existing target layout.
         let module_hash = blake3::hash(m_dir.as_os_str().as_encoded_bytes()).to_hex();
@@ -116,7 +118,7 @@ pub(super) fn run_prebuild_config(
             },
         };
         let script_output =
-            run_build_script_for_module(resolved_project, m, input, prebuild, cx, jobs, frozen)
+            run_build_script_for_module(resolved_project, m, input, cx, jobs, frozen, user_log)
                 .with_context(|| {
                     format!("Failed to run prebuild script for module {}", m_info.name)
                 })?;
@@ -167,6 +169,7 @@ fn run_script_cmd(
     target_dir: &Path,
     frozen: bool,
     sources: Option<&moonutil::diagnostic::ManifestSources>,
+    user_log: &UserLog,
 ) -> anyhow::Result<Command> {
     if prebuild.ends_with(".js") || prebuild.ends_with(".cjs") || prebuild.ends_with(".mjs") {
         let Some(node) = moonutil::toolchain::BINARIES.node.as_ref() else {
@@ -199,7 +202,7 @@ fn run_script_cmd(
             target_dir: Some(target_dir.join("prebuild").join(script_id.as_str())),
         }
         .single_file_package_dirs(dir.join(prebuild))?;
-        let built = build_standalone_wasm(dirs, frozen, false, sources)?;
+        let built = build_standalone_wasm(dirs, frozen, false, sources, user_log)?;
         let mut cmd = Command::new(dunce::simplified(&moonutil::toolchain::BINARIES.moonrun));
         if let Some(policy) = &built.policy_source {
             cmd.arg("--policy").arg(dunce::simplified(policy));
@@ -223,11 +226,16 @@ fn run_build_script_for_module(
     project: &ResolvedProject,
     module_id: moonutil::resolution::ModuleId,
     input: BuildScriptEnvironment,
-    prebuild: &str,
     cx: &CompileConfig,
     jobs: usize,
     frozen: bool,
+    user_log: &UserLog,
 ) -> Result<BuildScriptOutput, anyhow::Error> {
+    let prebuild = project
+        .module_info(module_id)
+        .__moonbit_unstable_prebuild
+        .as_deref()
+        .expect("prebuild invocation requires a module build script");
     // TODO: This executes arbitrary scripts. It's essentially the same as
     // `build.rs` -- the user must check for the safeness of the build script
     // themselves.
@@ -250,6 +258,7 @@ fn run_build_script_for_module(
         target_dir,
         frozen,
         project.pkg_dirs.manifest_sources.as_ref(),
+        user_log,
     )?;
     let mut cmd = cmd
         .current_dir(dir)

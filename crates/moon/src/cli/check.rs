@@ -41,7 +41,6 @@ use crate::cli::UniversalFlags;
 use crate::cli::diagnostic::{ManifestDiagnostics, ManifestErrorPolicy};
 use crate::cli::target::lower_surface_targets;
 use anyhow::Context;
-use log::LevelFilter;
 use moonbuild::BuildMeta;
 use moonbuild::compile::{BuildRequest, BuildSession, MetadataOutput};
 use moonbuild::execution::{ActionFailureKind, BuildInput};
@@ -53,7 +52,7 @@ use moonbuild_rupes_recta::model::PackageId;
 use mooncake::cli::AutoSyncFlags;
 use moonutil::command_output::CommandOutput;
 use moonutil::constants::WATCH_MODE_DIR;
-use moonutil::diagnostic::{DiagnosticReporter, ManifestWarning};
+use moonutil::diagnostic::ManifestWarning;
 use moonutil::project::{PackageDirs, ProjectProbe};
 use moonutil::target::TargetBackend;
 use moonutil::user_log::{UserLog, UserLogCapture, UserLogEntry, UserLogEntryLevel};
@@ -666,34 +665,6 @@ fn run_check_impl(
     reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<i32> {
     let user_log = output.user_log();
-    if cmd.fmt {
-        let mut cli_for_fmt = cli.clone();
-        cli_for_fmt.quiet = true;
-        let fmt_output = CommandOutput::new(LevelFilter::Error);
-        // Check diagnoses the manifests during its own discovery with the requested
-        // warning policy and output mode. Formatting reads them only to plan its work.
-        let fmt_exit_code = crate::cli::fmt::run_fmt_with_reporter(
-            &cli_for_fmt,
-            crate::cli::FmtSubcommand {
-                check: false,
-                sort_input: false,
-                warn: true,
-                path: cmd.path.clone(),
-                args: vec![],
-            },
-            &fmt_output,
-            &ManifestDiagnostics::collecting(
-                None,
-                reporter.sources(),
-                &|_, _| Ok(()),
-                ManifestErrorPolicy::Continue,
-            ),
-        )?;
-        if fmt_exit_code != 0 {
-            user_log.warn("formatting code failed");
-        }
-    }
-
     let (mut dirs, single_file) = if let Some(path) =
         super::standalone_mbtx_path(&cmd.path, "moon check")?
     {
@@ -719,6 +690,12 @@ fn run_check_impl(
             },
         }
     };
+    if cmd.fmt {
+        let fmt_exit_code = super::fmt::check_formatting(cli, &cmd.path, &dirs, output, reporter)?;
+        if fmt_exit_code != 0 {
+            user_log.warn("formatting code failed");
+        }
+    }
     if let Some(selection) = json
         .as_deref_mut()
         .and_then(|json| json.source_selection.as_mut())

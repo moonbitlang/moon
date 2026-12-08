@@ -36,7 +36,6 @@ use crate::{
     module::ModuleValidationError,
     moon_pkg,
     target::TargetBackend,
-    user_log::UserLog,
 };
 
 mod package;
@@ -558,20 +557,6 @@ pub fn module_manifest_warnings(
         });
     }
     warnings
-}
-
-/// Report module notices for package-management callers.
-// TODO: Remove this adapter once package-management callers consume module
-// manifest warnings directly.
-pub fn warn_module_manifest(
-    dir: &Path,
-    format: ManifestFormat,
-    module: &MoonMod,
-    user_log: &UserLog,
-) {
-    for warning in module_manifest_warnings(dir, format, module) {
-        user_log.warn(warning.to_string());
-    }
 }
 
 /// Write a module manifest in the user-facing legacy JSON format.

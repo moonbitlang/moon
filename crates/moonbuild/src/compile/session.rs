@@ -186,6 +186,7 @@ impl BuildSession {
                 &cx,
                 resolve_parallelism(jobs),
                 frozen,
+                user_log,
             )?)
         } else {
             info!("Skipping prebuild configuration: no applicable scripts");

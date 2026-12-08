@@ -153,10 +153,7 @@ Blocked by: CO-6, CO-7
 
 ## Remaining Diagnostic Ownership Work
 
-- Remove the module-manifest output adapter after the two workspace-management
-  callers consume module warnings directly.
 - Give each check attempt ownership of its parsed manifest inputs, independently of output lifetime and format.
-- Remove output reconstruction in nested operations such as standalone builds and check's formatting pass. Keep output setup at the invocation owner.
 
 For each slice, preserve diagnostic identity, warning policy, output channels, and diagnostics collected before a failure. Do not merge domain warnings into a universal logging model.
 

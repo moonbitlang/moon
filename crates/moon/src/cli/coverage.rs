@@ -107,8 +107,7 @@ fn run_coverage_analyze(
         quiet: true, // Disable output for `moon test` on success
         ..cli.clone()
     };
-    let test_output = CommandOutput::new(test_cli.user_log_level());
-    run_test(test_cli, test_flags, &test_output)?;
+    run_test(test_cli, test_flags, output)?;
 
     let mut report_flags = CoverageReportSubcommand::default();
     report_flags.args.push("-f=simp_caret".into());

@@ -133,12 +133,21 @@ where
     I: IntoIterator,
     I::Item: AsRef<Path>,
 {
-    select_paths(paths, user_log, |dir| filter_pkg_by_dir(discovered, dir))
+    select_paths(
+        paths,
+        |path| {
+            user_log.info(format!(
+                "skipping path `{}` because it is not a package in the current work context.",
+                path.display()
+            ))
+        },
+        |dir| filter_pkg_by_dir(discovered, dir),
+    )
 }
 
 fn select_paths<I, F>(
     paths: I,
-    user_log: &UserLog,
+    mut skipped: impl FnMut(&Path),
     mut filter_pkg_by_dir: F,
 ) -> anyhow::Result<Vec<(PathBuf, PackageId)>>
 where
@@ -153,10 +162,7 @@ where
         let path = path.as_ref();
         let (dir, _) = canonicalize_with_filename(path)?;
         let Ok(pkg_id) = filter_pkg_by_dir(&dir) else {
-            user_log.info(format!(
-                "skipping path `{}` because it is not a package in the current work context.",
-                path.display()
-            ));
+            skipped(path);
             continue;
         };
         if seen.insert(pkg_id) {
@@ -614,13 +620,13 @@ where
 pub(super) fn select_fmt_packages<I>(
     project: &FmtProject,
     paths: I,
-    user_log: &UserLog,
+    skipped: impl FnMut(&Path),
 ) -> anyhow::Result<Vec<(PathBuf, PackageId)>>
 where
     I: IntoIterator,
     I::Item: AsRef<Path>,
 {
-    select_paths(paths, user_log, |dir| {
+    select_paths(paths, skipped, |dir| {
         project
             .package_roots()
             .find(|(_, root)| dunce::simplified(root) == dunce::simplified(dir))

@@ -34,7 +34,16 @@ fn test_check_fmt_skips_filtered_paths() {
     );
 
     let stderr = get_stderr(&dir, ["check", "cmd/main", "notes", "--fmt", "--verbose"]);
-    assert!(stderr.contains("skipping path `notes`"), "stderr: {stderr}");
+    assert_eq!(
+        stderr.matches("skipping path `notes`").count(),
+        1,
+        "check reports skipped paths once: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("Finished.").count(),
+        1,
+        "only check prints a completion summary: {stderr}"
+    );
 }
 
 #[test]

@@ -19,13 +19,12 @@
 use std::path::PathBuf;
 
 use moonutil::manifest::{
-    MoonMod, MoonModJSON, MoonModRule, convert_module_to_mod_json, read_module_desc_file_in_dir,
-    read_module_desc_file_in_dir_with_legacy, read_module_from_dsl, read_module_manifest,
-    warn_module_manifest, write_module_dsl_to_file,
+    MoonMod, MoonModJSON, MoonModRule, convert_module_to_mod_json, module_manifest_warnings,
+    read_module_desc_file_in_dir, read_module_desc_file_in_dir_with_legacy, read_module_from_dsl,
+    read_module_manifest, write_module_dsl_to_file,
 };
 use moonutil::package::SupportedTargetsConfig;
 use moonutil::target::TargetBackend;
-use moonutil::user_log::UserLog;
 use semver::Version;
 
 fn fixture_dir(name: &str) -> PathBuf {
@@ -233,7 +232,6 @@ fn read_module_desc_prefers_dsl() {
 
 #[test]
 fn module_manifest_only_warns_when_both_formats_exist() {
-    let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
     for (fixture, warnings) in [
         ("module_legacy_only", 0),
         ("module_both", 1),
@@ -241,12 +239,11 @@ fn module_manifest_only_warns_when_both_formats_exist() {
     ] {
         let dir = fixture_dir(fixture);
         let (format, module) = read_module_manifest(&dir, true).unwrap();
-        warn_module_manifest(&dir, format, &module, &user_log);
-        let entries = capture.take();
+        let entries = module_manifest_warnings(&dir, format, &module);
         assert_eq!(entries.len(), warnings, "{fixture}");
         if let Some(entry) = entries.first() {
             assert_eq!(
-                entry.message,
+                entry.to_string(),
                 format!(
                     "Both moon.mod.json and moon.mod exist at module root '{}', using the new format moon.mod. Please remove the deprecated moon.mod.json.",
                     dir.display()

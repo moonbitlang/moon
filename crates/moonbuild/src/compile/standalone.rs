@@ -38,7 +38,7 @@ use moonutil::{
     front_matter::MbtxFrontMatter,
     project::SingleFilePackageDirs,
     target::TargetBackend,
-    user_log::{UserLog, user_log_level},
+    user_log::UserLog,
 };
 use std::path::PathBuf;
 
@@ -61,12 +61,15 @@ pub struct StandaloneWasm {
 }
 
 /// Build a persistent standalone source as linear-memory Wasm.
+/// User-facing notices use the caller's log; `verbose` controls compiler
+/// commands and progress, independently of the log's destination and filtering.
 #[tracing::instrument(skip_all)]
 pub fn build_standalone_wasm(
     dirs: SingleFilePackageDirs,
     frozen: bool,
     verbose: bool,
     sources: Option<&moonutil::diagnostic::ManifestSources>,
+    user_log: &UserLog,
 ) -> anyhow::Result<StandaloneWasm> {
     let SingleFilePackageDirs {
         package_dirs: dirs,
@@ -82,7 +85,6 @@ pub fn build_standalone_wasm(
     } else {
         None
     };
-    let user_log = UserLog::new(user_log_level(verbose, !verbose));
     std::fs::create_dir_all(&dirs.target_dir).context("failed to create target directory")?;
     let preparation = ProjectPreparationConfig::new(frozen, false)
         .with_quiet_sync(!verbose)
@@ -96,7 +98,7 @@ pub fn build_standalone_wasm(
         &dirs,
         &input_path,
         true,
-        &user_log,
+        user_log,
         &moonutil::diagnostic::WithManifestSources {
             sources,
             reporter: &IgnoreDiagnostics,
@@ -105,10 +107,10 @@ pub fn build_standalone_wasm(
     let configuration = BuildConfiguration::new(TargetBackend::Wasm, OptLevel::Debug);
     let resolved = crate::prepare::report_package_resolution(
         discovered.resolve_packages(&[configuration.backend]),
-        &user_log,
+        user_log,
         &IgnoreDiagnostics,
     )?;
-    let session = BuildSession::new(&dirs.target_dir, false, &user_log)?;
+    let session = BuildSession::new(&dirs.target_dir, false, user_log)?;
     let mut config = prepare_config(
         &resolved,
         &dirs.target_dir,
@@ -183,7 +185,7 @@ mod tests {
         // Use the installed compiler through the library interface, then
         // consume its result as moonx does after the build function returns.
         let root = tempfile::tempdir().unwrap();
-        let source = root.path().join("script.mbtx");
+        let source = root.path().join("script.mbt");
         fs::write(&source, "fn main {}\n").unwrap();
         let dirs = SourceTargetDirs {
             cwd: None,
@@ -192,7 +194,20 @@ mod tests {
         .single_file_package_dirs(&source)
         .unwrap();
         let lock_path = dirs.package_dirs.target_dir.join(MOON_LOCK);
-        let built = build_standalone_wasm(dirs, false, false, None).unwrap();
+        let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
+        let built = build_standalone_wasm(dirs, false, false, None, &user_log).unwrap();
+        // The legacy-source warning belongs to the caller's destination even
+        // when command echo and progress are disabled for the nested build.
+        let warnings = capture.take();
+        assert_eq!(warnings.len(), 1);
+        assert!(matches!(
+            warnings[0].level,
+            moonutil::user_log::UserLogEntryLevel::Warning
+        ));
+        assert_eq!(
+            warnings[0].message,
+            "Standalone `.mbt` files are deprecated. Use `.mbtx` for scripts and declare imports in front matter."
+        );
         let competing = File::options()
             .read(true)
             .write(true)

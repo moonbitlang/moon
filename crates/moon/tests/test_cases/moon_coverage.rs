@@ -21,6 +21,31 @@ use crate::{TestDir, build_graph, get_stdout, moon_cmd};
 use super::*;
 
 #[test]
+fn coverage_analysis_uses_invocation_warning_policy() {
+    let dir = TestDir::new("test_coverage.in");
+    let manifest = dir.join("moon.mod");
+    let contents = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        manifest,
+        format!("{contents}\noptions(\"--moonbit-unstable-prebuild\": \"build.js\")\n"),
+    )
+    .unwrap();
+
+    // Analyze hides the nested test's success summary, but its module warning
+    // still belongs to the outer invocation. Dry-run needs no script execution.
+    moon_cmd(&dir)
+        .args(["coverage", "analyze", "--dry-run"])
+        .assert()
+        .success()
+        .stderr_eq("Warning: Legacy stdin JSON for prebuild script `build.js` in module `username/hello` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead.\n");
+    moon_cmd(&dir)
+        .args(["coverage", "analyze", "--dry-run", "--quiet"])
+        .assert()
+        .success()
+        .stderr_eq("");
+}
+
+#[test]
 fn test_moon_coverage_report_dry_run() {
     let dir = TestDir::new("test_coverage.in");
     moon_cmd(&dir)

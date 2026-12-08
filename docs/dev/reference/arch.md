@@ -128,6 +128,12 @@ Implementation-wise:
   converts those notices to User Logs before returning a planning error.
   Formatter planning similarly returns `FmtMigration` notices for `moon fmt`
   to present. Existing warning levels and per-backend trigger rules are retained.
+- Nested operations reuse the invocation's output destination and filtering.
+  Standalone script builds borrow the caller's User Log. Check's preliminary
+  formatting pass reuses its selected project and leaves manifest and selection
+  notices to Check; coverage analysis suppresses the test success summary while
+  retaining the outer command's warning policy. Manifest readers return notices;
+  workspace-management callers choose their User Log presentation.
 - RR's intent, planning, lowering, and metadata entry points reject backends
   absent from Package Resolution with an error naming the backend. Discovery
   errors retain the affected module or path and previously collected notices;
