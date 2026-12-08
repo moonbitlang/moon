@@ -18,40 +18,6 @@
 
 //! Actual bounds of the calling native thread, independent of guest budgets.
 
-/// Size the successor thread without substituting an estimated address range
-/// for the actual bounds used by `checked_limit`.
-pub(crate) fn size_for_child() -> std::io::Result<usize> {
-    match bounds() {
-        Ok((low, high)) => high
-            .checked_sub(low)
-            .ok_or_else(|| std::io::Error::other("invalid native thread stack bounds")),
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        Err(error)
-            if error.raw_os_error() == Some(libc::EACCES)
-                && unsafe { libc::syscall(libc::SYS_gettid) as libc::pid_t == libc::getpid() } =>
-        {
-            // glibc reads /proc/self/maps to locate the initial thread's stack.
-            // Its finite soft limit also suffices for allocating a new stack.
-            let mut limit = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            if unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut limit) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if limit.rlim_cur == libc::RLIM_INFINITY {
-                return Err(std::io::Error::new(
-                    error.kind(),
-                    "cannot size the child stack: main thread stack bounds are inaccessible and RLIMIT_STACK is unlimited",
-                ));
-            }
-            usize::try_from(limit.rlim_cur)
-                .map_err(|_| std::io::Error::other("stack limit is too large"))
-        }
-        Err(error) => Err(error),
-    }
-}
-
 /// Validate a downward-growing guest stack against this thread's remaining
 /// native stack, leaving room for host callbacks and error handling.
 pub(crate) fn checked_limit(bytes: usize) -> anyhow::Result<usize> {

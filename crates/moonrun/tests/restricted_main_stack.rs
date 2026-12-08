@@ -29,18 +29,6 @@ fn main() -> anyhow::Result<()> {
         wat::parse_str(r#"(module (func (export "_start")))"#)?,
     )?;
 
-    // Set a finite soft limit without changing the hard limit.
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    if unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut limit) } != 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    limit.rlim_cur = limit.rlim_max.min(8 * 1024 * 1024);
-    if unsafe { libc::setrlimit(libc::RLIMIT_STACK, &limit) } != 0 {
-        return Err(io::Error::last_os_error().into());
-    }
     std::fs::File::open("/proc/self/maps")?;
 
     // Landlock ABI 1 takes a single u64 (handled_access_fs). With no allow
@@ -77,16 +65,6 @@ fn main() -> anyhow::Result<()> {
 
     let pid = engine.spawn(None, &module, moonrun::RunOptions::default())?;
     assert_eq!(engine.wait(pid)?, moonrun::RunOutcome::Completed);
-    if limit.rlim_max == libc::RLIM_INFINITY {
-        limit.rlim_cur = libc::RLIM_INFINITY;
-        if unsafe { libc::setrlimit(libc::RLIMIT_STACK, &limit) } != 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        let err = engine
-            .spawn(None, &module, moonrun::RunOptions::default())
-            .unwrap_err();
-        assert!(format!("{:#}", anyhow::Error::new(err)).contains("RLIMIT_STACK is unlimited"));
-    }
     Ok(())
 }
 
