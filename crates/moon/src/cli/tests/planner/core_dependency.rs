@@ -261,7 +261,7 @@ fn unbundled_core_supplies_interfaces_without_local_proofs() {
         .into_iter(),
         &InputDirective::default(),
         None,
-        &user_log,
+        &mut Vec::new(),
     )
     .unwrap();
     let execution = lower_build_plan(&project, &plan, &config, &[]).unwrap();

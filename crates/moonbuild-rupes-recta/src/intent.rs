@@ -22,7 +22,7 @@
 //! package. Build planning, rather than the CLI adapter, selects the actions
 //! that provide those results for the current backend.
 
-use moonutil::{resolution::ModuleId, target::TargetBackend, user_log::UserLog};
+use moonutil::{resolution::ModuleId, target::TargetBackend};
 
 use crate::{
     build_plan::{ArtifactKey, InputDirective},
@@ -83,12 +83,13 @@ impl UserIntent {
 
     /// Append the logical artifacts represented by this intent to `out`.
     ///
-    /// This does not deduplicate; callers can handle that if necessary.
+    /// Backend-incompatible test targets are appended to `skipped_tests` so the
+    /// caller can explain their omission. Neither collection is deduplicated.
     pub fn append_artifacts(
         self,
         resolved: &ResolvedProject,
         out: &mut Vec<ArtifactKey>,
-        user_log: &UserLog,
+        skipped_tests: &mut Vec<BuildTarget>,
         directive: &InputDirective,
         backend: &BackendConfig,
     ) {
@@ -159,7 +160,7 @@ impl UserIntent {
                                 source_supports_backend,
                                 whitebox_target,
                                 target_backend,
-                                user_log,
+                                skipped_tests,
                             ) {
                                 out.push(ArtifactKey::CheckMi {
                                     package: pkg,
@@ -173,7 +174,7 @@ impl UserIntent {
                             source_supports_backend,
                             blackbox_target,
                             target_backend,
-                            user_log,
+                            skipped_tests,
                         ) {
                             out.push(ArtifactKey::CheckMi {
                                 package: pkg,
@@ -223,7 +224,7 @@ impl UserIntent {
                                 source_supports_backend,
                                 t,
                                 target_backend,
-                                user_log,
+                                skipped_tests,
                             )
                         {
                             continue;
@@ -324,25 +325,18 @@ fn should_skip_test_target(
     source_supports_backend: bool,
     target: BuildTarget,
     target_backend: TargetBackend,
-    user_log: &UserLog,
+    skipped_tests: &mut Vec<BuildTarget>,
 ) -> bool {
     if !source_supports_backend || target_supports_backend(resolved, target, target_backend) {
         return false;
     }
 
-    let pkg = resolved.pkg_dirs.get_package(target.package);
-    let test_kind = match target.kind {
-        TargetKind::WhiteboxTest => "whitebox",
-        TargetKind::BlackboxTest => "blackbox",
-        _ => return true,
-    };
-    // This graph only decides compatibility for the selected backend. A
-    // different backend can activate different imports, so do not infer that
-    // these tests are unsupported everywhere.
-    user_log.info(format!(
-        "Skipping {test_kind} tests for package `{}` on backend `{}`: its active dependency graph does not support this backend",
-        pkg.fqn, target_backend,
-    ));
+    if matches!(
+        target.kind,
+        TargetKind::WhiteboxTest | TargetKind::BlackboxTest
+    ) {
+        skipped_tests.push(target);
+    }
     true
 }
 

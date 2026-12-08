@@ -55,10 +55,6 @@ pub(in crate::build_lower) struct CCConfig {
     // Link libbacktrace.a from the configured MoonBit lib path if it exists
     // and the compiler targets the host.
     pub link_libbacktrace: bool,
-    // Define MOONBIT_NATIVE_NO_SYS_HEADER
-    // Usually used with TCC
-    // TCC may not be able to handle the system header
-    pub no_sys_header: bool,
     pub output_ty: OutputType,
     pub opt_level: OptLevel,
     // Define MOONBIT_ALLOW_STACKTRACE
@@ -487,7 +483,7 @@ where
     // Compiler-specific flags
     msvc::add_cc_specific_flags(cc, &mut buf, has_user_flags);
     gnu::add_cc_specific_flags(cc, &mut buf);
-    tcc::add_cc_specific_flags(cc, &mut buf, &config);
+    tcc::add_cc_specific_flags(cc, &mut buf);
 
     add_cc_optimization_flags(cc, &mut buf, config.opt_level, has_user_flags);
     add_cc_build_system_flags(cc, &mut buf, &config);

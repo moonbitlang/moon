@@ -29,11 +29,11 @@ use crate::{
     model::{BackendConfig, BuildPlanNode, BuildTarget, PackageId, WasmObject},
     prebuild::PrebuildOutput,
 };
-use moonutil::{compiler_flags::Toolchain, cond_expr::OptLevel, user_log::UserLog};
+use moonutil::{compiler_flags::Toolchain, cond_expr::OptLevel};
 use tracing::{Level, instrument};
 
 use super::{
-    BuildPlan, BuildPlanConstructError, PackageNativeConfig,
+    BuildPlan, BuildPlanConstructError, BuildPlanWarning, PackageNativeConfig,
     artifact::{ArtifactKey, package_file_key, runtime_source_key},
 };
 
@@ -59,7 +59,7 @@ pub(super) struct BuildPlanConstructor<'a> {
     pub(super) config: &'a CompileConfig,
     pub(super) input_directive: &'a InputDirective,
     pub(super) prebuild_config: Option<&'a PrebuildOutput>,
-    pub(super) user_log: &'a UserLog,
+    pub(super) warnings: &'a mut Vec<BuildPlanWarning>,
 
     /// The resulting build plan
     pub(super) res: BuildPlan,
@@ -96,7 +96,7 @@ impl<'a> BuildPlanConstructor<'a> {
         config: &'a CompileConfig,
         input_directive: &'a InputDirective,
         prebuild_config: Option<&'a PrebuildOutput>,
-        user_log: &'a UserLog,
+        warnings: &'a mut Vec<BuildPlanWarning>,
     ) -> Self {
         Self {
             input: resolved,
@@ -104,7 +104,7 @@ impl<'a> BuildPlanConstructor<'a> {
             config,
             input_directive,
             prebuild_config,
-            user_log,
+            warnings,
 
             res: BuildPlan::default(),
             pending: Vec::new(),
@@ -816,8 +816,7 @@ impl<'a> BuildPlanConstructor<'a> {
         // Resolve the source files
         let info = self.resolve_mbt_files_for_node(target);
         if target.kind == crate::model::TargetKind::BlackboxTest {
-            let pkg = self.input.pkg_dirs.get_package(target.package);
-            self.warn_if_main_package_uses_blackbox_inputs(pkg, &info.regular_files);
+            self.warn_if_main_package_uses_blackbox_inputs(target.package, &info.regular_files);
         }
         self.res.backend.build_target_infos.insert(target, info);
     }

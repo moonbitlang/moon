@@ -34,7 +34,6 @@ use moonutil::{
     manifest::read_module_desc_file_in_dir,
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSource},
     target::TargetBackend::{self, Js, LLVM, Native},
-    user_log::UserLog,
 };
 
 fn resolve(packages: &[(&str, &str)]) -> (tempfile::TempDir, ResolvedProject) {
@@ -100,7 +99,6 @@ fn test_drivers_select_async_runtime_from_active_imports() {
     let (module_graph, mid) = ModuleDependencyGraph::only_one_module(source, module);
     let mut module_dirs = DirSyncResult::new();
     module_dirs.insert(mid, root);
-    let log = UserLog::new(log::LevelFilter::Error);
     let preparation = DiscoveryConfig::default();
     let resolved = discover_synced_project(
         &preparation,
@@ -161,7 +159,7 @@ fn test_drivers_select_async_runtime_from_active_imports() {
                     .into_iter(),
                     &InputDirective::default(),
                     None,
-                    &log,
+                    &mut Vec::new(),
                 )
                 .unwrap();
                 let execution_plan = lower_build_plan(&resolved, &plan, &config, &[]).unwrap();
@@ -210,7 +208,6 @@ import { "example/conditional/helper" } for "test"
         ("portable", r#"supported_targets = "all-native""#),
         ("helper", r#"supported_targets = "native""#),
     ]);
-    let log = UserLog::new(log::LevelFilter::Error);
     let app = target(&resolved, "app", TargetKind::Source).package;
     for (backend, implementation) in [
         (
@@ -273,7 +270,7 @@ import { "example/conditional/helper" } for "test"
                 .into_iter(),
                 &InputDirective::default(),
                 None,
-                &log,
+                &mut Vec::new(),
             )
             .unwrap();
             let execution_plan = lower_build_plan(&resolved, &plan, &config, &[]).unwrap();
@@ -463,7 +460,7 @@ import { "example/conditional/js" @blackbox } for "test"
     moonbuild_rupes_recta::intent::UserIntent::Check(whitebox.package).append_artifacts(
         &resolved,
         &mut artifacts,
-        &UserLog::new(log::LevelFilter::Error),
+        &mut Vec::new(),
         &InputDirective::default(),
         &moonbuild_rupes_recta::model::BackendConfig::Js,
     );
@@ -471,6 +468,60 @@ import { "example/conditional/js" @blackbox } for "test"
         package: whitebox.package,
         target_kind: TargetKind::WhiteboxTest,
     }));
+}
+
+#[test]
+fn intent_expansion_returns_backend_specific_skipped_tests() {
+    let (dir, mut resolved) = resolve(&[
+        (
+            "app",
+            r#"
+import { "example/conditional/js" } for "wbtest"
+import { "example/conditional/js" } for "test"
+"#,
+        ),
+        ("js", r#"supported_targets = "js""#),
+    ]);
+    let package = target(&resolved, "app", TargetKind::Source).package;
+    resolved
+        .discovered
+        .pkg_dirs
+        .get_package_mut(package)
+        .source_files
+        .push(dir.path().join("app/app_wbtest.mbt"));
+    for backend in [BackendConfig::Js, BackendConfig::WasmGc { use_wat: false }] {
+        let mut artifacts = Vec::new();
+        let mut skipped_tests = Vec::new();
+        moonbuild_rupes_recta::intent::UserIntent::Check(package).append_artifacts(
+            &resolved,
+            &mut artifacts,
+            &mut skipped_tests,
+            &InputDirective::default(),
+            &backend,
+        );
+        let expected = if backend.target_backend() == Js {
+            Vec::new()
+        } else {
+            vec![
+                package.build_target(TargetKind::WhiteboxTest),
+                package.build_target(TargetKind::BlackboxTest),
+            ]
+        };
+        assert_eq!(skipped_tests, expected);
+        for kind in [TargetKind::WhiteboxTest, TargetKind::BlackboxTest] {
+            assert_eq!(
+                artifacts.contains(&ArtifactKey::CheckMi {
+                    package,
+                    target_kind: kind
+                }),
+                backend.target_backend() == Js
+            );
+        }
+        assert!(artifacts.contains(&ArtifactKey::CheckMi {
+            package,
+            target_kind: TargetKind::Source
+        }));
+    }
 }
 
 #[test]

@@ -178,7 +178,6 @@ mod tests {
         package::{MoonPkg, MoonPkgFormatter, SupportedTargetsDeclKind},
         resolution::{DEFAULT_VERSION, DirSyncResult, ModuleDependencyGraph, ModuleSource},
         target::TargetBackend,
-        user_log::UserLog,
     };
 
     use crate::{
@@ -407,7 +406,7 @@ mod tests {
                     .into_iter(),
                     &InputDirective::default(),
                     None,
-                    &UserLog::new(log::LevelFilter::Off),
+                    &mut Vec::new(),
                 )
                 .expect("native executable should plan");
                 let headers = [PathBuf::from("/supplied/include/moonbit.h")];
@@ -680,7 +679,7 @@ mod tests {
                     std::iter::empty(),
                     &InputDirective::default(),
                     None,
-                    &UserLog::new(log::LevelFilter::Off),
+                    &mut Vec::new(),
                 )
                 .expect("empty plan should not need host tools");
                 assert_eq!(
@@ -886,14 +885,13 @@ mod tests {
             target_kind: script_target.kind,
         }];
         let input_directive = InputDirective::default();
-        let user_log = UserLog::new(log::LevelFilter::Error);
         let plan = build_plan(
             &resolved,
             &config,
             requested_artifacts.into_iter(),
             &input_directive,
             None,
-            &user_log,
+            &mut Vec::new(),
         )
         .expect("ordinary compile should plan one graph");
         let execution_plan = lower_build_plan(&resolved, &plan, &config, &[])
@@ -996,7 +994,7 @@ mod tests {
             .into_iter(),
             &InputDirective::default(),
             None,
-            &UserLog::new(log::LevelFilter::Error),
+            &mut Vec::new(),
         )
         .expect("proof preparation should plan");
         let execution_plan = lower_build_plan(&resolved, &plan, &config, &[])

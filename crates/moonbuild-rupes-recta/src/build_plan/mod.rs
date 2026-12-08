@@ -56,7 +56,6 @@ use moonutil::{
     compiler_flags::{NativeAllocator, Toolchain},
     cond_expr::OptLevel,
     target::TargetBackend,
-    user_log::UserLog,
 };
 use tracing::instrument;
 
@@ -647,7 +646,37 @@ pub(super) fn resolve_native_backend_mode<'a>(
     }
 }
 
+/// Nonfatal problems found while constructing a Build Plan. Package IDs refer
+/// to the supplied Resolved Project, including when planning fails.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BuildPlanWarning {
+    NativeCompilerOverride {
+        package: PackageId,
+        cc: bool,
+        stub_cc: bool,
+    },
+    MissingSupportedTargets {
+        package: PackageId,
+        dependency: PackageId,
+    },
+    ExecutableBlackboxInputs {
+        package: PackageId,
+        test_files: bool,
+        markdown_files: bool,
+    },
+    PrebuildOutputOutsidePackage {
+        package: PackageId,
+        output: String,
+    },
+    PrebuildOutputManifest {
+        package: PackageId,
+        output: String,
+    },
+}
+
 /// Construct a Build Plan that produces the requested artifacts.
+/// Warnings remain in the caller's collection on failure; planning performs no
+/// user-facing output.
 #[instrument(skip_all)]
 pub fn build_plan(
     resolved: &ResolvedProject,
@@ -655,7 +684,7 @@ pub fn build_plan(
     input: impl Iterator<Item = ArtifactKey>,
     input_directive: &InputDirective,
     prebuild_config: Option<&PrebuildOutput>,
-    user_log: &UserLog,
+    warnings: &mut Vec<BuildPlanWarning>,
 ) -> Result<BuildPlan, BuildPlanConstructError> {
     info!("Constructing build plan");
     debug!(
@@ -665,7 +694,7 @@ pub fn build_plan(
     );
 
     let mut constructor =
-        BuildPlanConstructor::new(resolved, config, input_directive, prebuild_config, user_log);
+        BuildPlanConstructor::new(resolved, config, input_directive, prebuild_config, warnings);
     let input = input.collect::<Vec<_>>();
     if config.configuration().backend.is_native() {
         let native_toolchains = constructor.resolve_native_toolchains(&input)?;

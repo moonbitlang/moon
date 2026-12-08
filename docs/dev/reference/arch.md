@@ -122,6 +122,12 @@ Implementation-wise:
   [RR][rr_home] handles package discovery, package resolution, planning, and
   lowering; `moonbuild::compile` prepares external inputs and drives planning
   and lowering.
+- RR planning returns domain notices instead of receiving a User Log. Intent
+  expansion records skipped test targets; Build Plan construction appends
+  `BuildPlanWarning` values, retaining them on failure. `moonbuild::compile`
+  converts those notices to User Logs before returning a planning error.
+  Formatter planning similarly returns `FmtMigration` notices for `moon fmt`
+  to present. Existing warning levels and per-backend trigger rules are retained.
 - `moonbuild::compile::BuildSession` holds the target-directory lock across
   module prebuild configuration, planning, metadata publication, and execution.
   Its execution entry points publish metadata through a private module before

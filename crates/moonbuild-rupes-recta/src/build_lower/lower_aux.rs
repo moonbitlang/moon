@@ -182,7 +182,6 @@ impl<'a> super::LoweringContext<'a> {
                     debug_info: true,
                     link_moonbitrun: true,
                     link_libbacktrace: false,
-                    no_sys_header: true,
                     output_ty: CCOutputType::Object,
                     opt_level: CCOptLevel::Speed,
                     allow_stacktrace: info.enable_backtrace,
