@@ -45,7 +45,14 @@ runs:
         target="${TARGET:-$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')}"
         case "$VARIANT" in
           upstream) repo=denoland/rusty_v8; tag="v$version" ;;
-          trimmed) repo=moonbitlang/v8-custom-builds; tag="v${version}-moonbit.1" ;;
+          trimmed)
+            repo=moonbitlang/v8-custom-builds
+            tag=v137.3.0-moonbit.1
+            if [[ "$tag" != "v$version"-* ]]; then
+              echo "::error::Trimmed V8 release $tag does not match v8 $version in Cargo.lock"
+              exit 1
+            fi
+            ;;
           *) echo "::error::Unknown V8 distribution: $VARIANT"; exit 1 ;;
         esac
         # rusty_v8 uses release archives for both Cargo debug and release builds.
