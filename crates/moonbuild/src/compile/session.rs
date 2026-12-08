@@ -55,7 +55,7 @@ impl BuildRequest {
         resolved_project: &ResolvedProject,
         user_log: &UserLog,
         backend: &BackendConfig,
-    ) -> Vec<ArtifactKey> {
+    ) -> Result<Vec<ArtifactKey>, moonbuild_rupes_recta::resolve::UnresolvedBackend> {
         let mut artifacts = Vec::new();
         let mut skipped_tests = Vec::new();
         for intent in &self.intents {
@@ -65,7 +65,7 @@ impl BuildRequest {
                 &mut skipped_tests,
                 &self.directive,
                 backend,
-            );
+            )?;
         }
         for target in skipped_tests {
             let test_kind = match target.kind {
@@ -78,7 +78,7 @@ impl BuildRequest {
                 resolved_project.pkg_dirs.fqn(target.package), backend.target_backend(),
             ));
         }
-        artifacts
+        Ok(artifacts)
     }
 }
 
@@ -194,7 +194,7 @@ impl BuildSession {
 
         info!("Expanding user intents to requested artifacts");
         let requested_artifacts =
-            intent.requested_artifacts(&resolved_project, user_log, cx.backend());
+            intent.requested_artifacts(&resolved_project, user_log, cx.backend())?;
         info!("Begin lowering to build graph");
         let compile_output = super::compile(
             &cx,

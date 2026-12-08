@@ -187,10 +187,10 @@ impl<'a> LoweringContext<'a> {
         plan: &'a BuildPlan,
         opt: &'a CompileConfig,
         toolchain_include_files: &'a [PathBuf],
-    ) -> Self {
-        Self {
+    ) -> Result<Self, LoweringError> {
+        Ok(Self {
             artifact_paths: opt.artifact_paths(),
-            rel: &resolved_project.package_relations[&opt.configuration().backend],
+            rel: resolved_project.relations_for(opt.configuration().backend)?,
             modules: &resolved_project.module_graph,
             packages: &resolved_project.pkg_dirs,
             module_dirs: &resolved_project.module_dirs,
@@ -198,7 +198,7 @@ impl<'a> LoweringContext<'a> {
             opt,
             installed_stdlib_closures: HashMap::new(),
             toolchain_include_files,
-        }
+        })
     }
 
     // Artifact forms combine compile-wide options with the Native mode already

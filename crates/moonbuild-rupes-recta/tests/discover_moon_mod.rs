@@ -32,6 +32,91 @@ fn fixture_dir(name: &str) -> PathBuf {
 
 #[test]
 #[allow(clippy::disallowed_methods)]
+fn missing_module_directory_is_a_discovery_error() {
+    let root = fixture_dir("module_dsl_skip_nested");
+    let module = read_module_desc_file_in_dir(&root).unwrap();
+    let source = ModuleSource::from_local_module(&module, &root).unwrap();
+    let (graph, _) = ModuleDependencyGraph::only_one_module(source, module);
+    let error = discover_for_build(
+        &graph,
+        &DirSyncResult::new(),
+        Some(1),
+        None,
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("example/root"), "{error}");
+    assert!(matches!(
+        error,
+        moonbuild_rupes_recta::discover::DiscoverError::MissingModuleDirectory { .. }
+    ));
+}
+
+// Linux permits names that cannot be represented as UTF-8 package names.
+// A bad child must not unwind the walk or discard warnings from its parent.
+#[test]
+#[cfg(target_os = "linux")]
+#[allow(clippy::disallowed_methods)]
+fn invalid_package_directory_preserves_discovery_warnings() -> anyhow::Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("moon.mod"), "name = \"example/paths\"\n")?;
+    std::fs::write(dir.path().join("moon.pkg"), "")?;
+    std::fs::write(dir.path().join("moon.pkg.json"), "{}")?;
+    let invalid = dir.path().join(OsStr::from_bytes(b"invalid-\xff"));
+    std::fs::create_dir(&invalid)?;
+    std::fs::write(invalid.join("moon.pkg"), "")?;
+    let module = read_module_desc_file_in_dir(dir.path())?;
+    let source = ModuleSource::from_local_module(&module, dir.path())?;
+    let (graph, id) = ModuleDependencyGraph::only_one_module(source, module);
+    let mut dirs = DirSyncResult::new();
+    dirs.insert(id, dir.path().to_owned());
+
+    for workers in [1, 4] {
+        let mut warnings = Vec::new();
+        let error =
+            discover_for_build(&graph, &dirs, Some(workers), None, &mut warnings).unwrap_err();
+        assert!(
+            matches!(&error,
+                moonbuild_rupes_recta::discover::DiscoverError::InvalidPackageDirectory { path, .. }
+                if path == &invalid
+            ),
+            "{error}"
+        );
+        assert!(error.to_string().contains("example/paths"), "{error}");
+        assert_eq!(
+            warnings.len(),
+            1,
+            "parent warning must survive scan failure"
+        );
+    }
+
+    let mut warnings = Vec::new();
+    let error =
+        discover_for_fmt(dir.path(), &ProjectManifest::None, None, &mut warnings).unwrap_err();
+    assert!(matches!(
+        error,
+        moonbuild_rupes_recta::discover::DiscoverError::InvalidPackageDirectory { .. }
+    ));
+    assert_eq!(
+        warnings.len(),
+        1,
+        "formatting retains the parent warning too"
+    );
+
+    // Once the invalid package declaration is removed, unrelated directories
+    // do not need package names, and the same discovery can be retried.
+    std::fs::remove_file(invalid.join("moon.pkg"))?;
+    let discovered = discover_for_build(&graph, &dirs, Some(4), None, &mut Vec::new())?;
+    assert_eq!(discovered.package_count(), 1);
+    let formatted = discover_for_fmt(dir.path(), &ProjectManifest::None, None, &mut Vec::new())?;
+    assert_eq!(formatted.package_roots().count(), 1);
+    Ok(())
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)]
 fn discover_skips_nested_module_with_moon_mod() {
     let root = fixture_dir("module_dsl_skip_nested");
     let module = read_module_desc_file_in_dir(&root).expect("read module");

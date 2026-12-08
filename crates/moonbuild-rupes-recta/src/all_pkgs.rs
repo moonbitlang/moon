@@ -31,7 +31,8 @@ use moonutil::target::TargetBackend;
 use serde::Serialize;
 
 use crate::{
-    ResolvedProject, metadata::metadata_source_mi_path, target_layout::ArtifactPathResolver,
+    ResolvedProject, metadata::metadata_source_mi_path, resolve::UnresolvedBackend,
+    target_layout::ArtifactPathResolver,
 };
 
 pub const ALL_PKGS_JSON: &str = "all_pkgs.json";
@@ -57,7 +58,8 @@ pub fn gen_all_pkgs_json(
     resolved_project: &ResolvedProject,
     artifact_paths: &ArtifactPathResolver,
     backend: TargetBackend,
-) -> AllPkgsJSON {
+) -> Result<AllPkgsJSON, UnresolvedBackend> {
+    let relations = resolved_project.relations_for(backend)?;
     let mut packages: Vec<PackageArtifactJSON> = resolved_project
         .pkg_dirs
         .all_packages(false)
@@ -65,7 +67,7 @@ pub fn gen_all_pkgs_json(
             let pkg = resolved_project.pkg_dirs.get_package(id);
             let root = pkg.fqn.module().name().to_string();
             let rel = pkg.fqn.package().to_string();
-            let artifact = metadata_source_mi_path(resolved_project, artifact_paths, id, backend);
+            let artifact = metadata_source_mi_path(resolved_project, artifact_paths, id, relations);
             let artifact = dunce::simplified(&artifact).to_string_lossy().into_owned();
             PackageArtifactJSON {
                 root,
@@ -76,5 +78,5 @@ pub fn gen_all_pkgs_json(
         .collect();
     packages.sort_by(|x, y| (x.root.cmp(&y.root)).then_with(|| x.rel.cmp(&y.rel)));
 
-    AllPkgsJSON { packages }
+    Ok(AllPkgsJSON { packages })
 }

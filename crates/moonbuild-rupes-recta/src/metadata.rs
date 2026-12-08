@@ -36,7 +36,8 @@ use crate::{
     ResolvedProject,
     cond_comp::file_metadatas,
     model::{BuildTarget, PackageId, TargetKind},
-    pkg_solve::DepEdge,
+    pkg_solve::{DepEdge, PackageRelations},
+    resolve::UnresolvedBackend,
     target_layout::ArtifactPathResolver,
 };
 
@@ -99,8 +100,9 @@ pub fn gen_metadata_json(
     artifact_paths: &ArtifactPathResolver,
     configuration: crate::BuildConfiguration,
     check_commands: &CheckCommandMap<'_>,
-) -> impl Serialize + use<> {
+) -> Result<impl Serialize + use<>, UnresolvedBackend> {
     let backend = configuration.backend;
+    let relations = ctx.relations_for(backend)?;
     let opt_level = configuration.profile;
     let (name, deps, source) = match ctx.local_modules() {
         &[main_module_id] => {
@@ -131,11 +133,11 @@ pub fn gen_metadata_json(
         .pkg_dirs
         .all_packages(false)
         .filter(|(_, package)| !artifact_paths.uses_prebuilt_stdlib(package))
-        .map(|(id, _)| gen_package_json(ctx, artifact_paths, id, backend, check_commands))
+        .map(|(id, _)| gen_package_json(ctx, artifact_paths, id, relations, check_commands))
         .collect();
     packages.sort_by(|x, y| (x.root.cmp(&y.root)).then_with(|| x.rel.cmp(&y.rel)));
 
-    ModuleDBJSON {
+    Ok(ModuleDBJSON {
         source_dir: source_dir.to_string_lossy().into_owned(),
         packages,
         name,
@@ -143,14 +145,14 @@ pub fn gen_metadata_json(
         backend: backend.to_string(),
         opt_level: format!("{:?}", opt_level).to_lowercase(),
         source,
-    }
+    })
 }
 
 fn gen_package_json(
     ctx: &ResolvedProject,
     artifact_paths: &ArtifactPathResolver,
     pkg_id: PackageId,
-    backend: TargetBackend,
+    relations: &PackageRelations,
     check_commands: &CheckCommandMap<'_>,
 ) -> PackageJSON {
     let pkg = ctx.pkg_dirs.get_package(pkg_id);
@@ -211,7 +213,7 @@ fn gen_package_json(
         .collect();
 
     // Dependencies collection
-    let mut deps: Vec<AliasJSON> = ctx.package_relations[&backend]
+    let mut deps: Vec<AliasJSON> = relations
         .dep_graph
         .edges(pkg_id.build_target(TargetKind::Source))
         .filter(|(_, _, edge)| edge.kind == TargetKind::Source)
@@ -219,7 +221,7 @@ fn gen_package_json(
         .collect();
     deps.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.alias.cmp(&b.alias)));
 
-    let mut wbtest_deps: Vec<AliasJSON> = ctx.package_relations[&backend]
+    let mut wbtest_deps: Vec<AliasJSON> = relations
         .dep_graph
         .edges(pkg_id.build_target(TargetKind::WhiteboxTest))
         .filter(|(_, _, edge)| edge.kind == TargetKind::WhiteboxTest)
@@ -227,7 +229,7 @@ fn gen_package_json(
         .collect();
     wbtest_deps.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.alias.cmp(&b.alias)));
 
-    let mut test_deps: Vec<AliasJSON> = ctx.package_relations[&backend]
+    let mut test_deps: Vec<AliasJSON> = relations
         .dep_graph
         .edges(pkg_id.build_target(TargetKind::BlackboxTest))
         .filter(|(_, _, edge)| edge.kind == TargetKind::BlackboxTest)
@@ -240,20 +242,20 @@ fn gen_package_json(
         ctx,
         artifact_paths,
         pkg_id.build_target(TargetKind::Source),
-        backend,
+        relations,
     );
     let wbtest_check_command = metadata_check_command(
         ctx,
         artifact_paths,
         pkg_id.build_target(TargetKind::WhiteboxTest),
-        backend,
+        relations,
         check_commands,
     );
     let test_check_command = metadata_check_command(
         ctx,
         artifact_paths,
         pkg_id.build_target(TargetKind::BlackboxTest),
-        backend,
+        relations,
         check_commands,
     );
 
@@ -295,13 +297,13 @@ pub(crate) fn metadata_source_mi_path(
     ctx: &ResolvedProject,
     artifact_paths: &ArtifactPathResolver,
     pkg_id: PackageId,
-    backend: TargetBackend,
+    relations: &PackageRelations,
 ) -> std::path::PathBuf {
     metadata_mi_path(
         ctx,
         artifact_paths,
         pkg_id.build_target(TargetKind::Source),
-        backend,
+        relations,
     )
 }
 
@@ -309,12 +311,10 @@ fn metadata_mi_path(
     ctx: &ResolvedProject,
     artifact_paths: &ArtifactPathResolver,
     target: BuildTarget,
-    backend: TargetBackend,
+    relations: &PackageRelations,
 ) -> PathBuf {
-    let is_implementing_virtual = target.kind == TargetKind::Source
-        && ctx.package_relations[&backend]
-            .virt_impl
-            .contains_key(target.package);
+    let is_implementing_virtual =
+        target.kind == TargetKind::Source && relations.virt_impl.contains_key(target.package);
     artifact_paths
         .metadata_mi_of_build_target(&ctx.pkg_dirs, &target, is_implementing_virtual)
         .into_path()
@@ -324,10 +324,10 @@ fn metadata_check_command(
     ctx: &ResolvedProject,
     artifact_paths: &ArtifactPathResolver,
     target: BuildTarget,
-    backend: TargetBackend,
+    relations: &PackageRelations,
     check_commands: &CheckCommandMap<'_>,
 ) -> Option<Vec<String>> {
-    let artifact = metadata_mi_path(ctx, artifact_paths, target, backend);
+    let artifact = metadata_mi_path(ctx, artifact_paths, target, relations);
     check_commands.get(&artifact).map(|args| args.to_vec())
 }
 

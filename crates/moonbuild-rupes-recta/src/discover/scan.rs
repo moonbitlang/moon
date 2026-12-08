@@ -150,16 +150,13 @@ pub(super) fn scan_packages(
         if kind.is_dir() {
             tracing::dispatcher::with_default(&dispatch, || {
                 let _entered = tracing::debug_span!(parent: &span, "scan_package_directory", path = %path.display()).entered();
-                let relative = path.relative_to(root).expect("entry is under a scan root");
-                let package = PackagePath::new_from_rel_path(&relative)
-                    .expect("directory relative to module is a valid package path");
                 for &index in indexes {
                     let (source, _, _, _) = modules[index];
                     let mut package_warnings = Vec::new();
                     let result = read_package_manifest(
                         source,
                         path,
-                        package.clone(),
+                        root,
                         allow_legacy,
                         sources,
                         &mut package_warnings,
@@ -279,7 +276,7 @@ pub(super) fn scan_packages(
 fn read_package_manifest(
     source: &ModuleSource,
     dir: &Path,
-    package: PackagePath,
+    root: &Path,
     allow_legacy: bool,
     sources: Option<&ManifestSources>,
     warnings: &mut Vec<(PathBuf, PackageManifestWarning)>,
@@ -288,6 +285,22 @@ fn read_package_manifest(
     else {
         return Ok(None);
     };
+    // Only directories with declarations need package names. OS paths can
+    // contain non-UTF-8 components even when they are under the source root.
+    let relative =
+        dir.relative_to(root)
+            .map_err(|inner| DiscoverError::InvalidPackageDirectory {
+                module: source.clone(),
+                path: dir.to_owned(),
+                inner: inner.into(),
+            })?;
+    let package = PackagePath::new_from_rel_path(&relative).map_err(|inner| {
+        DiscoverError::InvalidPackageDirectory {
+            module: source.clone(),
+            path: dir.to_owned(),
+            inner: inner.into(),
+        }
+    })?;
     let mut manifest_warnings = Vec::new();
     if matches!(manifest_format, ManifestFormat::New) && dir.join(MOON_PKG_JSON).exists() {
         manifest_warnings.push(PackageManifestWarning::ShadowedLegacyManifest {

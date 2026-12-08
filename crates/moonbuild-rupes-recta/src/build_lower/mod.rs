@@ -57,6 +57,9 @@ pub enum WarningCondition {
 /// An error that may be raised during action plan lowering.
 #[derive(thiserror::Error, Debug)]
 pub enum LoweringError {
+    #[error(transparent)]
+    UnresolvedBackend(#[from] crate::resolve::UnresolvedBackend),
+
     #[error("moonc response files cannot represent argument {index}: {reason}")]
     MooncResponseFile { index: usize, reason: &'static str },
 
@@ -84,7 +87,7 @@ pub fn lower_build_plan(
         plan.backend_plan().moonc_debug_info()
     );
 
-    let mut ctx = LoweringContext::new(resolved_project, plan, opt, toolchain_include_files);
+    let mut ctx = LoweringContext::new(resolved_project, plan, opt, toolchain_include_files)?;
     let mut execution = ExecutionPlanBuilder::default();
 
     for action_key in plan.all_actions() {
@@ -391,7 +394,8 @@ mod tests {
                     ),
                 )
             };
-            let mut context = LoweringContext::new(&project, &plan, &options, &[]);
+            let mut context = LoweringContext::new(&project, &plan, &options, &[])
+                .expect("test backend was resolved");
             let mut execution = ExecutionPlanBuilder::default();
             let mut observations = Vec::new();
             for (target, expected) in [
@@ -487,7 +491,8 @@ mod tests {
             )
         };
 
-        let mut context = LoweringContext::new(&resolved_project, &plan, &options, &[]);
+        let mut context = LoweringContext::new(&resolved_project, &plan, &options, &[])
+            .expect("test backend was resolved");
         let mut execution = ExecutionPlanBuilder::default();
         let nodes = [check_node, link_core_node];
         let actions = nodes
@@ -935,7 +940,8 @@ mod tests {
 
             let lowered = lower_build_plan(&resolved_project, &plan, &options, &[])
                 .expect("lowering should succeed");
-            let context = LoweringContext::new(&resolved_project, &plan, &options, &[]);
+            let context = LoweringContext::new(&resolved_project, &plan, &options, &[])
+                .expect("test backend was resolved");
             let executable = artifact_paths.target_layout().executable_of_build_target(
                 &resolved_project.pkg_dirs,
                 &target,

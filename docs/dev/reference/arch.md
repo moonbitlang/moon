@@ -128,6 +128,10 @@ Implementation-wise:
   converts those notices to User Logs before returning a planning error.
   Formatter planning similarly returns `FmtMigration` notices for `moon fmt`
   to present. Existing warning levels and per-backend trigger rules are retained.
+- RR's intent, planning, lowering, and metadata entry points reject backends
+  absent from Package Resolution with an error naming the backend. Discovery
+  errors retain the affected module or path and previously collected notices;
+  an existing module with no packages remains distinct from an unknown module.
 - `moonbuild::compile::BuildSession` holds the target-directory lock across
   module prebuild configuration, planning, metadata publication, and execution.
   Its execution entry points publish metadata through a private module before

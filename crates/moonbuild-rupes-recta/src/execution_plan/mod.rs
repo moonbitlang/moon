@@ -306,8 +306,13 @@ impl ExecutionPlan {
         (0..self.actions.len()).map(ActionId)
     }
 
+    /// Get an action by an ID belonging to this Execution Plan.
+    #[track_caller]
     pub fn action(&self, id: ActionId) -> &ExecutionAction {
-        &self.actions[id.0]
+        let Some(action) = self.actions.get(id.0) else {
+            panic!("action {id:?} does not belong to this Execution Plan");
+        };
+        action
     }
 
     pub fn declared_output(&self, path: &Path) -> Option<&DeclaredOutput> {

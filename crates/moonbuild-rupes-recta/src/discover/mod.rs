@@ -80,7 +80,9 @@ pub fn discover_for_build(
         }
         let dir = dirs
             .get(id)
-            .expect("resolved module has a source directory");
+            .ok_or_else(|| DiscoverError::MissingModuleDirectory {
+                module: source.clone(),
+            })?;
         // Author-facing diagnostics depend on the module's role, not its storage
         // directory. Dependencies still receive ordinary parse/validation errors,
         // but obsolete packaging filters only prevent loading project manifests.

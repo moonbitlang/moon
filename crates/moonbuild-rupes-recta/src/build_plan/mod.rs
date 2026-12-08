@@ -543,6 +543,9 @@ pub struct InputDirective {
 /// Represents errors that may occur during build graph construction.
 #[derive(Debug, thiserror::Error)]
 pub enum BuildPlanConstructError {
+    #[error(transparent)]
+    UnresolvedBackend(#[from] crate::resolve::UnresolvedBackend),
+
     #[error("Invalid native compiler override")]
     InvalidNativeCompiler(#[source] anyhow::Error),
     #[error("MOON_CC targets `{target_os}`, but native tests require the host OS `{host_os}`")]
@@ -694,7 +697,7 @@ pub fn build_plan(
     );
 
     let mut constructor =
-        BuildPlanConstructor::new(resolved, config, input_directive, prebuild_config, warnings);
+        BuildPlanConstructor::new(resolved, config, input_directive, prebuild_config, warnings)?;
     let input = input.collect::<Vec<_>>();
     if config.configuration().backend.is_native() {
         let native_toolchains = constructor.resolve_native_toolchains(&input)?;
