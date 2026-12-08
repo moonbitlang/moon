@@ -19,17 +19,23 @@
 //! Dependency preparation, package discovery, and package-resolution diagnostics.
 
 mod single_file;
+#[cfg(test)]
+mod tests;
 pub use single_file::discover_single_file_project;
 
 use anyhow::Context;
 use moonbuild_rupes_recta::{
-    DiscoveredProject, DiscoveryConfig, ResolvedProject, discover::DiscoverError,
-    model::TargetKind, pkg_solve::PackageWarning, resolve::PackageResolution,
+    DiscoveredProject, DiscoveryConfig, ResolvedProject,
+    discover::{DiscoverError, DiscoveryWarning},
+    model::TargetKind,
+    pkg_solve::PackageWarning,
+    resolve::PackageResolution,
 };
 use mooncake::pkg::sync::{SyncOptions, auto_sync};
 use moonutil::{
     cache::CacheRoot,
-    diagnostic::{DiagnosticReporter, ManifestWarning, UNUSED_PACKAGE},
+    diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning, UNUSED_PACKAGE},
+    manifest::PackageManifestWarning,
     project::PackageDirs,
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSourceKind},
     user_log::UserLog,
@@ -89,6 +95,9 @@ pub enum ProjectPreparationError {
 
     #[error("Failed when discovering packages")]
     DiscoverError(#[from] DiscoverError),
+
+    #[error(transparent)]
+    DiagnosticOutput(anyhow::Error),
 }
 
 /// Resolve module sources and versions and synchronize their directories for
@@ -129,16 +138,76 @@ pub fn sync_and_discover_project(
         )
     })?;
     let synced_modules = sync_module_dependencies(preparation_config, dirs, user_log)?;
-    moonbuild_rupes_recta::discover_synced_project(
+    let mut warnings = Vec::new();
+    let result = moonbuild_rupes_recta::discover_synced_project(
         &DiscoveryConfig {
             enable_coverage: preparation_config.enable_coverage,
             jobs: preparation_config.sync.jobs,
         },
         synced_modules,
-        user_log,
-        reporter,
-    )
-    .context("Failed when discovering packages")
+        reporter.sources(),
+        &mut warnings,
+    );
+    report_discovery_warnings(warnings, user_log, reporter)?;
+    result.context("Failed when discovering packages")
+}
+
+/// Deliver discovery notices before propagating the discovery result, including
+/// on failure. Module roles select author-facing notices; diagnostic promotion
+/// and the decision to stop remain with the command's reporter.
+pub fn report_discovery_warnings(
+    warnings: Vec<DiscoveryWarning>,
+    user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
+) -> anyhow::Result<()> {
+    for warning in warnings {
+        match warning {
+            DiscoveryWarning::ModuleManifest {
+                is_project_owned: true,
+                warning,
+            } => {
+                user_log.warn(warning.to_string());
+            }
+            DiscoveryWarning::PackageManifest {
+                is_project_owned: true,
+                path,
+                module_warn_list,
+                warning,
+            } => match warning {
+                PackageManifestWarning::PackageKind {
+                    message,
+                    span: Some(span),
+                    warn_list,
+                    fix,
+                } => {
+                    reporter.report(ManifestWarning {
+                        code: DEPRECATED_SYNTAX,
+                        path,
+                        span: Some(span),
+                        message,
+                        warn_list: format!(
+                            "{}{warn_list}",
+                            module_warn_list.as_deref().unwrap_or_default()
+                        ),
+                        fix,
+                    })?;
+                }
+                warning => user_log.warn(warning.to_string()),
+            },
+            DiscoveryWarning::AmbiguousPackageName {
+                is_project_owned: true,
+                package,
+            } => {
+                user_log.warn(format!(
+                    "Package `{}` in module `{}` has the same import path as a major-version module. \
+                     Consider renaming package `{}` to avoid ambiguity.",
+                    package, package.module().name(), package.package(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Deliver package-resolution diagnostics using the caller's

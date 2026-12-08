@@ -31,7 +31,6 @@ use moonbuild_rupes_recta::{
 };
 use moonutil::{
     cond_expr::OptLevel,
-    diagnostic::IgnoreDiagnostics,
     manifest::read_module_desc_file_in_dir,
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSource},
     target::TargetBackend::{self, Js, LLVM, Native},
@@ -64,15 +63,10 @@ fn discover(packages: &[(&str, &str)]) -> (tempfile::TempDir, DiscoveredProject)
     let (module_graph, mid) = ModuleDependencyGraph::only_one_module(source, module);
     let mut module_dirs = DirSyncResult::new();
     module_dirs.insert(mid, dir.path().to_owned());
-    let log = UserLog::new(log::LevelFilter::Error);
     let config = DiscoveryConfig::default();
-    let discovered = discover_synced_project(
-        &config,
-        (module_graph, module_dirs),
-        &log,
-        &IgnoreDiagnostics,
-    )
-    .unwrap();
+    let discovered =
+        discover_synced_project(&config, (module_graph, module_dirs), None, &mut Vec::new())
+            .unwrap();
     (dir, discovered)
 }
 
@@ -111,8 +105,8 @@ fn test_drivers_select_async_runtime_from_active_imports() {
     let resolved = discover_synced_project(
         &preparation,
         (module_graph, module_dirs),
-        &log,
-        &IgnoreDiagnostics,
+        None,
+        &mut Vec::new(),
     )
     .unwrap()
     .resolve_packages(&[Js, TargetBackend::WasmGC])

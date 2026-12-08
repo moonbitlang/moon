@@ -149,8 +149,8 @@ mod tests {
         let resolved = discover_synced_project(
             &DiscoveryConfig::default(),
             (modules, dirs),
-            &user_log,
-            &moonutil::diagnostic::IgnoreDiagnostics,
+            None,
+            &mut Vec::new(),
         )
         .unwrap()
         .resolve_packages(&[TargetBackend::Native])

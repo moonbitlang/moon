@@ -16,14 +16,12 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use moonutil::diagnostic::IgnoreDiagnostics;
 use std::path::PathBuf;
 
 use moonbuild_rupes_recta::discover::{discover_for_build, discover_for_fmt};
 use moonutil::manifest::read_module_desc_file_in_dir;
 use moonutil::project::ProjectManifest;
 use moonutil::resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSource};
-use moonutil::user_log::UserLog;
 
 fn fixture_dir(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -43,14 +41,8 @@ fn discover_skips_nested_module_with_moon_mod() {
     let mut dirs = DirSyncResult::new();
     dirs.insert(module_id, root.clone());
 
-    let discovered = discover_for_build(
-        &resolved,
-        &dirs,
-        Some(2),
-        &UserLog::new(log::LevelFilter::Error),
-        &IgnoreDiagnostics,
-    )
-    .expect("discover packages");
+    let discovered = discover_for_build(&resolved, &dirs, Some(2), None, &mut Vec::new())
+        .expect("discover packages");
     let mut packages = discovered
         .all_packages(false)
         .map(|(_, pkg)| pkg.fqn.to_string())
@@ -82,9 +74,8 @@ fn parallel_discovery_preserves_package_ids_files_and_module_boundaries() -> any
     }
     let mut baseline = None;
     for workers in [1, 2, 4] {
-        let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
-        let discovered =
-            discover_for_build(&graph, &dirs, Some(workers), &log, &IgnoreDiagnostics)?;
+        let mut warnings = Vec::new();
+        let discovered = discover_for_build(&graph, &dirs, Some(workers), None, &mut warnings)?;
         let packages = discovered
             .all_packages(false)
             .map(|(id, package)| {
@@ -119,9 +110,18 @@ fn parallel_discovery_preserves_package_ids_files_and_module_boundaries() -> any
         assert_eq!(packages[2].2.len(), 1);
         assert_eq!(packages[2].2[0].file_name().unwrap(), "child.mbt");
         assert_eq!(
-            capture.take().len(),
+            warnings
+                .iter()
+                .filter(|warning| matches!(
+                    warning,
+                    moonbuild_rupes_recta::discover::DiscoveryWarning::PackageManifest {
+                        is_project_owned: true,
+                        ..
+                    }
+                ))
+                .count(),
             1,
-            "only the root's shadowed manifest warns"
+            "only the root's shadowed manifest has project role"
         );
         if let Some(baseline) = &baseline {
             assert_eq!(&packages, baseline);
@@ -130,12 +130,7 @@ fn parallel_discovery_preserves_package_ids_files_and_module_boundaries() -> any
         }
     }
     // Formatting uses the same directory rules without launching workers.
-    let project = discover_for_fmt(
-        &root,
-        &ProjectManifest::None,
-        &UserLog::new(log::LevelFilter::Error),
-        &IgnoreDiagnostics,
-    )?;
+    let project = discover_for_fmt(&root, &ProjectManifest::None, None, &mut Vec::new())?;
     let source_root = root.join("src").canonicalize()?;
     assert_eq!(
         project

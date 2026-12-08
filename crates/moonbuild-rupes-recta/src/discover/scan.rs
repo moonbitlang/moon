@@ -27,19 +27,18 @@ use std::{
 use ignore::{WalkBuilder, WalkState};
 use moonutil::{
     constants::{MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON, is_ignored_directory_name},
-    diagnostic::DiagnosticReporter,
+    diagnostic::ManifestSources,
     manifest::{
-        ManifestFormat, MoonMod, preferred_manifest_in_dir,
-        read_package_desc_file_from_path_with_supported_targets_decl, warn_known_shadowed_manifest,
+        ManifestFormat, MoonMod, PackageManifestWarning, preferred_manifest_in_dir,
+        read_package_desc_file_from_path_with_supported_targets_decl,
     },
     module_name::ModuleName,
     package::{MoonPkg, SupportedTargetsDeclKind},
     resolution::ModuleSource,
-    user_log::UserLog,
 };
 use relative_path::PathExt;
 
-use super::DiscoverError;
+use super::{DiscoverError, DiscoveryWarning};
 use crate::pkg_name::{PackageFQN, PackagePath};
 
 /// A package declaration and the files observed in its directory. It contains
@@ -57,27 +56,18 @@ pub(crate) struct PackageInput {
     pub files: Vec<PathBuf>,
 }
 
-pub(crate) fn warn_package_name(package: &PackageFQN, user_log: &UserLog) {
+pub(super) fn package_name_is_ambiguous(package: &PackageFQN) -> bool {
     // TODO: Remove this exception once core/v128 follows the major-version
     // package naming convention. It remains valid when building core itself.
     let core_v128 =
         *package.module().name() == ("moonbitlang", "core") && package.package().as_str() == "v128";
-    if !core_v128
+    !core_v128
         && !package.module().name().username.is_empty()
         && !package.package().is_empty()
         && matches!(
             ModuleName::from(package.to_string().as_str()).major_version_suffix(),
             Ok(Some(_))
         )
-    {
-        user_log.warn(format!(
-            "Package `{}` in module `{}` has the same import path as a major-version module. \
-             Consider renaming package `{}` to avoid ambiguity.",
-            package,
-            package.module().name(),
-            package.package(),
-        ));
-    }
 }
 
 #[derive(Default)]
@@ -85,6 +75,7 @@ struct Entries {
     packages: Vec<(usize, PackageInput)>,
     files: Vec<(usize, PathBuf)>,
     error: Option<DiscoverError>,
+    warnings: Vec<(usize, PathBuf, PackageManifestWarning)>,
 }
 
 /// Publish one batch per worker, rather than synchronizing each visited entry.
@@ -109,8 +100,8 @@ pub(super) fn scan_packages(
     modules: &[(&ModuleSource, &Path, &MoonMod, bool)],
     allow_legacy: bool,
     workers: usize,
-    user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    sources: Option<&ManifestSources>,
+    warnings: &mut Vec<DiscoveryWarning>,
 ) -> Result<Vec<Vec<PackageInput>>, DiscoverError> {
     let mut roots = HashMap::<PathBuf, Vec<usize>>::new();
     for (index, (source, dir, module, _)) in modules.iter().enumerate() {
@@ -163,24 +154,22 @@ pub(super) fn scan_packages(
                 let package = PackagePath::new_from_rel_path(&relative)
                     .expect("directory relative to module is a valid package path");
                 for &index in indexes {
-                    let (source, _, module, is_project_owned) = modules[index];
-                    if let Some(input) = read_package_manifest(
+                    let (source, _, _, _) = modules[index];
+                    let mut package_warnings = Vec::new();
+                    let result = read_package_manifest(
                         source,
                         path,
                         package.clone(),
                         allow_legacy,
-                        is_project_owned,
-                        user_log,
-                        &moonutil::diagnostic::WithManifestSources {
-                            sources: reporter.sources(),
-                            reporter: &|mut diagnostic: moonutil::diagnostic::ManifestWarning| {
-                                if let Some(options) = &module.warn_list {
-                                    diagnostic.warn_list.insert_str(0, options);
-                                }
-                                reporter.report(diagnostic)
-                            },
-                        },
-                    )? {
+                        sources,
+                        &mut package_warnings,
+                    );
+                    collected.warnings.extend(
+                        package_warnings
+                            .into_iter()
+                            .map(|(path, warning)| (index, path, warning)),
+                    );
+                    if let Some(input) = result? {
                         collected.packages.push((index, input));
                     }
                 }
@@ -206,7 +195,13 @@ pub(super) fn scan_packages(
         // Formatting and -j1 stay on the calling thread.
         let mut collected = Entries::default();
         for entry in walker.build() {
-            read_entry(entry?, &mut collected)?;
+            if let Err(error) = entry
+                .map_err(DiscoverError::from)
+                .and_then(|entry| read_entry(entry, &mut collected))
+            {
+                collected.error = Some(error);
+                break;
+            }
         }
         vec![collected]
     } else {
@@ -234,6 +229,22 @@ pub(super) fn scan_packages(
             .into_inner()
             .expect("worker result collection is not poisoned")
     };
+    // Join every worker before selecting an error. A failing file and other
+    // completed workers may already have warnings that must still be delivered.
+    let mut notices: Vec<_> = batches
+        .iter_mut()
+        .flat_map(|batch| std::mem::take(&mut batch.warnings))
+        .collect();
+    notices.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    for (index, path, warning) in notices {
+        let (_, _, module, is_project_owned) = modules[index];
+        warnings.push(DiscoveryWarning::PackageManifest {
+            is_project_owned,
+            path,
+            module_warn_list: module.warn_list.clone(),
+            warning,
+        });
+    }
     let mut packages = (0..modules.len())
         .map(|_| HashMap::new())
         .collect::<Vec<_>>();
@@ -270,41 +281,40 @@ fn read_package_manifest(
     dir: &Path,
     package: PackagePath,
     allow_legacy: bool,
-    is_project_owned: bool,
-    user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    sources: Option<&ManifestSources>,
+    warnings: &mut Vec<(PathBuf, PackageManifestWarning)>,
 ) -> Result<Option<PackageInput>, DiscoverError> {
     let Some((path, manifest_format)) = preferred_manifest_in_dir(dir, MOON_PKG, MOON_PKG_JSON)
     else {
         return Ok(None);
     };
-    if is_project_owned
-        && matches!(manifest_format, ManifestFormat::New)
-        && dir.join(MOON_PKG_JSON).exists()
-    {
-        warn_known_shadowed_manifest(
-            MOON_PKG_JSON,
-            MOON_PKG,
-            &format!("at package root '{}'", dir.display()),
-            user_log,
-        );
+    let mut manifest_warnings = Vec::new();
+    if matches!(manifest_format, ManifestFormat::New) && dir.join(MOON_PKG_JSON).exists() {
+        manifest_warnings.push(PackageManifestWarning::ShadowedLegacyManifest {
+            root: dir.to_owned(),
+        });
     }
-    let (manifest, supported_targets_decl) = {
+    let result = {
         let _span = tracing::debug_span!("read_package_manifest", path = %path.display()).entered();
         read_package_desc_file_from_path_with_supported_targets_decl(
             &path,
-            user_log,
             allow_legacy,
-            is_project_owned,
-            reporter,
+            sources,
+            &mut manifest_warnings,
         )
         .map_err(|inner| DiscoverError::CantReadPackageFile {
             module: source.clone(),
             package: package.clone(),
             path: dir.to_owned(),
             inner,
-        })?
+        })
     };
+    warnings.extend(
+        manifest_warnings
+            .into_iter()
+            .map(|warning| (path.clone(), warning)),
+    );
+    let (manifest, supported_targets_decl) = result?;
     Ok(Some(PackageInput {
         root_path: dir.to_owned(),
         fqn: PackageFQN::new(source.clone(), package),

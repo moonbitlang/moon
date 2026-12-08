@@ -52,14 +52,15 @@ order. For example, `--warn-list=-27` suppresses the warning and its fix.
 A structured `link` with no explicit package kind requires the author to
 choose the kind. Boolean migrations can supply edits to [`moon fix`](fix.md).
 
-Commands deliver manifest diagnostics during discovery and package resolution.
+Commands deliver collected manifest diagnostics after discovery and package
+resolution, including notices from a phase that failed.
 Promoting a warning to an error stops the command after the current phase,
 before build planning, file formatting, or dependency-tree output; it does not
 interrupt delivery of other diagnostics or replace that phase's own error.
 This applies to terminal and JSON output. `moon tree --package --json` retains
 these errors in its `error` field. Fix collection explicitly continues after
 promoted warnings so it can obtain the edits needed to repair them. Output
-failures still propagate immediately.
+failures still propagate immediately during delivery.
 
 The optional module field `private = true` (or `"private": true` in JSON)
 requests private visibility for the published module: only authorized users may
@@ -136,12 +137,14 @@ package warning list has the wrong type, the field reader reports E4192 at its
 value in terminal and JSON diagnostics, including for `options("warn-list": ...)`.
 Legacy `moon.pkg.json` files use their own `MoonPkgJSON` converter. Both converters
 share package-kind resolution, import warnings, formatter defaults, and rule
-validation. Both readers warn about unknown option keys, including nested keys.
+validation. Both readers collect unknown option keys, including nested keys.
 Package decoding appends domain warnings to a caller-owned collection, including
 warnings found before a later validation error. It does not select an output
-channel or distinguish project packages from dependencies. The file reader
-applies that distinction and delivers warnings before returning the parse result;
-DSL package-kind warnings retain their source spans and suggested edits.
+channel or distinguish project packages from dependencies. RR discovery carries
+module roles and warning options alongside these notices. `moonbuild::prepare`
+selects project-owned notices and converts them into diagnostics or User Logs
+before propagating the discovery result. DSL package-kind warnings retain
+their source spans and suggested edits.
 Module diagnostics are retained with the parsed manifest until its role in
 resolution is known.
 
@@ -522,6 +525,9 @@ Build discovery scans directories and parses package manifests in parallel,
 using `-j` workers where provided and the available CPU count otherwise.
 `-j 1` uses serial scanning. Package preparation and ID assignment remain serial
 and follow module order and lexical package order.
+Scanner warnings follow module and manifest-path order, retaining their order
+within each file. A failed scan still delivers warnings from every worker that
+read a manifest before traversal stopped.
 
 The `source` field in `moon.mod` specifies where package scanning starts,
 relative to the folder containing `moon.mod`.

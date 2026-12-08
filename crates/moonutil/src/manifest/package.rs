@@ -53,6 +53,9 @@ mod tests;
 /// Callers decide which manifests' warnings to display and how to report them.
 #[derive(Debug)]
 pub enum PackageManifestWarning {
+    ShadowedLegacyManifest {
+        root: PathBuf,
+    },
     UnknownField {
         path: PathBuf,
         key: String,
@@ -86,6 +89,8 @@ pub enum PackageManifestWarning {
 impl std::fmt::Display for PackageManifestWarning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ShadowedLegacyManifest { root } => write!(f,
+                "Both moon.pkg.json and moon.pkg exist at package root '{}', using the new format moon.pkg. Please remove the deprecated moon.pkg.json.", root.display()),
             Self::UnknownField { path, key } => write!(
                 f,
                 "Unknown configuration key `{key}` in `{}`.",

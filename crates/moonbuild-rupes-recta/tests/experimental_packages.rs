@@ -22,11 +22,9 @@ use moonbuild_rupes_recta::{
     DiscoveryConfig, discover_synced_project, pkg_solve::PackageWarning, resolve::PackageResolution,
 };
 use moonutil::{
-    diagnostic::IgnoreDiagnostics,
     manifest::read_module_desc_file_in_dir,
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSource, ResolvedModule},
     target::TargetBackend::{self, Js, Native},
-    user_log::UserLog,
 };
 
 fn warnings(packages: &[(&str, &str)], backends: &[TargetBackend]) -> Vec<String> {
@@ -46,16 +44,11 @@ fn warnings(packages: &[(&str, &str)], backends: &[TargetBackend]) -> Vec<String
     let (module_graph, mid) = ModuleDependencyGraph::only_one_module(source, module);
     let mut module_dirs = DirSyncResult::new();
     module_dirs.insert(mid, dir.path().to_owned());
-    let log = UserLog::new(log::LevelFilter::Warn);
     let config = DiscoveryConfig::default();
-    let resolution = discover_synced_project(
-        &config,
-        (module_graph, module_dirs),
-        &log,
-        &IgnoreDiagnostics,
-    )
-    .unwrap()
-    .resolve_packages(backends);
+    let resolution =
+        discover_synced_project(&config, (module_graph, module_dirs), None, &mut Vec::new())
+            .unwrap()
+            .resolve_packages(backends);
     experimental_dependencies(resolution)
 }
 
@@ -240,13 +233,12 @@ fn experimental_warnings_only_report_imports_from_root_modules() {
             let mut module_dirs = DirSyncResult::new();
             module_dirs.insert(app_id, app_dir.clone());
             module_dirs.insert(dep_id, dep_dir.clone());
-            let log = UserLog::new(log::LevelFilter::Warn);
             let config = DiscoveryConfig::default();
             let resolution = discover_synced_project(
                 &config,
                 (module_graph, module_dirs),
-                &log,
-                &IgnoreDiagnostics,
+                None,
+                &mut Vec::new(),
             )
             .unwrap()
             .resolve_packages(TargetBackend::all());

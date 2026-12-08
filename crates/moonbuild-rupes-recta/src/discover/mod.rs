@@ -31,21 +31,21 @@ mod scan;
 pub(crate) mod synth;
 
 pub use model::{
-    DiscoverError, DiscoverResult, DiscoveredPackage, FmtProject, SingleFileSourceKind,
+    DiscoverError, DiscoverResult, DiscoveredPackage, DiscoveryWarning, FmtProject,
+    SingleFileSourceKind,
 };
 pub(crate) use model::{FmtModule, resolve_prebuild_path};
 pub(crate) use scan::PackageInput;
 
 use crate::pkg_name::PackageFQN;
 use moonutil::{
-    diagnostic::DiagnosticReporter,
-    manifest::{read_dependency_module_manifest, read_module_manifest, warn_module_manifest},
+    diagnostic::ManifestSources,
+    manifest::{module_manifest_warnings, read_dependency_module_manifest, read_module_manifest},
     project::ProjectManifest,
     resolution::{
         DirSyncResult, ModuleDependencyGraph, ModuleSource, ModuleSourceKind, ResolvedModule,
     },
     supported_targets::resolve_supported_targets,
-    user_log::UserLog,
 };
 use slotmap::SlotMap;
 use std::{
@@ -57,20 +57,22 @@ use tracing::{info, instrument};
 
 /// Discover packages and prepare their build inputs across resolved modules.
 /// Formatting uses [`discover_for_fmt`] instead.
+/// Warnings remain in the caller's collection on failure. This performs no
+/// user-facing output; `sources` optionally retains the original parsed inputs.
 #[instrument(skip_all)]
 pub fn discover_for_build(
     module_graph: &ModuleDependencyGraph,
     dirs: &DirSyncResult,
     jobs: Option<usize>,
-    user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    sources: Option<&ManifestSources>,
+    warnings: &mut Vec<DiscoveryWarning>,
 ) -> Result<DiscoverResult, DiscoverError> {
     info!("Starting package discovery across all modules");
     let workers = jobs
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
         .max(1);
     let mut res = DiscoverResult::default();
-    res.manifest_sources = reporter.sources().cloned();
+    res.manifest_sources = sources.cloned();
     let mut modules = Vec::new();
     for (id, source) in module_graph.all_modules_and_id() {
         if matches!(source.source(), ModuleSourceKind::SingleFile(_)) {
@@ -84,10 +86,7 @@ pub fn discover_for_build(
         // but obsolete packaging filters only prevent loading project manifests.
         let is_project_owned = module_graph.is_project_owned(id);
         let manifest = if is_project_owned {
-            read_module_manifest(dir, false).map(|(format, manifest)| {
-                warn_module_manifest(dir, format, &manifest, user_log);
-                manifest
-            })
+            read_module_manifest(dir, false).map(|(_, manifest)| manifest)
         } else {
             read_dependency_module_manifest(dir)
         }
@@ -96,6 +95,14 @@ pub fn discover_for_build(
             path: dir.clone(),
             inner,
         })?;
+        warnings.extend(
+            module_manifest_warnings(dir, moonutil::manifest::ManifestFormat::New, &manifest)
+                .into_iter()
+                .map(|warning| DiscoveryWarning::ModuleManifest {
+                    is_project_owned,
+                    warning,
+                }),
+        );
         if manifest.name != module_graph.module_info(id).name {
             return Err(DiscoverError::ModuleNameMismatch {
                 registry: module_graph.module_info(id).name.clone(),
@@ -123,16 +130,19 @@ pub fn discover_for_build(
             .collect::<Vec<_>>(),
         false,
         workers,
-        user_log,
-        reporter,
+        sources,
+        warnings,
     )?;
     // Preserve module/lexical package order for IDs and build preparation,
     // independently of the order in which scanning completes.
     for ((id, _, _, _, targets, is_project_owned), packages) in modules.into_iter().zip(scans) {
         for input in packages {
             let package = prepare::prepare_package(id, input, &targets)?;
-            if is_project_owned {
-                scan::warn_package_name(&package.fqn, user_log);
+            if scan::package_name_is_ambiguous(&package.fqn) {
+                warnings.push(DiscoveryWarning::AmbiguousPackageName {
+                    is_project_owned,
+                    package: package.fqn.clone(),
+                });
             }
             res.add_package(id, package.fqn.package().clone(), package)?;
         }
@@ -147,12 +157,13 @@ pub fn discover_for_build(
 
 /// Read only the current project's root modules and scan their packages.
 /// Legacy manifests remain readable here because formatting migrates them.
+/// Warnings remain available even when reading or preparing a later file fails.
 #[tracing::instrument(skip_all)]
 pub fn discover_for_fmt(
     source_dir: &Path,
     project_manifest: &ProjectManifest,
-    user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    sources: Option<&ManifestSources>,
+    warnings: &mut Vec<DiscoveryWarning>,
 ) -> Result<FmtProject, DiscoverError> {
     let single_module = [source_dir.to_owned()];
     let module_dirs = match project_manifest {
@@ -172,7 +183,14 @@ pub fn discover_for_fmt(
                     inner,
                 }
             })?;
-        warn_module_manifest(module_dir, manifest_format, &manifest, user_log);
+        warnings.extend(
+            module_manifest_warnings(module_dir, manifest_format, &manifest)
+                .into_iter()
+                .map(|warning| DiscoveryWarning::ModuleManifest {
+                    is_project_owned: true,
+                    warning,
+                }),
+        );
         let source = ModuleSource::from_local_module(&manifest, module_dir).map_err(|inner| {
             DiscoverError::CantReadLocalModuleFile {
                 path: module_dir.to_path_buf(),
@@ -184,13 +202,18 @@ pub fn discover_for_fmt(
             &[(&source, module_dir.as_path(), &manifest, true)],
             true,
             1,
-            user_log,
-            reporter,
+            sources,
+            warnings,
         )?
         .into_iter()
         .flatten()
         {
-            scan::warn_package_name(&input.fqn, user_log);
+            if scan::package_name_is_ambiguous(&input.fqn) {
+                warnings.push(DiscoveryWarning::AmbiguousPackageName {
+                    is_project_owned: true,
+                    package: input.fqn.clone(),
+                });
+            }
             if let Some(first) = names.insert(input.fqn.to_string(), input.fqn.clone()) {
                 return Err(DiscoverError::ConflictingPackageNameString {
                     first: first.into(),
@@ -212,13 +235,11 @@ pub fn discover_for_fmt(
 
 #[cfg(test)]
 mod tests {
-    use moonutil::diagnostic::IgnoreDiagnostics;
     use std::path::{Path, PathBuf};
 
     use moonutil::{
         manifest::{MoonMod, read_package_desc_file_from_path_with_supported_targets_decl},
         resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSource},
-        user_log::UserLog,
     };
 
     use super::prepare::{discover_c_stub_headers, discover_virtual_mbti_files};
@@ -236,13 +257,78 @@ mod tests {
     }
 
     #[test]
+    fn failed_scan_keeps_warnings_from_every_parsed_file() -> anyhow::Result<()> {
+        use moonutil::{diagnostic::ManifestSources, manifest::PackageManifestWarning};
+
+        let dir = tempfile::tempdir()?;
+        let root_dir = std::fs::canonicalize(dir.path())?;
+        std::fs::write(
+            root_dir.join("moon.mod"),
+            "name = \"test/warnings\"\nwarnings = \"+27\"\n",
+        )?;
+        let module = moonutil::manifest::read_module_desc_file_in_dir(&root_dir)?;
+        let source = ModuleSource::from_local_module(&module, &root_dir)?;
+        let (graph, root) = ModuleDependencyGraph::only_one_module(source, module);
+        let mut dirs = DirSyncResult::default();
+        dirs.insert(root, root_dir.clone());
+        let mut paths = Vec::new();
+        for index in 0..16 {
+            let package = root_dir.join(format!("pkg{index:02}"));
+            std::fs::create_dir(&package)?;
+            let path = package.join("moon.pkg");
+            let mut text = String::from("options(future: true)\n");
+            if index == 8 {
+                text.push_str("rule(name: \"duplicate\", command: \"first\")\nrule(name: \"duplicate\", command: \"second\")\n");
+            }
+            std::fs::write(&path, text)?;
+            paths.push(path);
+        }
+        for workers in [1, 4] {
+            let sources = ManifestSources::default();
+            let mut warnings = Vec::new();
+            let result =
+                discover_for_build(&graph, &dirs, Some(workers), Some(&sources), &mut warnings);
+            assert!(
+                matches!(result, Err(DiscoverError::CantReadPackageFile { .. })),
+                "{result:?}"
+            );
+            let observed: Vec<_> = warnings
+                .iter()
+                .map(|warning| {
+                    let super::DiscoveryWarning::PackageManifest {
+                        is_project_owned: true,
+                        path,
+                        module_warn_list,
+                        warning: PackageManifestWarning::UnknownField { key, .. },
+                    } = warning
+                    else {
+                        panic!("unexpected warning: {warning:?}")
+                    };
+                    assert_eq!(key, "future");
+                    assert_eq!(module_warn_list.as_deref(), Some("+27"));
+                    path.clone()
+                })
+                .collect();
+            // The source table records which workers reached a manifest. Even
+            // when another worker fails, each of those files must keep its notice.
+            let parsed: Vec<_> = paths
+                .iter()
+                .filter(|path| sources.get(path).is_some())
+                .cloned()
+                .collect();
+            assert!(parsed.contains(&paths[8]));
+            assert_eq!(observed, parsed, "workers={workers}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn formatting_does_not_prepare_native_build_inputs() -> anyhow::Result<()> {
         // The fixture has a C-stub path that builds must reject, while its
         // MoonBit files and manifests remain valid formatter inputs.
         let dir =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fmt_invalid_native_stub");
-        let log = UserLog::new(log::LevelFilter::Off);
-        let project = discover_for_fmt(&dir, &ProjectManifest::None, &log, &IgnoreDiagnostics)?;
+        let project = discover_for_fmt(&dir, &ProjectManifest::None, None, &mut Vec::new())?;
         assert_eq!(project.packages.len(), 1);
 
         let module = &project.modules[0].module;
@@ -253,94 +339,8 @@ mod tests {
         let mut dirs = moonutil::resolution::DirSyncResult::default();
         dirs.insert(id, dir);
         assert!(matches!(
-            crate::discover::discover_for_build(&graph, &dirs, Some(2), &log, &IgnoreDiagnostics),
+            crate::discover::discover_for_build(&graph, &dirs, Some(2), None, &mut Vec::new()),
             Err(DiscoverError::InvalidStubPath { .. })
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn manifest_warnings_follow_module_role_not_directory_name() -> anyhow::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let root_dir = dir.path().join(".mooncakes/project");
-        let dependency_dir = dir.path().join("local-dependency");
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/manifest_warning_roles");
-        for relative in [".mooncakes/project", "local-dependency"] {
-            let target = dir.path().join(relative);
-            std::fs::create_dir_all(&target)?;
-            for file in ["moon.mod", "moon.pkg"] {
-                std::fs::copy(fixture.join(relative).join(file), target.join(file))?;
-            }
-        }
-        let root_dir = std::fs::canonicalize(root_dir)?;
-        let root = moonutil::manifest::read_module_desc_file_in_dir(&root_dir)?;
-        let dependency = moonutil::manifest::read_dependency_module_manifest(&dependency_dir)?;
-        let (mut graph, root_id) = ModuleDependencyGraph::only_one_module(
-            ModuleSource::from_local_module(&root, &root_dir)?,
-            root,
-        );
-        let dependency_id = graph.add_module(
-            ModuleSource::from_local_module(&dependency, &dependency_dir)?,
-            std::sync::Arc::new(dependency),
-        );
-        let mut dirs = DirSyncResult::default();
-        dirs.insert(root_id, root_dir.clone());
-        dirs.insert(dependency_id, dependency_dir.clone());
-
-        for level in [log::LevelFilter::Warn, log::LevelFilter::Error] {
-            let (log, capture) = UserLog::captured(level);
-            // Only the dependency uses legacy link, so neither verbosity reports it.
-            discover_for_build(
-                &graph,
-                &dirs,
-                Some(2),
-                &log,
-                &|diagnostic: moonutil::diagnostic::ManifestWarning| {
-                    anyhow::bail!("unexpected dependency diagnostic: {}", diagnostic.message)
-                },
-            )?;
-            let warnings = capture.take();
-            let messages: Vec<_> = warnings
-                .iter()
-                .map(|warning| warning.message.as_str())
-                .collect();
-            if level == log::LevelFilter::Warn {
-                assert_eq!(
-                    messages,
-                    [
-                        format!(
-                            "Unknown configuration key `project-future` in `{}`.",
-                            root_dir.join("moon.mod").display()
-                        )
-                        .as_str(),
-                        "`options(\"supported-targets\": ...)` in `moon.pkg` is deprecated. Please use `supported_targets = ...` instead.",
-                        format!(
-                            "Unknown configuration key `project-future` in `{}`.",
-                            root_dir.join("moon.pkg").display()
-                        )
-                        .as_str(),
-                    ]
-                );
-            } else {
-                assert!(messages.is_empty());
-            }
-        }
-        // Suppressing a dependency's author-facing warnings must not suppress
-        // its parse errors.
-        std::fs::copy(
-            fixture.join("local-dependency/moon.pkg.invalid"),
-            dependency_dir.join("moon.pkg"),
-        )?;
-        assert!(matches!(
-            discover_for_build(
-                &graph,
-                &dirs,
-                Some(2),
-                &UserLog::new(log::LevelFilter::Warn),
-                &IgnoreDiagnostics,
-            ),
-            Err(super::DiscoverError::CantReadPackageFile { .. })
         ));
         Ok(())
     }
@@ -360,7 +360,6 @@ mod tests {
         let (module_graph, id) = ModuleDependencyGraph::only_one_module(source, module);
         let mut dirs = DirSyncResult::default();
         dirs.insert(id, root.clone());
-        let log = UserLog::new(log::LevelFilter::Error);
 
         for (stub, valid) in [
             ("native/../stub.c", true),
@@ -374,8 +373,7 @@ mod tests {
                 root.join("moon.pkg"),
                 format!("options(\"native-stub\": [{stub:?}])\n"),
             )?;
-            let result =
-                discover_for_build(&module_graph, &dirs, Some(2), &log, &IgnoreDiagnostics);
+            let result = discover_for_build(&module_graph, &dirs, Some(2), None, &mut Vec::new());
             if valid {
                 let discovered = result?;
                 let package = discovered
@@ -390,114 +388,6 @@ mod tests {
                     "{stub:?}: {result:?}"
                 );
             }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn discovery_warns_for_packages_named_like_major_version_modules() -> anyhow::Result<()> {
-        for (name, version, warning_count) in [
-            ("a/b", "0.1.0", 2),
-            ("a/b/v2", "2.0.0", 0),
-            ("moonbitlang/core", "0.1.0", 0),
-        ] {
-            let dir = tempfile::tempdir()?;
-            std::fs::write(
-                dir.path().join("moon.mod"),
-                format!(
-                    "name = \"{name}\"\nversion = \"{version}\"\noptions(\"source\": \"src\")\n"
-                ),
-            )?;
-            for package in ["", "c", "v0", "v1", "v2", "v3", "v02", "vx", "v2/c", "c/v2"] {
-                let path = dir.path().join("src").join(package);
-                std::fs::create_dir_all(&path)?;
-                std::fs::write(path.join("moon.pkg"), "")?;
-            }
-            let module = moonutil::manifest::read_module_desc_file_in_dir(dir.path())?;
-            let source = if name == "moonbitlang/core" {
-                ModuleSource::from_stdlib(&module, dir.path())?
-            } else {
-                ModuleSource::from_local_module(&module, dir.path())?
-            };
-            let (module_graph, id) = ModuleDependencyGraph::only_one_module(source, module);
-            let mut dirs = DirSyncResult::default();
-            dirs.insert(id, dir.path().to_owned());
-
-            for level in [log::LevelFilter::Warn, log::LevelFilter::Error] {
-                let (user_log, capture) = UserLog::captured(level);
-                let discovered = discover_for_build(
-                    &module_graph,
-                    &dirs,
-                    Some(2),
-                    &user_log,
-                    &IgnoreDiagnostics,
-                )?;
-                assert!(
-                    discovered
-                        .get_package_id_by_name(&format!("{name}/v2"))
-                        .is_some()
-                );
-                let warnings = capture.take();
-                let expected_count = if level == log::LevelFilter::Warn {
-                    warning_count
-                } else {
-                    0
-                };
-                assert_eq!(warnings.len(), expected_count, "{warnings:?}");
-                if expected_count != 0 {
-                    assert_eq!(
-                        warnings[0].message,
-                        "Package `a/b/v2` in module `a/b` has the same import path as a major-version module. Consider renaming package `v2` to avoid ambiguity."
-                    );
-                    assert_eq!(
-                        warnings[1].message,
-                        "Package `a/b/v3` in module `a/b` has the same import path as a major-version module. Consider renaming package `v3` to avoid ambiguity."
-                    );
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn discovery_does_not_warn_consumers_about_dependency_package_names() -> anyhow::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let app_dir = dir.path().join("app");
-        let dep_dir = dir.path().join("dep");
-        std::fs::create_dir_all(&app_dir)?;
-        std::fs::create_dir_all(dep_dir.join("v2"))?;
-        std::fs::write(app_dir.join("moon.mod"), "name = \"test/app\"\n")?;
-        std::fs::write(
-            dep_dir.join("moon.mod"),
-            "name = \"a/b\"\nversion = \"0.1.0\"\n",
-        )?;
-        std::fs::write(dep_dir.join("v2/moon.pkg"), "")?;
-        let app = moonutil::manifest::read_module_desc_file_in_dir(&app_dir)?;
-        let dep = moonutil::manifest::read_module_desc_file_in_dir(&dep_dir)?;
-
-        for source in [
-            ModuleSource::from_local_module(&dep, &dep_dir)?,
-            ModuleSource::from_version(
-                "a/b".into(),
-                dep.version
-                    .clone()
-                    .expect("test dependency declares a version"),
-            )?,
-        ] {
-            let (mut module_graph, app_id) = ModuleDependencyGraph::only_one_module(
-                ModuleSource::from_local_module(&app, &app_dir)?,
-                app.clone(),
-            );
-            let dep_id = module_graph.add_module(source, std::sync::Arc::new(dep.clone()));
-            let mut dirs = DirSyncResult::default();
-            dirs.insert(app_id, app_dir.clone());
-            dirs.insert(dep_id, dep_dir.clone());
-            let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
-
-            let discovered =
-                discover_for_build(&module_graph, &dirs, Some(2), &user_log, &IgnoreDiagnostics)?;
-            assert!(discovered.get_package_id_by_name("a/b/v2").is_some());
-            assert!(capture.take().is_empty());
         }
         Ok(())
     }
@@ -519,16 +409,17 @@ mod tests {
         let (module_graph, id) = ModuleDependencyGraph::only_one_module(source, module);
         let mut dirs = DirSyncResult::default();
         dirs.insert(id, dir.path().to_owned());
-        let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
-
-        discover_for_build(&module_graph, &dirs, Some(2), &user_log, &IgnoreDiagnostics)?;
-
-        let warnings = capture.take();
+        let mut warnings = Vec::new();
+        discover_for_build(&module_graph, &dirs, Some(2), None, &mut warnings)?;
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert_eq!(
-            warnings[0].message,
-            "Package `moonbitlang/core/v129` in module `moonbitlang/core` has the same import path as a major-version module. Consider renaming package `v129` to avoid ambiguity."
-        );
+        let super::DiscoveryWarning::AmbiguousPackageName {
+            package,
+            is_project_owned: true,
+        } = &warnings[0]
+        else {
+            panic!("expected a project package name warning: {warnings:?}")
+        };
+        assert_eq!(package.to_string(), "moonbitlang/core/v129");
         Ok(())
     }
 
@@ -565,14 +456,8 @@ options(
         let mut dirs = DirSyncResult::default();
         dirs.insert(id, dir.clone());
 
-        let discovered = discover_for_build(
-            &module_graph,
-            &dirs,
-            Some(2),
-            &UserLog::new(log::LevelFilter::Error),
-            &IgnoreDiagnostics,
-        )
-        .expect("failed to discover test packages");
+        let discovered = discover_for_build(&module_graph, &dirs, Some(2), None, &mut Vec::new())
+            .expect("failed to discover test packages");
 
         let module = discovered.module_info(id);
         assert_eq!(
@@ -627,14 +512,9 @@ source = ".src""#,
         dirs.insert(id, dir.clone());
 
         for workers in [1, 2] {
-            let discovered = discover_for_build(
-                &module_graph,
-                &dirs,
-                Some(workers),
-                &UserLog::new(log::LevelFilter::Error),
-                &IgnoreDiagnostics,
-            )
-            .expect("failed to discover test packages");
+            let discovered =
+                discover_for_build(&module_graph, &dirs, Some(workers), None, &mut Vec::new())
+                    .expect("failed to discover test packages");
 
             assert!(discovered.get_package_id_by_name("example/pkg").is_some());
             assert!(
@@ -674,10 +554,9 @@ dev_build(
 
         let (pkg, _) = read_package_desc_file_from_path_with_supported_targets_decl(
             &manifest_path,
-            &UserLog::new(log::LevelFilter::Error),
             false,
-            true,
-            &IgnoreDiagnostics,
+            None,
+            &mut Vec::new(),
         )
         .expect("failed to read package manifest");
 
