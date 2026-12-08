@@ -24,7 +24,7 @@ from the workspace root.
 | Wasmtime | `cargo build --locked -p moonrun --no-default-features --features wasmtime` |
 
 Both V8 builds use the same rusty_v8 adapter. For the 152 preview, download
-your target's artifact from the [trimmed V8 build](https://github.com/moonbitlang/v8-custom-builds/actions/runs/48023600842).
+your target's artifact from a successful [v152 build](https://github.com/moonbitlang/v8-custom-builds/actions/workflows/build.yml?query=branch%3Av152).
 Verify the compressed library against the artifact's `SHA256SUMS` and set
 `RUSTY_V8_ARCHIVE` to its absolute path. The build uses the target bindings
 included in the pinned `v8` crate. Use the same environment and target
