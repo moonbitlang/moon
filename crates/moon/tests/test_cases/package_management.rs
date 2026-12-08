@@ -679,6 +679,31 @@ fn test_moon_package_list() {
 }
 
 #[test]
+fn test_upgrade_refuses_split_toolchain_root() -> anyhow::Result<()> {
+    let dir = TestDir::new_empty();
+    let moon_home = tempfile::TempDir::new()?;
+    let toolchain_root = tempfile::TempDir::new()?;
+
+    // Installation layout is rejected before any runtime or network access.
+    snapbox::cmd::Command::new(moon_bin())
+        .current_dir(&dir)
+        .args([
+            "upgrade",
+            "--force",
+            "--non-interactive",
+            "--base-url",
+            "https://example.invalid",
+        ])
+        .env("MOON_HOME", moon_home.path())
+        .env("MOON_TOOLCHAIN_ROOT", toolchain_root.path())
+        .assert()
+        .failure()
+        .stdout_eq("")
+        .stderr_eq("Error: moon upgrade only supports toolchains installed under MOON_HOME. Active toolchain root is `[..]`, but MOON_HOME is `[..]`. Please upgrade this installation with the package manager or installer that owns the toolchain.\n");
+    Ok(())
+}
+
+#[test]
 fn test_postadd_is_explicit_and_repeatable() {
     let dir = TestDir::new("test_postadd_retry.in");
     let moon_home = tempfile::tempdir().unwrap();
