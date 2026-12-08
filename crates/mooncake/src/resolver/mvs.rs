@@ -1,51 +1,76 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, hash_map::Entry},
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
 };
 
 use anyhow::anyhow;
-use colored::Colorize;
 use moonutil::{
     constants::{MOON_MOD, MOON_MOD_JSON, is_moon_mod_exist},
     dependency::SourceDependencyInfo,
     manifest::MoonMod,
-    resolution::{
-        DependencyEdge, DependencyKind, ModuleName, ModuleSource, ModuleSourceKind, ResolvedEnv,
-    },
+    module_name::ModuleName,
+    resolution::{DependencyEdge, ModuleDependencyGraph, ModuleSource, ModuleSourceKind},
+    user_log::UserLog,
 };
 use semver::Version;
+use tokio::task::JoinSet;
+use tracing::Instrument;
 
-use super::{Resolver, ResolverError, env::ResolverEnv};
+use super::{ModuleResolutionError, ModuleResolver, context::ModuleResolutionContext};
+use crate::registry::{Registry, RegistryModuleNotFound, RegistryVersionNotFound, VersionReader};
+
+struct GatheredRequirements {
+    versions: HashMap<ModuleName, BTreeSet<ModuleSourceOrdWrapper>>,
+    manifests: HashMap<ModuleSource, Arc<MoonMod>>,
+}
 
 type WorkspaceRoots = HashMap<ModuleName, (ModuleSource, Arc<MoonMod>)>;
+
+/// Where to read a module, without any incoming dependency's version constraint.
+/// Unlike a ModuleSource, a local target has no actual version until it is read.
+/// Input roots already carry their manifest and need no further read.
+enum DependencyTarget {
+    Root(ModuleSource, Arc<MoonMod>),
+    Local { name: ModuleName, path: PathBuf },
+    Registry(ModuleSource),
+}
 
 /// A dependency solver that follows the MVS (minimal version selection) algorithm,
 /// which is the same as that Go uses.
 /// See https://research.swtch.com/vgo-mvs for more information.
+///
+/// Await the computation inside a Tokio LocalSet. The caller owns and drives
+/// the runtime; MVS owns only its queries and dependency graph computation.
 pub(crate) struct MvsSolver;
 
-impl Resolver for MvsSolver {
-    fn resolve(&mut self, env: &mut ResolverEnv, res: &mut ResolvedEnv) -> bool {
-        mvs_resolve(env, res)
+impl<R: Registry> ModuleResolver<R> for MvsSolver {
+    async fn resolve(
+        &mut self,
+        context: &mut ModuleResolutionContext<'_, R>,
+        module_graph: &mut ModuleDependencyGraph,
+        user_log: &UserLog,
+    ) -> bool {
+        mvs_resolve(context, module_graph, user_log).await
     }
 }
 
@@ -64,70 +89,47 @@ fn same_mvs_compatibility_set(lhs: &Version, rhs: &Version) -> bool {
     (lhs.major < 2 && rhs.major < 2) || lhs.major == rhs.major
 }
 
-fn select_min_version_satisfying<'a>(
-    dependency: &ModuleName,
-    dependant: &ModuleName,
-    req: &SourceDependencyInfo,
-    versions: impl Iterator<Item = &'a Version> + 'a,
-) -> Result<Version, ResolverError> {
-    let required = req.version().ok_or_else(|| {
-        ResolverError::Other(anyhow!(
-            "Registry dependency `{}` for module `{}` must specify a version",
-            dependency,
-            dependant
-        ))
-    })?;
-
-    // From lowest to highest version, find the first version that satisfies the requirement.
-    for version in versions {
-        if mvs_requirement_matches(required, version) {
-            return Ok(version.clone());
+/// Share a read failure while retaining diagnostics for every incoming edge.
+fn module_read_errors(
+    target: &DependencyTarget,
+    dependants: &[ModuleName],
+    error: anyhow::Error,
+) -> impl Iterator<Item = ModuleResolutionError> {
+    let module_missing = error.is::<RegistryModuleNotFound>();
+    let version_missing = error.is::<RegistryVersionNotFound>();
+    // Sharing the cause preserves its error chain in each diagnostic.
+    let error: Arc<dyn std::error::Error + Send + Sync> = error.into_boxed_dyn_error().into();
+    dependants.iter().map(move |dependant| match target {
+        DependencyTarget::Registry(source) if module_missing => {
+            ModuleResolutionError::ModuleMissing {
+                dependency: source.name().clone(),
+                dependant: dependant.clone(),
+            }
         }
-    }
-
-    eprintln!(
-        "{}: you may need to run `moon update` to update the registry",
-        "Hint".yellow()
-    );
-    Err(ResolverError::NoSatisfiedVersion {
-        dependency: dependency.clone(),
-        dependant: dependant.clone(),
-        required: required.clone(),
-    })
-}
-
-fn select_min_version_satisfying_in_env(
-    env: &mut ResolverEnv,
-    dependency: &ModuleName,
-    dependant: &ModuleName,
-    req: &SourceDependencyInfo,
-) -> Result<(Version, Arc<MoonMod>), ResolverError> {
-    let all_versions = env.all_versions_of(dependency).ok_or_else(|| {
-        eprintln!(
-            "{}: you may need to run `moon update` to update the registry",
-            "Hint".yellow()
-        );
-        ResolverError::ModuleMissing {
-            dependency: dependency.clone(),
+        DependencyTarget::Registry(source) if version_missing => {
+            ModuleResolutionError::VersionMissing {
+                dependency: source.name().clone(),
+                dependant: dependant.clone(),
+                required: source.version().clone(),
+            }
+        }
+        DependencyTarget::Registry(source) => ModuleResolutionError::RegistryReadFailed {
+            dependency: source.name().clone(),
             dependant: dependant.clone(),
+            required: source.version().clone(),
+            source: anyhow::Error::new(Arc::clone(&error)),
+        },
+        DependencyTarget::Local { name, path } => ModuleResolutionError::Other(anyhow!(
+            "While resolving local dependency `{}` for module `{}` at path `{}`: {}",
+            name,
+            dependant,
+            path.display(),
+            error
+        )),
+        DependencyTarget::Root(..) => {
+            ModuleResolutionError::Other(anyhow::Error::new(Arc::clone(&error)))
         }
-    })?;
-
-    let min_version_satisfying =
-        select_min_version_satisfying(dependency, dependant, req, all_versions.keys());
-    match min_version_satisfying {
-        Ok(version) => {
-            let source = ModuleSource::from_version(dependency.clone(), version.clone());
-            let module = env
-                .get(&source)
-                .ok_or_else(|| ResolverError::ModuleMissing {
-                    dependency: dependency.clone(),
-                    dependant: dependant.clone(),
-                })?;
-            Ok((version, module))
-        }
-        Err(err) => Err(err),
-    }
+    })
 }
 
 /// Checks whether resolving local dependency is allowed for the dependant package
@@ -135,18 +137,6 @@ fn local_dep_allowed(dependant: &ModuleSource) -> bool {
     match dependant.source() {
         ModuleSourceKind::Registry => false,
         ModuleSourceKind::Local(_) => true,
-        ModuleSourceKind::Git(_) => true,
-        ModuleSourceKind::Stdlib(_) => true,
-        ModuleSourceKind::SingleFile(_) => true,
-    }
-}
-
-/// Checks whether resolving git dependency is allowed for the dependant package
-fn git_dep_allowed(dependant: &ModuleSource) -> bool {
-    match dependant.source() {
-        ModuleSourceKind::Registry => false,
-        ModuleSourceKind::Local(_) => true,
-        ModuleSourceKind::Git(_) => true,
         ModuleSourceKind::Stdlib(_) => true,
         ModuleSourceKind::SingleFile(_) => true,
     }
@@ -160,9 +150,6 @@ fn root_path_of(dependant: &ModuleSource) -> PathBuf {
             panic!("Registry dependencies don't have a local root path!")
         }
         ModuleSourceKind::Local(path) => path.clone(),
-        ModuleSourceKind::Git(repo) => {
-            todo!("Resolve local downloaded path for git repo: {}", repo)
-        }
         ModuleSourceKind::Stdlib(path) => path.clone(),
         ModuleSourceKind::SingleFile(path) => path.clone(),
     }
@@ -201,24 +188,6 @@ impl From<ModuleSourceOrdWrapper> for ModuleSource {
     }
 }
 
-fn warn_about_skipped_local_or_git_dep(ms: &ModuleSource) {
-    match ms.source() {
-        ModuleSourceKind::Local(_) => {
-            log::warn!(
-                "A local dependency was skipped during version resolution: {}",
-                ms
-            );
-        }
-        ModuleSourceKind::Git(_) => {
-            log::warn!(
-                "A git dependency was skipped during version selection: {}",
-                ms
-            )
-        }
-        _ => (),
-    }
-}
-
 fn workspace_version_override_warning(
     req: &SourceDependencyInfo,
     dependant: &ModuleSource,
@@ -238,106 +207,259 @@ fn workspace_version_override_warning(
     ))
 }
 
-fn mvs_resolve(env: &mut ResolverEnv, res: &mut ResolvedEnv) -> bool {
-    let workspace_roots = res
-        .input_module_ids()
-        .iter()
-        .map(|&id| {
-            (
-                res.module_source(id).name().clone(),
-                (
-                    res.module_source(id).clone(),
-                    Arc::clone(res.module_info(id)),
-                ),
-            )
-        })
-        .collect::<WorkspaceRoots>();
-    let root_sources = res
-        .input_module_ids()
-        .iter()
-        .map(|&id| res.module_source(id).clone())
-        .collect::<HashSet<_>>();
-
+#[tracing::instrument(level = "debug", skip_all)]
+async fn gather_requirements<R: Registry>(
+    context: &mut ModuleResolutionContext<'_, R>,
+    module_graph: &ModuleDependencyGraph,
+    workspace_roots: &WorkspaceRoots,
+    user_log: &UserLog,
+) -> GatheredRequirements {
     // Ordered set used to ensure they are iterated in order later.
     let mut gathered_versions = HashMap::<ModuleName, BTreeSet<ModuleSourceOrdWrapper>>::new();
 
     // Collect all version constraints for each dependency.
-    let mut working_list = vec![];
-    let mut visited = HashSet::new();
-
-    log::debug!("Begin MVS solving");
-
-    working_list.extend(res.input_module_ids().iter().map(|&id| {
-        (
-            res.module_source(id).clone(),
-            Arc::clone(res.module_info(id)),
-        )
-    }));
-    if log::log_enabled!(log::Level::Debug) {
-        for &id in res.input_module_ids() {
-            log::debug!("MVS root item: {}", res.module_source(id));
-            visited.insert(res.module_source(id).clone());
+    let mut working_list = module_graph
+        .input_module_ids()
+        .iter()
+        .map(|&id| {
+            (
+                module_graph.module_source(id).clone(),
+                Arc::clone(module_graph.module_info(id)),
+            )
+        })
+        .collect::<Vec<_>>();
+    // Mark roots visited before traversal, and retain each visited manifest so
+    // final graph construction uses the same metadata without further lookups.
+    let mut loaded_modules = working_list.iter().cloned().collect::<HashMap<_, _>>();
+    let mut registry_requests = HashMap::<ModuleSource, Vec<ModuleName>>::new();
+    let mut read_failures = Vec::new();
+    let reader = Rc::new(context.version_reader());
+    let mut queries = JoinSet::new();
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        for &id in module_graph.input_module_ids() {
+            tracing::debug!(module = %module_graph.module_source(id), "registered root module");
         }
     }
 
-    // Do a DFS in the graph
-    while let Some((source, module)) = working_list.pop() {
-        log::debug!("-- Solving for {}", source);
-        let bin_deps = root_sources.contains(&source).then(|| {
-            module
-                .bin_deps
-                .iter()
-                .flat_map(|m| m.iter())
-                .map(|(k, v)| (k, &v.common))
-        });
-        let all_deps = module.deps.iter().chain(bin_deps.into_iter().flatten());
-        for (name, req) in all_deps {
-            let pkg_name = name.as_str().into();
-
-            let (ms, module) = match resolve_pkg(req, &source, env, &workspace_roots, &pkg_name) {
-                Ok(value) => value,
-                Err(e) => {
-                    env.report_error(e);
+    loop {
+        while let Some((source, module)) = working_list.pop() {
+            tracing::debug!(module = %source, "visiting module dependencies");
+            for (name, req) in &module.deps {
+                let module_name = name.as_str().into();
+                let target = match locate_module_dependency(
+                    req,
+                    &source,
+                    workspace_roots,
+                    &module_name,
+                    user_log,
+                ) {
+                    Ok(target) => target,
+                    Err(error) => {
+                        context.report_error(error);
+                        continue;
+                    }
+                };
+                if let DependencyTarget::Registry(registry_source) = target {
+                    // Keep every exact requirement, including versions MVS
+                    // later discards. Deduplicate before spawning any I/O.
+                    gathered_versions
+                        .entry(module_name)
+                        .or_default()
+                        .insert(registry_source.clone().into());
+                    match registry_requests.entry(registry_source.clone()) {
+                        Entry::Occupied(mut entry) => entry.get_mut().push(source.name().clone()),
+                        Entry::Vacant(entry) => {
+                            entry.insert(vec![source.name().clone()]);
+                            let reader = Rc::clone(&reader);
+                            let span = tracing::debug_span!(
+                                "read_registry_version",
+                                module = %registry_source
+                            );
+                            queries.spawn_local(
+                                async move {
+                                    let result = reader
+                                        .read_version(
+                                            registry_source.name(),
+                                            registry_source.version(),
+                                        )
+                                        .await;
+                                    (registry_source, result)
+                                }
+                                .instrument(span),
+                            );
+                        }
+                    }
                     continue;
                 }
-            };
 
-            // Add module to working list
-            if visited.insert(ms.clone()) {
-                working_list.push((ms.clone(), module));
+                let (ms, module) = match target {
+                    DependencyTarget::Registry(_) => {
+                        unreachable!("registry query was dispatched above")
+                    }
+                    DependencyTarget::Root(source, module) => (source, module),
+                    DependencyTarget::Local { name, path } => {
+                        let module = match context.resolve_local_module(&path) {
+                            Ok(module) => module,
+                            Err(error) => {
+                                read_failures.push((
+                                    DependencyTarget::Local { name, path },
+                                    source.name().clone(),
+                                    error,
+                                ));
+                                continue;
+                            }
+                        };
+                        let ms = match ModuleSource::new_full(
+                            name,
+                            module.version.clone().expect("Expected version in module"),
+                            ModuleSourceKind::Local(path),
+                        ) {
+                            Ok(source) => source,
+                            Err(error) => {
+                                context.report_error(ModuleResolutionError::Other(error.into()));
+                                continue;
+                            }
+                        };
+                        // The minimum version belongs to this dependency edge;
+                        // reading the target only tells us the actual version.
+                        if let Some(required) = req.version()
+                            && !mvs_requirement_matches(required, ms.version())
+                        {
+                            context.report_error(ModuleResolutionError::LocalDepVersionMismatch {
+                                dependant: source.name().clone(),
+                                dependency: module_name.clone(),
+                                actual: ms.version().clone(),
+                                required: required.clone(),
+                            });
+                            continue;
+                        }
+                        (ms, module)
+                    }
+                };
+                if let Entry::Vacant(entry) = loaded_modules.entry(ms.clone()) {
+                    entry.insert(Arc::clone(&module));
+                    working_list.push((ms.clone(), module));
+                }
+                gathered_versions
+                    .entry(module_name)
+                    .or_default()
+                    .insert(ms.into());
             }
-
-            // Add to gathered versions
-            gathered_versions
-                .entry(pkg_name)
-                .or_default()
-                .insert(ms.into());
+        }
+        let Some(completed) = queries.join_next().await else {
+            break;
+        };
+        let (source, result) = match completed {
+            Ok(completed) => completed,
+            Err(error) => {
+                context.report_error(ModuleResolutionError::Other(error.into()));
+                queries.shutdown().await;
+                break;
+            }
+        };
+        match result {
+            Ok(info) => {
+                let module = context.record_registry_module(source.name(), source.version(), info);
+                tracing::debug!(module = %source, "resolved registry dependency");
+                loaded_modules.insert(source.clone(), Arc::clone(&module));
+                // Expand this result before waiting for any slower sibling.
+                working_list.push((source, module));
+            }
+            Err(error) => {
+                let dependant = registry_requests[&source][0].clone();
+                read_failures.push((DependencyTarget::Registry(source), dependant, error));
+            }
         }
     }
+    read_failures.sort_by_cached_key(|(target, dependant, _)| match target {
+        DependencyTarget::Registry(source) => (source.to_string(), String::new()),
+        DependencyTarget::Local { name, path } => {
+            (format!("{name}@{}", path.display()), dependant.to_string())
+        }
+        DependencyTarget::Root(source, _) => (source.to_string(), dependant.to_string()),
+    });
+    // Finish traversal first: another module may also request a failed version.
+    for (target, dependant, error) in read_failures {
+        let mut dependants = match &target {
+            DependencyTarget::Registry(source) => registry_requests
+                .remove(source)
+                .expect("registry target was registered before reading"),
+            _ => vec![dependant],
+        };
+        dependants.sort();
+        for error in module_read_errors(&target, &dependants, error) {
+            if matches!(
+                error,
+                ModuleResolutionError::ModuleMissing { .. }
+                    | ModuleResolutionError::VersionMissing { .. }
+            ) {
+                user_log.warn("you may need to run `moon update` to update the registry");
+            }
+            context.report_error(error);
+        }
+    }
+    GatheredRequirements {
+        versions: gathered_versions,
+        manifests: loaded_modules,
+    }
+}
 
-    if env.any_errors() {
-        log::warn!("Errors in MVS dependency solving, bailing out.");
+#[tracing::instrument(
+    level = "debug",
+    skip_all,
+    fields(root_count = module_graph.input_module_ids().len())
+)]
+async fn mvs_resolve<R: Registry>(
+    context: &mut ModuleResolutionContext<'_, R>,
+    module_graph: &mut ModuleDependencyGraph,
+    user_log: &UserLog,
+) -> bool {
+    let workspace_roots = module_graph
+        .input_module_ids()
+        .iter()
+        .map(|&id| {
+            (
+                module_graph.module_source(id).name().clone(),
+                (
+                    module_graph.module_source(id).clone(),
+                    Arc::clone(module_graph.module_info(id)),
+                ),
+            )
+        })
+        .collect::<WorkspaceRoots>();
+    // Only traversal awaits registry I/O. Selection and graph construction
+    // below compute directly from the gathered manifests.
+    let gathered = gather_requirements(context, module_graph, &workspace_roots, user_log).await;
+    if context.any_errors() {
         return false;
     }
+    let GatheredRequirements {
+        versions: gathered_versions,
+        manifests: loaded_modules,
+    } = gathered;
 
-    log::debug!("Selecting minimal version for each set of compatible versions");
+    tracing::debug!("selecting minimal version for each compatibility set");
 
     // Select the minimal version of each compatible version set.
     let mut settled_versions = HashMap::<ModuleName, BTreeSet<ModuleSourceOrdWrapper>>::new();
     for (name, versions) in gathered_versions {
-        log::debug!("-- Module {}", name);
+        let _span = tracing::debug_span!("select_module_version", module = %name).entered();
 
         let mut versions = versions.into_iter().map(|x| x.0);
         let mut curr = versions.next().unwrap();
-        log::debug!("---- seen {}", curr);
+        tracing::debug!(version = %curr, "considering version");
         for v in versions {
             if same_mvs_compatibility_set(curr.version(), v.version()) {
                 // v >= curr, as implied by btreeset
-                // Emit a warning if the skipped dep is local or git, as they are manually specified
-                warn_about_skipped_local_or_git_dep(&curr);
+                // Local dependencies were explicitly chosen by the user.
+                if matches!(curr.source(), ModuleSourceKind::Local(_)) {
+                    user_log.warn(format!(
+                        "A local dependency was skipped during version resolution: {curr}"
+                    ));
+                }
                 curr = v;
             } else {
-                log::debug!("---- selected {}", curr);
+                tracing::debug!(version = %curr, "selected version");
                 settled_versions
                     .entry(name.clone())
                     .or_default()
@@ -345,57 +467,46 @@ fn mvs_resolve(env: &mut ResolverEnv, res: &mut ResolvedEnv) -> bool {
                 // This starts a new incompatible set.
                 curr = v;
             }
-            log::debug!("---- seen {}", curr);
+            tracing::debug!(version = %curr, "considering version");
         }
         // There's one last version left to be inserted
-        log::debug!("---- selected {}", curr);
+        tracing::debug!(version = %curr, "selected version");
         settled_versions
             .entry(name)
             .or_default()
             .insert(curr.into());
     }
 
-    log::debug!("Building result dependency graph");
+    tracing::debug!("building resolved dependency graph");
 
     // And finally, build the dependency graph
-    log::debug!("-- Reusing root modules");
-    let mut working_list = res
+    let mut working_list = module_graph
         .input_module_ids()
         .iter()
         .map(|&id| {
-            log::debug!("---- {} -> {:?}", res.module_source(id), id);
+            tracing::debug!(
+                module = %module_graph.module_source(id),
+                module_id = ?id,
+                "reusing root module"
+            );
             (
-                Arc::clone(res.module_info(id)),
-                res.module_source(id).clone(),
+                Arc::clone(module_graph.module_info(id)),
+                module_graph.module_source(id).clone(),
             )
         })
         .collect::<Vec<_>>();
-    let mut visited = res
+    let mut visited = module_graph
         .input_module_ids()
         .iter()
-        .map(|&id| (res.module_source(id).clone(), id))
+        .map(|&id| (module_graph.module_source(id).clone(), id))
         .collect::<HashMap<_, _>>();
 
-    log::debug!("-- Inserting dependencies");
     while let Some((module, module_source)) = working_list.pop() {
         let pkg = module_source;
 
         let curr_id = *visited.get(&pkg).unwrap();
 
-        let regular_deps = module
-            .deps
-            .iter()
-            .map(|(k, v)| (k, v, DependencyKind::Regular));
-
-        let bin_deps = root_sources.contains(&pkg).then(|| {
-            module.bin_deps.iter().flat_map(|map| {
-                map.iter()
-                    .map(|(k, v)| (k, &v.common, DependencyKind::Binary))
-            })
-        });
-
-        let all_deps = regular_deps.chain(bin_deps.into_iter().flatten());
-        for (dep_name, req, kind) in all_deps {
+        for (dep_name, req) in &module.deps {
             let dep_name = dep_name.parse().unwrap();
             // If any malformed name, it should be reported in the previous round
 
@@ -408,13 +519,13 @@ fn mvs_resolve(env: &mut ResolverEnv, res: &mut ResolvedEnv) -> bool {
                     None => true,
                 }) else {
                     if let Some(required) = req.version() {
-                        env.report_error(ResolverError::NoSatisfiedVersion {
+                        context.report_error(ModuleResolutionError::NoSatisfiedVersion {
                             dependency: dep_name.clone(),
                             dependant: pkg.name().clone(),
                             required: required.clone(),
                         });
                     } else {
-                        env.report_error(ResolverError::Other(anyhow!(
+                        context.report_error(ModuleResolutionError::Other(anyhow!(
                             "No settled version found for dependency `{}` while building edges for `{}`",
                             dep_name,
                             pkg
@@ -428,54 +539,60 @@ fn mvs_resolve(env: &mut ResolverEnv, res: &mut ResolvedEnv) -> bool {
             let id = if let Some(id) = visited.get(resolved) {
                 *id
             } else {
-                let dep_module = env.get(resolved).unwrap();
-                let id = res.add_module(resolved.clone(), Arc::clone(&dep_module));
-                log::debug!("---- {} -> {:?}", resolved, id);
+                let dep_module = Arc::clone(
+                    loaded_modules
+                        .get(resolved)
+                        .expect("selected modules were loaded during traversal"),
+                );
+                let id = module_graph.add_module(resolved.clone(), Arc::clone(&dep_module));
+                tracing::debug!(module = %resolved, module_id = ?id, "inserted resolved module");
                 visited.insert(resolved.clone(), id);
                 working_list.push((dep_module, resolved.clone()));
                 id
             };
-            log::debug!("---- {}.deps[{}] = {}", pkg, dep_name, resolved);
+            tracing::debug!(
+                dependant = %pkg,
+                dependency = %dep_name,
+                resolved = %resolved,
+                "inserted dependency edge"
+            );
 
             // Add dependency
-            res.add_dependency(
-                curr_id,
-                id,
-                &DependencyEdge {
-                    name: dep_name,
-                    kind,
-                },
-            );
+            module_graph.add_dependency(curr_id, id, &DependencyEdge { name: dep_name });
         }
     }
 
-    if env.any_errors() {
-        log::warn!("Errors while building resolved dependency graph, bailing out.");
+    if context.any_errors() {
         return false;
     }
-
-    log::debug!("Finished MVS solving");
 
     true
 }
 
-fn resolve_pkg(
+/// Choose a root, a canonical local directory, or an exact registry version.
+/// Locating a target does not read a manifest or query the registry.
+fn locate_module_dependency(
     req: &SourceDependencyInfo,
     dependant: &ModuleSource,
-    env: &mut ResolverEnv,
     workspace_roots: &WorkspaceRoots,
-    pkg_name: &ModuleName,
-) -> Result<(ModuleSource, Arc<MoonMod>), ResolverError> {
-    if let Some((source, module)) = workspace_roots.get(pkg_name) {
+    module_name: &ModuleName,
+    user_log: &UserLog,
+) -> Result<DependencyTarget, ModuleResolutionError> {
+    // Registry metadata bypasses manifest parsing, so check transitive
+    // requirements here as well as declarations read from manifests.
+    module_name
+        .validate_version(req.version())
+        .map_err(|err| ModuleResolutionError::Other(err.into()))?;
+    if let Some((source, module)) = workspace_roots.get(module_name) {
         if let Some(warning) = workspace_version_override_warning(req, dependant, source) {
-            log::warn!("{warning}");
+            user_log.warn(warning);
         }
-        log::debug!(
-            "---- Dependency {} resolved to workspace module {}",
-            pkg_name,
-            source
+        tracing::debug!(
+            dependency = %module_name,
+            resolved = %source,
+            "resolved dependency to workspace module"
         );
-        return Ok((source.clone(), Arc::clone(module)));
+        return Ok(DependencyTarget::Root(source.clone(), Arc::clone(module)));
     }
 
     if let Some(path) = req.path()
@@ -491,88 +608,69 @@ fn resolve_pkg(
         );
         let dep_path = root.join(path);
         let dep_path = dunce::canonicalize(&dep_path).map_err(|err| {
-            ResolverError::Other(anyhow!(
+            ModuleResolutionError::Other(anyhow!(
                 "While resolving local dependency `{}` for module `{}` at path `{}`: {}",
-                pkg_name,
+                module_name,
                 dependant.name(),
                 dep_path.display(),
                 err
             ))
         })?;
         if !is_moon_mod_exist(&dep_path) {
-            return Err(ResolverError::Other(anyhow!(
+            return Err(ModuleResolutionError::Other(anyhow!(
                 "Failed to find `{}` or `{}` for local dependency `{}` of module `{}` at path `{}`",
                 MOON_MOD,
                 MOON_MOD_JSON,
-                pkg_name,
+                module_name,
                 dependant.name(),
                 dep_path.display()
             )));
         }
-        let res = env
-            .resolve_local_module(&dep_path)
-            .map_err(|err| match err {
-                ResolverError::Other(err) => ResolverError::Other(anyhow!(
-                    "While resolving local dependency `{}` for module `{}` at path `{}`: {}",
-                    pkg_name,
-                    dependant.name(),
-                    dep_path.display(),
-                    err
-                )),
-                err => err,
-            })?;
-        let ms = ModuleSource::new_full(
-            pkg_name.clone(),
-            res.version.clone().expect("Expected version in module"),
-            ModuleSourceKind::Local(dep_path),
-        );
-        // Assert version matches
-        if let Some(actual) = &res.version
-            && let Some(required) = req.version()
-            && !mvs_requirement_matches(required, actual)
-        {
-            return Err(ResolverError::LocalDepVersionMismatch {
-                dependant: dependant.name().clone(),
-                dependency: pkg_name.clone(),
-                actual: actual.clone(),
-                required: required.clone(),
-            });
-        }
-        return Ok((ms, res));
+        return Ok(DependencyTarget::Local {
+            name: module_name.clone(),
+            path: dep_path,
+        });
     }
-    if req.git().is_some() && git_dep_allowed(dependant) {
-        // TODO: Try resolving using git dependency
-    }
-    // If neither git nor local dependencies can be resolved (either because the user
-    // didn't specify it at all, or because the repo comes from a registry), we fallback
-    // to resolving from a registry.
-    let (version, module) =
-        select_min_version_satisfying_in_env(env, pkg_name, dependant.name(), req)?;
-    log::debug!(
-        "---- Dependency {}, required {:?}, selected {}",
-        pkg_name,
-        req,
-        version
-    );
-    let ms = ModuleSource::new_full(pkg_name.clone(), version, ModuleSourceKind::Registry);
-    Ok((ms, module))
+
+    // Registry dependencies do not apply local path overrides from published modules.
+    let required = req.version().ok_or_else(|| {
+        ModuleResolutionError::Other(anyhow!(
+            "Registry dependency `{}` for module `{}` must specify a version",
+            module_name,
+            dependant.name()
+        ))
+    })?;
+    // Traverse the declared version's dependencies before merging MVS requirements.
+    // Substituting a later release here would let registry changes alter the graph.
+    let source = ModuleSource::from_version(module_name.clone(), required.clone())
+        .map_err(|err| ModuleResolutionError::Other(err.into()))?;
+    tracing::debug!(dependency = %module_name, required = ?req, "located registry dependency");
+    Ok(DependencyTarget::Registry(source))
 }
 
 #[cfg(test)]
 mod test {
+    use std::{
+        cell::{Cell, RefCell},
+        collections::HashSet,
+    };
+
     use expect_test::expect;
+    use moonutil::dependency::SourceLocalDependencyInfo;
     use moonutil::resolution::ModuleId;
     use moonutil::resolution::{DependencyEdge, ResolvedModule, ResolvedRootModules};
     use petgraph::dot::{Config, Dot};
-    use test_log::test;
+    use tokio::{runtime::Builder, task::LocalSet};
 
     use super::*;
-    use crate::registry::Registry;
     use crate::registry::mock::{MockRegistry, create_mock_module};
-    use crate::resolver::ResolverErrors;
-    use crate::resolver::env::ResolverEnv;
+    use crate::registry::{Registry, RegistryVersionInfo};
+    use crate::resolver::context::ModuleResolutionContext;
+    use crate::resolver::{
+        ModuleResolutionConfig, ModuleResolutionErrors, prepare_roots, resolve_modules,
+    };
 
-    fn create_mock_registry() -> Box<dyn Registry> {
+    fn create_mock_registry() -> MockRegistry {
         let mut registry = MockRegistry::new();
         registry
             .add_module_full("dep/one", "0.1.1", [])
@@ -591,39 +689,62 @@ mod test {
                 "0.2.0",
                 [("dep/one", "0.2.0"), ("dep/two", "0.2.0")],
             );
-        Box::new(registry)
+        registry
     }
 
-    #[test]
-    fn api_walkthrough() {
+    fn resolve_silently<R: Registry>(
+        resolver: &mut MvsSolver,
+        context: &mut ModuleResolutionContext<'_, R>,
+        module_graph: &mut ModuleDependencyGraph,
+    ) -> bool {
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        LocalSet::new().block_on(
+            &runtime,
+            resolver.resolve(
+                context,
+                module_graph,
+                &UserLog::new(log::LevelFilter::Error),
+            ),
+        )
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn api_walkthrough() {
         let registry = create_mock_registry();
 
         let mut resolver = MvsSolver;
         let module_name: ModuleName = "dep/three".parse().unwrap();
         let version: Version = "0.1.0".parse().unwrap();
-        let root_ms = ModuleSource::from_version(module_name.clone(), version.clone());
+        let root_ms = ModuleSource::from_version(module_name.clone(), version.clone()).unwrap();
         let root = Arc::new(create_mock_module(
             "dep/three",
             "0.1.0",
             [("dep/two", "0.1.0")],
         ));
         let (roots, _) = ResolvedModule::only_one_module(root_ms.clone(), root);
-        let mut env = ResolverEnv::new(registry.as_ref());
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut context = ModuleResolutionContext::new(&registry);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        // The caller can await MVS within an existing runtime; the solver
+        // must not construct or block on a nested runtime.
+        let status = LocalSet::new()
+            .run_until(resolver.resolve(
+                &mut context,
+                &mut module_graph,
+                &UserLog::new(log::LevelFilter::Error),
+            ))
+            .await;
         assert!(status, "Resolve failed");
-        let result = result_env;
 
-        let id = result
+        let id = module_graph
             .all_modules_and_id()
             .find(|(_, ms)| ms.name() == &module_name && ms.version() == &version)
             .map(|(id, _)| id)
             .expect("Module not found");
         expect!["ModuleId(1v1)"].assert_eq(&format!("{:?}", &id));
-        let mt = result.module_source(id);
+        let mt = module_graph.module_source(id);
         expect!["dep/three@0.1.0"].assert_eq(&format!("{mt:?}"));
 
-        let module_info = result.module_info(id);
+        let module_info = module_graph.module_info(id);
         expect![[r#"
             MoonMod {
                 name: "dep/three",
@@ -634,10 +755,10 @@ mod test {
                         patch: 0,
                     },
                 ),
+                private: None,
                 deps: {
                     "dep/two": 0.1.0,
                 },
-                bin_deps: None,
                 readme: None,
                 repository: None,
                 license: None,
@@ -645,13 +766,10 @@ mod test {
                 description: None,
                 compile_flags: None,
                 link_flags: None,
-                checksum: None,
                 source: None,
                 rule: None,
                 ext: Null,
                 warn_list: None,
-                include: None,
-                exclude: None,
                 preferred_target: None,
                 supported_targets: None,
                 scripts: None,
@@ -660,28 +778,28 @@ mod test {
         "#]]
         .assert_debug_eq(module_info);
 
-        let deps = result.deps(id).collect::<Vec<_>>();
+        let deps = module_graph.deps(id).collect::<Vec<_>>();
         expect![[r#"
             "[ModuleId(2v1)]"
         "#]]
         .assert_debug_eq(&format!("{:?}", &deps));
 
-        let deps_keyed = result.deps_keyed(id).collect::<Vec<_>>();
+        let deps_keyed = module_graph.deps_keyed(id).collect::<Vec<_>>();
         expect![[r#"
-            "[(ModuleId(2v1), DependencyEdge { name: dep/two, kind: Regular })]"
+            "[(ModuleId(2v1), DependencyEdge { name: dep/two })]"
         "#]]
         .assert_debug_eq(&format!("{:?}", &deps_keyed));
 
         let key1 = "dep/two".parse::<DependencyEdge>().unwrap();
         let key2 = "dep/three".parse::<DependencyEdge>().unwrap();
-        let x1 = result.dep_with_key(id, &key1);
-        let x2 = result.dep_with_key(id, &key2);
+        let x1 = module_graph.dep_with_key(id, &key1);
+        let x2 = module_graph.dep_with_key(id, &key2);
         expect!["(Some(ModuleId(2v1)), None)"].assert_eq(&format!("{:?}", (x1, x2)));
 
-        let dep_count = result.dep_count(id);
+        let dep_count = module_graph.dep_count(id);
         expect!["1"].assert_eq(&dep_count.to_string());
 
-        let all_packages = result.all_modules().collect::<Vec<_>>();
+        let all_packages = module_graph.all_modules().collect::<Vec<_>>();
         expect![[r#"
             [
                 dep/three@0.1.0,
@@ -691,7 +809,7 @@ mod test {
         "#]]
         .assert_debug_eq(&all_packages);
 
-        let all_packages_and_id = result.all_modules_and_id().collect::<Vec<_>>();
+        let all_packages_and_id = module_graph.all_modules_and_id().collect::<Vec<_>>();
         expect![[r#"
             [
                 (
@@ -716,7 +834,7 @@ mod test {
         "#]]
         .assert_debug_eq(&all_packages_and_id);
 
-        let graph = result.graph();
+        let graph = module_graph.graph();
         expect![[r#"
             digraph {
                 0 [ label = "ModuleId(1v1)" ]
@@ -732,42 +850,53 @@ mod test {
         ));
     }
 
-    fn id_from_mod_name(result: &ResolvedEnv, mod_name: &ModuleSource) -> Option<ModuleId> {
-        result
+    fn id_from_mod_name(
+        module_graph: &ModuleDependencyGraph,
+        mod_name: &ModuleSource,
+    ) -> Option<ModuleId> {
+        module_graph
             .all_modules_and_id()
             .find(|(_, m)| *m == mod_name)
             .map(|(id, _)| id)
     }
 
-    fn assert_depends_on(result: &ResolvedEnv, pkg1: &str, pkg2: &str) {
+    fn assert_depends_on(module_graph: &ModuleDependencyGraph, pkg1: &str, pkg2: &str) {
         let pkg1 = pkg1.parse().expect("Invalid pkg1");
         let pkg2 = pkg2.parse().expect("Invalid pkg2");
-        assert_depends_on_source(result, &pkg1, &pkg2);
+        assert_depends_on_source(module_graph, &pkg1, &pkg2);
     }
 
-    fn assert_depends_on_source(result: &ResolvedEnv, pkg1: &ModuleSource, pkg2: &ModuleSource) {
+    fn assert_depends_on_source(
+        module_graph: &ModuleDependencyGraph,
+        pkg1: &ModuleSource,
+        pkg2: &ModuleSource,
+    ) {
         // we're writing tests, so we can use a slightly inefficient way to get IDs
         // from module names, since we don't have a lot of modules in tests
-        let id1 = id_from_mod_name(result, pkg1).expect("pkg1 not found in the result");
-        let id2 = id_from_mod_name(result, pkg2).expect("pkg2 not found in the result");
+        let id1 = id_from_mod_name(module_graph, pkg1).expect("pkg1 not found in the result");
+        let id2 = id_from_mod_name(module_graph, pkg2).expect("pkg2 not found in the result");
         assert!(
-            result.graph().contains_edge(id1, id2),
+            module_graph.graph().contains_edge(id1, id2),
             "{pkg1} does not depend on {pkg2}"
         );
     }
 
-    fn assert_no_depends_on(result: &ResolvedEnv, pkg1: &str, pkg2: &str) {
+    fn assert_no_depends_on(module_graph: &ModuleDependencyGraph, pkg1: &str, pkg2: &str) {
         let pkg1 = pkg1.parse().expect("Invalid pkg1");
         let pkg2 = pkg2.parse().expect("Invalid pkg2");
-        assert_no_depends_on_source(result, &pkg1, &pkg2);
+        assert_no_depends_on_source(module_graph, &pkg1, &pkg2);
     }
 
-    fn assert_no_depends_on_source(result: &ResolvedEnv, pkg1: &ModuleSource, pkg2: &ModuleSource) {
-        let id1 = id_from_mod_name(result, pkg1);
-        let id2 = id_from_mod_name(result, pkg2);
+    fn assert_no_depends_on_source(
+        module_graph: &ModuleDependencyGraph,
+        pkg1: &ModuleSource,
+        pkg2: &ModuleSource,
+    ) {
+        let id1 = id_from_mod_name(module_graph, pkg1);
+        let id2 = id_from_mod_name(module_graph, pkg2);
         if let (Some(id1), Some(id2)) = (id1, id2) {
             assert!(
-                !result.graph().contains_edge(id1, id2),
+                !module_graph.graph().contains_edge(id1, id2),
                 "{pkg1} depends on {pkg2}"
             );
         } else {
@@ -780,6 +909,7 @@ mod test {
             module.name.parse().unwrap(),
             module.version.clone().unwrap(),
         )
+        .unwrap()
     }
 
     fn create_mock_workspace_source(module: &MoonMod, path: &str) -> ModuleSource {
@@ -788,6 +918,7 @@ mod test {
             PathBuf::from(path),
             module.version.clone().unwrap(),
         )
+        .unwrap()
     }
 
     fn create_mock_root(root: impl Into<Arc<MoonMod>>) -> ResolvedRootModules {
@@ -808,17 +939,113 @@ mod test {
     }
 
     #[test]
+    fn major_version_suffixes_are_checked_in_transitive_requirements() {
+        let mut registry = MockRegistry::new();
+        registry
+            .add_module_full("a/b/v2", "1.5.0", [])
+            .add_module_full("dep/middle", "1.0.0", [("a/b/v2", "1.5.0")]);
+        let root = create_mock_module("test/app", "1.0.0", [("dep/middle", "1.0.0")]);
+        let mut context = ModuleResolutionContext::new(&registry);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(create_mock_root(root));
+        assert!(!resolve_silently(
+            &mut MvsSolver,
+            &mut context,
+            &mut module_graph
+        ));
+        assert!(
+            ModuleResolutionErrors(context.into_errors())
+                .to_string()
+                .contains("module `a/b/v2` requires major version 2, but got 1.5.0")
+        );
+    }
+
+    #[test]
     fn test_basic_resolve() {
         let registry = create_mock_registry();
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let root = create_mock_module("root/module", "0.1.0", [("dep/one", "0.1.1")]);
         let roots = create_mock_root(root);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(status, "Resolve failed");
-        let result = result_env;
-        assert_depends_on(&result, "root/module@0.1.0", "dep/one@0.1.1");
+        assert_depends_on(&module_graph, "root/module@0.1.0", "dep/one@0.1.1");
+    }
+
+    #[test]
+    fn local_target_reads_its_actual_version_after_location() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let local = dir.path().join("local");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        let dependant = ModuleSource::local_path(
+            "test/root".into(),
+            dunce::canonicalize(root).unwrap(),
+            Version::new(1, 0, 0),
+        )
+        .unwrap();
+        let name: ModuleName = "dep/local".into();
+        let registry = MockRegistry::new();
+        let user_log = UserLog::new(log::LevelFilter::Error);
+        for (required, compatible) in [
+            (None, true),
+            (Some(Version::new(1, 0, 0)), true),
+            (Some(Version::new(1, 2, 0)), false),
+        ] {
+            let req = SourceDependencyInfo::Local(SourceLocalDependencyInfo {
+                path: "../local".into(),
+                version: required.clone(),
+            });
+            // Location must not parse the manifest or infer its version from
+            // the requirement. The reader sees the actual version afterward.
+            std::fs::write(local.join(MOON_MOD), "invalid manifest").unwrap();
+            let target =
+                locate_module_dependency(&req, &dependant, &HashMap::new(), &name, &user_log)
+                    .unwrap();
+            std::fs::write(
+                local.join(MOON_MOD),
+                "name = \"dep/local\"\nversion = \"1.1.0\"\n",
+            )
+            .unwrap();
+            let mut context = ModuleResolutionContext::new(&registry);
+            // Reading succeeds even when this edge's minimum is incompatible.
+            let DependencyTarget::Local { path, .. } = target else {
+                panic!("expected local target");
+            };
+            let module = context.resolve_local_module(&path).unwrap();
+            assert_eq!(module.version, Some(Version::new(1, 1, 0)));
+            let mut root = create_mock_module("test/root", "1.0.0", []);
+            root.deps.insert(name.to_string(), req);
+            let roots = ResolvedModule::only_one_module(dependant.clone(), Arc::new(root)).0;
+            let mut graph = ModuleDependencyGraph::from_root_modules(roots);
+            assert_eq!(
+                resolve_silently(&mut MvsSolver, &mut context, &mut graph),
+                compatible
+            );
+            if compatible {
+                let source = ModuleSource::local_path(
+                    name.clone(),
+                    dunce::canonicalize(&local).unwrap(),
+                    Version::new(1, 1, 0),
+                )
+                .unwrap();
+                assert_depends_on_source(&graph, &dependant, &source);
+            } else {
+                let mut errors = context.into_errors();
+                assert_eq!(errors.len(), 1);
+                assert!(matches!(
+                    errors.pop().unwrap(),
+                    ModuleResolutionError::LocalDepVersionMismatch {
+                        dependency,
+                        dependant: parent,
+                        actual,
+                        required: minimum,
+                    } if dependency == name && parent == *dependant.name()
+                        && actual == Version::new(1, 1, 0) && Some(&minimum) == required.as_ref()
+                ));
+            }
+        }
     }
 
     #[test]
@@ -827,35 +1054,22 @@ mod test {
         registry.add_module_full("dep/bin", "0.1.0", []);
 
         let mut dep = create_mock_module("dep/regular", "0.1.0", []);
-        dep.bin_deps = Some(
-            [(
-                "dep/bin".to_string(),
-                moonutil::dependency::BinaryDependencyInfo {
-                    common: moonutil::dependency::SourceDependencyInfo::Simple(
-                        "0.1.0".parse().unwrap(),
-                    ),
-                    ..Default::default()
-                },
-            )]
-            .into_iter()
-            .collect(),
-        );
+        dep.ext = serde_json_lenient::json!({"bin-deps": {"dep/bin": "0.1.0"}});
         registry.add_module(dep);
 
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let root = create_mock_module("root/module", "0.1.0", [("dep/regular", "0.1.0")]);
         let roots = create_mock_root(root);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(status, "Resolve failed");
-        let result = result_env;
 
-        assert_depends_on(&result, "root/module@0.1.0", "dep/regular@0.1.0");
-        assert_no_depends_on(&result, "dep/regular@0.1.0", "dep/bin@0.1.0");
-        assert_no_depends_on(&result, "root/module@0.1.0", "dep/bin@0.1.0");
+        assert_depends_on(&module_graph, "root/module@0.1.0", "dep/regular@0.1.0");
+        assert_no_depends_on(&module_graph, "dep/regular@0.1.0", "dep/bin@0.1.0");
+        assert_no_depends_on(&module_graph, "root/module@0.1.0", "dep/bin@0.1.0");
         assert!(
-            id_from_mod_name(&result, &"dep/bin@0.1.0".parse().unwrap()).is_none(),
+            id_from_mod_name(&module_graph, &"dep/bin@0.1.0".parse().unwrap()).is_none(),
             "transitive bin-dep should not be resolved at all"
         );
     }
@@ -863,7 +1077,7 @@ mod test {
     #[test]
     fn test_dependency_should_be_max_among_requested_version() {
         let registry = create_mock_registry();
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let root = create_mock_module(
             "root/module",
@@ -871,22 +1085,21 @@ mod test {
             [("dep/one", "0.1.1"), ("dep/two", "0.1.1")],
         );
         let roots = create_mock_root(root);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(status, "Resolve failed");
-        let result = result_env;
 
         // dep/two depend on dep/one@0.1.3, so the result
         // should be dep/one@0.1.3 instead of 0.1.1
-        assert_depends_on(&result, "root/module@0.1.0", "dep/one@0.1.3");
-        assert_depends_on(&result, "root/module@0.1.0", "dep/two@0.1.1");
-        assert_no_depends_on(&result, "root/module@0.1.0", "dep/one@0.1.1")
+        assert_depends_on(&module_graph, "root/module@0.1.0", "dep/one@0.1.3");
+        assert_depends_on(&module_graph, "root/module@0.1.0", "dep/two@0.1.1");
+        assert_no_depends_on(&module_graph, "root/module@0.1.0", "dep/one@0.1.1")
     }
 
     #[test]
     fn test_incompatible_versions() {
         let registry = create_mock_registry();
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let root = create_mock_module(
             "root/module",
@@ -894,23 +1107,22 @@ mod test {
             [("dep/one", "0.2.1"), ("dep/two", "0.1.1")],
         );
         let roots = create_mock_root(root);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(status, "Resolve failed");
-        let result = result_env;
 
         // For versions below 2.0.0, MVS treats them as one compatible set and picks
         // the largest selected version in that set.
 
-        assert_depends_on(&result, "root/module@0.1.0", "dep/one@0.2.1");
-        assert_depends_on(&result, "dep/two@0.1.1", "dep/one@0.2.1");
-        assert_no_depends_on(&result, "dep/two@0.1.1", "dep/one@0.1.3");
+        assert_depends_on(&module_graph, "root/module@0.1.0", "dep/one@0.2.1");
+        assert_depends_on(&module_graph, "dep/two@0.1.1", "dep/one@0.2.1");
+        assert_no_depends_on(&module_graph, "dep/two@0.1.1", "dep/one@0.1.3");
     }
 
     #[test]
     fn test_nonexistent_modules() {
         let registry = create_mock_registry();
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let root = create_mock_module(
             "root/module",
@@ -918,44 +1130,313 @@ mod test {
             [("dep/one", "0.1.1"), ("dep/nonexistant", "0.1.1")],
         );
         let roots = create_mock_root(root);
-        let mut res_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut res_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(!status);
+        let errors = context.into_errors();
+        assert_eq!(errors.len(), 1);
+        expect![[r#"Failed to resolve registry dependency `dep/nonexistant` for module `root/module`: module was not found in the registry"#]]
+            .assert_eq(&errors[0].to_string());
     }
 
     #[test]
     fn test_transitive_dependencies() {
         let registry = create_mock_registry();
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let root = create_mock_module("root/module", "0.1.0", [("dep/three", "0.2.0")]);
         let roots = create_mock_root(root);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(status, "Resolve failed");
-        let result = result_env;
 
-        assert_depends_on(&result, "root/module@0.1.0", "dep/three@0.2.0");
-        assert_depends_on(&result, "dep/two@0.2.0", "dep/one@0.2.0");
-        assert_no_depends_on(&result, "root/module@0.1.0", "dep/one@0.2.0");
-        assert_no_depends_on(&result, "root/module@0.1.0", "dep/two@0.2.0");
+        assert_depends_on(&module_graph, "root/module@0.1.0", "dep/three@0.2.0");
+        assert_depends_on(&module_graph, "dep/two@0.2.0", "dep/one@0.2.0");
+        assert_no_depends_on(&module_graph, "root/module@0.1.0", "dep/one@0.2.0");
+        assert_no_depends_on(&module_graph, "root/module@0.1.0", "dep/two@0.2.0");
     }
 
     #[test]
-    fn test_pre_v2_req_uses_lower_bound_semantics() {
+    fn test_missing_requested_registry_version_is_not_substituted() {
+        for (dependency, required, available) in [
+            ("dep/one", "0.1.1", "0.2.0"),
+            ("dep/one", "1.2.5", "1.3.0"),
+            ("dep/one/v2", "2.1.0", "2.2.0"),
+            ("dep/one", "1.2.0-rc.1", "1.2.0"),
+        ] {
+            let mut registry = MockRegistry::new();
+            registry.add_module_full(dependency, available, []);
+
+            let mut context = ModuleResolutionContext::new(&registry);
+            let mut resolver = MvsSolver;
+            let root = create_mock_module("root/module", "0.1.0", [(dependency, required)]);
+            let roots = create_mock_root(root);
+            let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+            let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
+            assert!(
+                !status,
+                "missing {dependency}@{required} must not select {available}"
+            );
+
+            let errors = context.into_errors();
+            assert_eq!(errors.len(), 1);
+            assert_eq!(
+                errors[0].to_string(),
+                format!(
+                    "Failed to resolve registry dependency `{dependency}` for module `root/module`: version `{required}` was not found in the registry"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn test_missing_transitive_version_is_not_hidden_by_a_higher_requirement() {
         let mut registry = MockRegistry::new();
-        registry.add_module_full("dep/one", "0.2.0", []);
+        registry
+            .add_module_full("dep/one", "1.3.0", [])
+            .add_module_full("dep/two", "1.0.0", [("dep/one", "1.2.5")]);
 
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
-        let root = create_mock_module("root/module", "0.1.0", [("dep/one", "0.1.1")]);
+        let root = create_mock_module(
+            "root/module",
+            "0.1.0",
+            [("dep/one", "1.3.0"), ("dep/two", "1.0.0")],
+        );
         let roots = create_mock_root(root);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
-        assert!(status, "Resolve failed");
-        let result = result_env;
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
+        assert!(
+            !status,
+            "dep/two's missing requirement must still be checked"
+        );
 
-        assert_depends_on(&result, "root/module@0.1.0", "dep/one@0.2.0");
+        let errors = context.into_errors();
+        assert_eq!(errors.len(), 1);
+        expect![[r#"Failed to resolve registry dependency `dep/one` for module `dep/two`: version `1.2.5` was not found in the registry"#]]
+            .assert_eq(&errors[0].to_string());
+    }
+
+    #[test]
+    fn test_shared_registry_failure_is_read_once_and_preserves_each_dependant() {
+        #[derive(Clone)]
+        struct UnreadableRegistry {
+            inner: MockRegistry,
+            failed_reads: Rc<Cell<usize>>,
+        }
+
+        impl VersionReader for UnreadableRegistry {
+            async fn read_version(
+                &self,
+                name: &ModuleName,
+                version: &Version,
+            ) -> anyhow::Result<RegistryVersionInfo> {
+                Registry::version_info(self, name, version)
+            }
+        }
+
+        impl Registry for UnreadableRegistry {
+            fn version_reader(&self) -> impl VersionReader + 'static {
+                self.clone()
+            }
+
+            fn version_info(
+                &self,
+                name: &ModuleName,
+                version: &Version,
+            ) -> anyhow::Result<RegistryVersionInfo> {
+                if name.to_string() != "dep/shared" {
+                    return self.inner.version_info(name, version);
+                }
+                self.failed_reads.set(self.failed_reads.get() + 1);
+                Err(anyhow::Error::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "permission denied by registry fixture",
+                ))
+                .context("could not read registry metadata"))
+            }
+
+            fn cached_latest_version(&self, _name: &ModuleName) -> anyhow::Result<Option<Version>> {
+                unreachable!("MVS only queries exact versions")
+            }
+
+            fn query_latest_version(
+                &self,
+                _name: &ModuleName,
+                _user_log: &UserLog,
+            ) -> anyhow::Result<Version> {
+                unreachable!("MVS only queries exact versions")
+            }
+        }
+
+        let mut inner = MockRegistry::new();
+        inner
+            .add_module_full("dep/left", "1.0.0", [("dep/shared", "1.2.3")])
+            .add_module_full("dep/right", "1.0.0", [("dep/shared", "1.2.3")]);
+        let registry = UnreadableRegistry {
+            inner,
+            failed_reads: Rc::new(Cell::new(0)),
+        };
+        let mut context = ModuleResolutionContext::new(&registry);
+        let root = create_mock_module(
+            "root/module",
+            "0.1.0",
+            [("dep/left", "1.0.0"), ("dep/right", "1.0.0")],
+        );
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(create_mock_root(root));
+        assert!(!resolve_silently(
+            &mut MvsSolver,
+            &mut context,
+            &mut module_graph
+        ));
+
+        assert_eq!(registry.failed_reads.get(), 1);
+        let mut errors = context.into_errors();
+        errors.sort_by_key(ToString::to_string);
+        assert_eq!(errors.len(), 2);
+        for (error, dependant) in errors.iter().zip(["dep/left", "dep/right"]) {
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "Failed to read registry dependency `dep/shared@1.2.3` for module `{dependant}`: could not read registry metadata: permission denied by registry fixture"
+                )
+            );
+            let source =
+                std::error::Error::source(error).expect("registry error must retain its cause");
+            assert_eq!(source.to_string(), "could not read registry metadata");
+        }
+    }
+
+    #[test]
+    fn concurrent_reads_start_without_a_cap_and_expand_completed_dependencies() {
+        #[derive(Clone)]
+        struct SingleReadRegistry {
+            inner: MockRegistry,
+            reads: Rc<RefCell<HashSet<(ModuleName, Version)>>>,
+            active: Rc<Cell<usize>>,
+            peak: Rc<Cell<usize>>,
+            roots_started: Rc<tokio::sync::Barrier>,
+            child_read: Rc<tokio::sync::Notify>,
+        }
+
+        impl VersionReader for SingleReadRegistry {
+            async fn read_version(
+                &self,
+                name: &ModuleName,
+                version: &Version,
+            ) -> anyhow::Result<RegistryVersionInfo> {
+                self.active.set(self.active.get() + 1);
+                self.peak.set(self.peak.get().max(self.active.get()));
+                if name.to_string() != "dep/shared" {
+                    // Every discovered root dependency must start before any
+                    // completes. A fixed query cap would stall at this barrier.
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        self.roots_started.wait(),
+                    )
+                    .await?;
+                }
+                if name.to_string() == "dep/slow" {
+                    // A sibling's child must run before this request completes.
+                    // Waiting for a whole batch would deadlock here.
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        self.child_read.notified(),
+                    )
+                    .await?;
+                } else {
+                    tokio::task::yield_now().await;
+                    if name.to_string() == "dep/shared" {
+                        self.child_read.notify_one();
+                    }
+                }
+                let result = Registry::version_info(self, name, version);
+                self.active.set(self.active.get() - 1);
+                result
+            }
+        }
+
+        impl Registry for SingleReadRegistry {
+            fn version_reader(&self) -> impl VersionReader + 'static {
+                self.clone()
+            }
+
+            fn version_info(
+                &self,
+                name: &ModuleName,
+                version: &Version,
+            ) -> anyhow::Result<RegistryVersionInfo> {
+                assert!(
+                    self.reads
+                        .borrow_mut()
+                        .insert((name.clone(), version.clone())),
+                    "registry metadata for {name}@{version} was read again"
+                );
+                Ok(RegistryVersionInfo {
+                    yanked: name.to_string() == "dep/shared",
+                    yanked_reason: Some("Use dep/replacement.".into()),
+                    ..self.inner.version_info(name, version)?
+                })
+            }
+
+            fn cached_latest_version(&self, _name: &ModuleName) -> anyhow::Result<Option<Version>> {
+                unreachable!("MVS only queries exact versions")
+            }
+
+            fn query_latest_version(
+                &self,
+                _name: &ModuleName,
+                _user_log: &UserLog,
+            ) -> anyhow::Result<Version> {
+                unreachable!("MVS only queries exact versions")
+            }
+        }
+
+        let names = (0..39)
+            .map(|i| format!("dep/node{i:02}"))
+            .chain(std::iter::once("dep/slow".into()))
+            .collect::<Vec<_>>();
+        let mut inner = MockRegistry::new();
+        for name in &names {
+            inner.add_module_full(name, "1.0.0", [("dep/shared", "1.0.0")]);
+        }
+        inner.add_module_full("dep/shared", "1.0.0", []);
+        let registry = SingleReadRegistry {
+            inner,
+            reads: Rc::default(),
+            active: Rc::default(),
+            peak: Rc::default(),
+            roots_started: Rc::new(tokio::sync::Barrier::new(names.len())),
+            child_read: Rc::default(),
+        };
+        let config = ModuleResolutionConfig {
+            registry: &registry,
+            warn_deprecated: true,
+        };
+        let root = create_mock_module(
+            "root/module",
+            "0.1.0",
+            names.iter().map(|name| (name.as_str(), "1.0.0")),
+        );
+        let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
+        let graph = resolve_modules(
+            &config,
+            prepare_roots(create_mock_root(root)).unwrap(),
+            &user_log,
+        )
+        .unwrap();
+        assert_eq!(registry.reads.borrow().len(), 41);
+        assert_eq!(registry.peak.get(), names.len());
+        assert_eq!(registry.active.get(), 0);
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        assert_depends_on(&graph, "dep/node00@1.0.0", "dep/shared@1.0.0");
+        assert_depends_on(&graph, "dep/slow@1.0.0", "dep/shared@1.0.0");
+        let warnings = capture.take();
+        assert_eq!(warnings.len(), 1);
+        expect![[r#"
+            Dependency `dep/shared@1.0.0` is deprecated: Use dep/replacement.
+              required through root/module@0.1.0 -> dep/node00@1.0.0 -> dep/shared@1.0.0"#]]
+        .assert_eq(&warnings[0].message);
     }
 
     #[test]
@@ -966,7 +1447,7 @@ mod test {
             .add_module_full("dep/one", "1.2.0", [])
             .add_module_full("dep/two", "0.1.0", [("dep/one", "1.2.0")]);
 
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let root = create_mock_module(
             "root/module",
@@ -974,14 +1455,13 @@ mod test {
             [("dep/one", "0.9.0"), ("dep/two", "0.1.0")],
         );
         let roots = create_mock_root(root);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(status, "Resolve failed");
-        let result = result_env;
 
-        assert_depends_on(&result, "root/module@0.1.0", "dep/one@1.2.0");
-        assert_depends_on(&result, "dep/two@0.1.0", "dep/one@1.2.0");
-        assert_no_depends_on(&result, "root/module@0.1.0", "dep/one@0.9.0");
+        assert_depends_on(&module_graph, "root/module@0.1.0", "dep/one@1.2.0");
+        assert_depends_on(&module_graph, "dep/two@0.1.0", "dep/one@1.2.0");
+        assert_no_depends_on(&module_graph, "root/module@0.1.0", "dep/one@0.9.0");
     }
 
     #[test]
@@ -989,11 +1469,11 @@ mod test {
         let mut registry = MockRegistry::new();
         registry
             .add_module_full("dep/one", "1.9.0", [])
-            .add_module_full("dep/one", "2.0.0", [])
+            .add_module_full("dep/one/v2", "2.0.0", [])
             .add_module_full("dep/alpha", "0.1.0", [("dep/one", "1.9.0")])
-            .add_module_full("dep/beta", "0.1.0", [("dep/one", "2.0.0")]);
+            .add_module_full("dep/beta", "0.1.0", [("dep/one/v2", "2.0.0")]);
 
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let root = create_mock_module(
             "root/module",
@@ -1001,15 +1481,14 @@ mod test {
             [("dep/alpha", "0.1.0"), ("dep/beta", "0.1.0")],
         );
         let roots = create_mock_root(root);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(status, "Resolve failed");
-        let result = result_env;
 
-        assert_depends_on(&result, "dep/alpha@0.1.0", "dep/one@1.9.0");
-        assert_depends_on(&result, "dep/beta@0.1.0", "dep/one@2.0.0");
-        assert_no_depends_on(&result, "dep/alpha@0.1.0", "dep/one@2.0.0");
-        assert_no_depends_on(&result, "dep/beta@0.1.0", "dep/one@1.9.0");
+        assert_depends_on(&module_graph, "dep/alpha@0.1.0", "dep/one@1.9.0");
+        assert_depends_on(&module_graph, "dep/beta@0.1.0", "dep/one/v2@2.0.0");
+        assert_no_depends_on(&module_graph, "dep/alpha@0.1.0", "dep/one/v2@2.0.0");
+        assert_no_depends_on(&module_graph, "dep/beta@0.1.0", "dep/one@1.9.0");
     }
 
     #[test]
@@ -1019,17 +1498,16 @@ mod test {
             .add_module_full("dep/one", "0.1.0-rc.1", [])
             .add_module_full("dep/one", "0.1.0", []);
 
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let root = create_mock_module("root/module", "0.1.0", [("dep/one", "0.1.0")]);
         let roots = create_mock_root(root);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(status, "Resolve failed");
-        let result = result_env;
 
-        assert_depends_on(&result, "root/module@0.1.0", "dep/one@0.1.0");
-        assert_no_depends_on(&result, "root/module@0.1.0", "dep/one@0.1.0-rc.1");
+        assert_depends_on(&module_graph, "root/module@0.1.0", "dep/one@0.1.0");
+        assert_no_depends_on(&module_graph, "root/module@0.1.0", "dep/one@0.1.0-rc.1");
     }
 
     #[test]
@@ -1039,17 +1517,16 @@ mod test {
             .add_module_full("dep/one", "0.1.0-rc.1", [])
             .add_module_full("dep/one", "0.1.0", []);
 
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let root = create_mock_module("root/module", "0.1.0", [("dep/one", "0.1.0-rc.1")]);
         let roots = create_mock_root(root);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(status, "Resolve failed");
-        let result = result_env;
 
-        assert_depends_on(&result, "root/module@0.1.0", "dep/one@0.1.0-rc.1");
-        assert_no_depends_on(&result, "root/module@0.1.0", "dep/one@0.1.0");
+        assert_depends_on(&module_graph, "root/module@0.1.0", "dep/one@0.1.0-rc.1");
+        assert_no_depends_on(&module_graph, "root/module@0.1.0", "dep/one@0.1.0");
     }
 
     #[test]
@@ -1061,7 +1538,7 @@ mod test {
             .add_module_full("dep/a", "0.1.0", [("dep/one", "1.0.0")])
             .add_module_full("dep/b", "0.1.0", [("dep/one", "1.1.0-rc.1")]);
 
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let root = create_mock_module(
             "root/module",
@@ -1069,18 +1546,17 @@ mod test {
             [("dep/a", "0.1.0"), ("dep/b", "0.1.0")],
         );
         let roots = create_mock_root(root);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(
             status,
             "Resolve failed unexpectedly, errors: {}",
-            ResolverErrors(env.into_errors())
+            ModuleResolutionErrors(context.into_errors())
         );
-        let result = result_env;
 
-        assert_depends_on(&result, "dep/a@0.1.0", "dep/one@1.1.0-rc.1");
-        assert_depends_on(&result, "dep/b@0.1.0", "dep/one@1.1.0-rc.1");
-        assert_no_depends_on(&result, "dep/a@0.1.0", "dep/one@1.0.0");
+        assert_depends_on(&module_graph, "dep/a@0.1.0", "dep/one@1.1.0-rc.1");
+        assert_depends_on(&module_graph, "dep/b@0.1.0", "dep/one@1.1.0-rc.1");
+        assert_no_depends_on(&module_graph, "dep/a@0.1.0", "dep/one@1.0.0");
     }
 
     #[test]
@@ -1090,7 +1566,7 @@ mod test {
             .add_module_full("dep/shared", "0.2.0", [])
             .add_module_full("dep/consumer", "0.1.0", [("dep/shared", "0.2.0")]);
 
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let app = Arc::new(create_mock_module(
             "workspace/app",
@@ -1102,16 +1578,23 @@ mod test {
             ("/workspace/app", Arc::clone(&app)),
             ("/workspace/shared", Arc::clone(&shared)),
         ]);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(status, "Resolve failed");
-        let result = result_env;
         let app_src = create_mock_workspace_source(&app, "/workspace/app");
         let shared_src = create_mock_workspace_source(&shared, "/workspace/shared");
 
-        assert_depends_on_source(&result, &app_src, &"dep/consumer@0.1.0".parse().unwrap());
-        assert_depends_on_source(&result, &"dep/consumer@0.1.0".parse().unwrap(), &shared_src);
-        assert_no_depends_on(&result, "dep/consumer@0.1.0", "dep/shared@0.2.0");
+        assert_depends_on_source(
+            &module_graph,
+            &app_src,
+            &"dep/consumer@0.1.0".parse().unwrap(),
+        );
+        assert_depends_on_source(
+            &module_graph,
+            &"dep/consumer@0.1.0".parse().unwrap(),
+            &shared_src,
+        );
+        assert_no_depends_on(&module_graph, "dep/consumer@0.1.0", "dep/shared@0.2.0");
     }
 
     #[test]
@@ -1119,7 +1602,7 @@ mod test {
         let mut registry = MockRegistry::new();
         registry.add_module_full("dep/shared", "0.2.0", []);
 
-        let mut env = ResolverEnv::new(&registry);
+        let mut context = ModuleResolutionContext::new(&registry);
         let mut resolver = MvsSolver;
         let app = Arc::new(create_mock_module(
             "workspace/app",
@@ -1131,15 +1614,52 @@ mod test {
             ("/workspace/app", Arc::clone(&app)),
             ("/workspace/shared", Arc::clone(&shared)),
         ]);
-        let mut result_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut result_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         assert!(status, "Resolve failed");
-        let result = result_env;
         let app_src = create_mock_workspace_source(&app, "/workspace/app");
         let shared_src = create_mock_workspace_source(&shared, "/workspace/shared");
 
-        assert_depends_on_source(&result, &app_src, &shared_src);
-        assert_no_depends_on_source(&result, &app_src, &"dep/shared@0.2.0".parse().unwrap());
+        assert_depends_on_source(&module_graph, &app_src, &shared_src);
+        assert_no_depends_on_source(
+            &module_graph,
+            &app_src,
+            &"dep/shared@0.2.0".parse().unwrap(),
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_workspace_roots_are_not_reprocessed() {
+        let registry = MockRegistry::new();
+        let mut context = ModuleResolutionContext::new(&registry);
+        let mut resolver = MvsSolver;
+        let app = Arc::new(create_mock_module(
+            "workspace/app",
+            "0.1.0",
+            [("workspace/lib", "0.2.0")],
+        ));
+        let lib = Arc::new(create_mock_module(
+            "workspace/lib",
+            "0.1.0",
+            [("workspace/app", "0.2.0")],
+        ));
+        let roots = create_mock_workspace_roots([
+            ("/workspace/app", Arc::clone(&app)),
+            ("/workspace/lib", Arc::clone(&lib)),
+        ]);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
+
+        let status = LocalSet::new()
+            .run_until(resolver.resolve(&mut context, &mut module_graph, &user_log))
+            .await;
+
+        assert!(status, "Resolve failed");
+        assert_eq!(
+            capture.take().len(),
+            2,
+            "each incompatible workspace dependency should warn exactly once",
+        );
     }
 
     #[test]
@@ -1179,21 +1699,25 @@ mod test {
         );
     }
 
-    fn resolve(registry: &dyn Registry, root: Arc<MoonMod>) -> Vec<ModuleSource> {
+    fn resolve(registry: &impl Registry, root: Arc<MoonMod>) -> Vec<ModuleSource> {
         let mut resolver = MvsSolver;
-        let mut env = ResolverEnv::new(registry);
+        let mut context = ModuleResolutionContext::new(registry);
         let roots = create_mock_root(root);
-        let mut res_env = ResolvedEnv::from_root_modules(roots);
-        let status = resolver.resolve(&mut env, &mut res_env);
+        let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
+        let status = resolve_silently(&mut resolver, &mut context, &mut module_graph);
         if status {
-            res_env.all_modules().cloned().collect::<Vec<_>>()
+            module_graph.all_modules().cloned().collect::<Vec<_>>()
         } else {
-            println!("Errors: {}", ResolverErrors(env.into_errors()));
+            println!("Errors: {}", ModuleResolutionErrors(context.into_errors()));
             vec![]
         }
     }
 
-    fn check_resolve_result(reg: &dyn Registry, root: Arc<MoonMod>, expected: expect_test::Expect) {
+    fn check_resolve_result(
+        reg: &impl Registry,
+        root: Arc<MoonMod>,
+        expected: expect_test::Expect,
+    ) {
         expected.assert_debug_eq(&resolve(reg, root));
     }
 

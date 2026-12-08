@@ -3,19 +3,16 @@ use super::*;
 #[test]
 fn test_specify_source_dir_001() {
     let dir = TestDir::new("specify_source_dir_001.in");
-    assert_dry_run_graph(
-        &dir,
-        ["check", "--target", "wasm-gc", "--dry-run", "--sort-input"],
+    build_graph::assert(
+        moon_cmd(&dir).args(["check", "--target", "wasm-gc", "--dry-run", "--sort-input"]),
         expect_file!["check_graph.jsonl.snap"],
     );
-    assert_dry_run_graph(
-        &dir,
-        ["build", "--target", "wasm-gc", "--dry-run", "--sort-input"],
+    build_graph::assert(
+        moon_cmd(&dir).args(["build", "--target", "wasm-gc", "--dry-run", "--sort-input"]),
         expect_file!["build_graph.jsonl.snap"],
     );
-    assert_dry_run_graph(
-        &dir,
-        ["test", "--target", "wasm-gc", "--dry-run", "--sort-input"],
+    build_graph::assert(
+        moon_cmd(&dir).args(["test", "--target", "wasm-gc", "--dry-run", "--sort-input"]),
         expect_file!["test_graph.jsonl.snap"],
     );
     check(
@@ -26,7 +23,7 @@ fn test_specify_source_dir_001() {
     );
     #[cfg(unix)]
     {
-        let p = dir.join("_build/packages.json");
+        let p = scoped_packages_json_path(&dir, "wasm-gc", "debug");
         check(
             replace_dir(&std::fs::read_to_string(p).unwrap(), &dir),
             expect![[r#"
@@ -74,6 +71,11 @@ fn test_specify_source_dir_001() {
                       "mbt-md-files": {},
                       "deps": [
                         {
+                          "path": "moonbitlang/core/builtin",
+                          "alias": "moonbitlang/core/builtin",
+                          "fspath": "$MOON_HOME/lib/core/builtin"
+                        },
+                        {
                           "path": "moonbitlang/core/prelude",
                           "alias": "prelude",
                           "fspath": "$MOON_HOME/lib/core/prelude"
@@ -81,12 +83,22 @@ fn test_specify_source_dir_001() {
                       ],
                       "wbtest-deps": [
                         {
+                          "path": "moonbitlang/core/builtin",
+                          "alias": "moonbitlang/core/builtin",
+                          "fspath": "$MOON_HOME/lib/core/builtin"
+                        },
+                        {
                           "path": "moonbitlang/core/prelude",
                           "alias": "prelude",
                           "fspath": "$MOON_HOME/lib/core/prelude"
                         }
                       ],
                       "test-deps": [
+                        {
+                          "path": "moonbitlang/core/builtin",
+                          "alias": "moonbitlang/core/builtin",
+                          "fspath": "$MOON_HOME/lib/core/builtin"
+                        },
                         {
                           "path": "moonbitlang/core/prelude",
                           "alias": "prelude",
@@ -105,8 +117,8 @@ fn test_specify_source_dir_001() {
                         "username/hello/lib",
                         "-pkg-type",
                         "library",
-                        "-std-path",
-                        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
+                        "-i",
+                        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
                         "-i",
                         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
                         "-pkg-sources",
@@ -133,10 +145,10 @@ fn test_specify_source_dir_001() {
                         "username/hello/lib_blackbox_test",
                         "-pkg-type",
                         "library",
-                        "-std-path",
-                        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
                         "-i",
                         "$ROOT/_build/wasm-gc/debug/check/lib/lib.mi:lib",
+                        "-i",
+                        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
                         "-i",
                         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
                         "-pkg-sources",
@@ -183,6 +195,11 @@ fn test_specify_source_dir_001() {
                       "mbt-md-files": {},
                       "deps": [
                         {
+                          "path": "moonbitlang/core/builtin",
+                          "alias": "moonbitlang/core/builtin",
+                          "fspath": "$MOON_HOME/lib/core/builtin"
+                        },
+                        {
                           "path": "moonbitlang/core/prelude",
                           "alias": "prelude",
                           "fspath": "$MOON_HOME/lib/core/prelude"
@@ -195,12 +212,22 @@ fn test_specify_source_dir_001() {
                       ],
                       "wbtest-deps": [
                         {
+                          "path": "moonbitlang/core/builtin",
+                          "alias": "moonbitlang/core/builtin",
+                          "fspath": "$MOON_HOME/lib/core/builtin"
+                        },
+                        {
                           "path": "moonbitlang/core/prelude",
                           "alias": "prelude",
                           "fspath": "$MOON_HOME/lib/core/prelude"
                         }
                       ],
                       "test-deps": [
+                        {
+                          "path": "moonbitlang/core/builtin",
+                          "alias": "moonbitlang/core/builtin",
+                          "fspath": "$MOON_HOME/lib/core/builtin"
+                        },
                         {
                           "path": "moonbitlang/core/prelude",
                           "alias": "prelude",
@@ -219,10 +246,10 @@ fn test_specify_source_dir_001() {
                         "username/hello/main",
                         "-pkg-type",
                         "executable",
-                        "-std-path",
-                        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
                         "-i",
                         "$ROOT/_build/wasm-gc/debug/check/lib/lib.mi:lib",
+                        "-i",
+                        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
                         "-i",
                         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
                         "-pkg-sources",
@@ -248,12 +275,12 @@ fn test_specify_source_dir_001() {
                         "username/hello/main_blackbox_test",
                         "-pkg-type",
                         "library",
-                        "-std-path",
-                        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
                         "-i",
                         "$ROOT/_build/wasm-gc/debug/check/lib/lib.mi:lib",
                         "-i",
                         "$ROOT/_build/wasm-gc/debug/check/main/main.mi:main",
+                        "-i",
+                        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
                         "-i",
                         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
                         "-pkg-sources",

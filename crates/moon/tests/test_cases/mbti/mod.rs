@@ -1,3 +1,5 @@
+use std::io::Write;
+
 use super::*;
 use moonutil::constants::MBTI_GENERATED;
 
@@ -48,43 +50,106 @@ fn test_mbti() {
 }
 
 #[test]
-fn test_mbti_no_alias() {
+fn test_info_rejects_removed_no_alias_flag() {
+    let dir = TestDir::new_empty();
+    moon_cmd(&dir)
+        .args(["info", "--no-alias"])
+        .assert()
+        .code(2)
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+error: unexpected argument '--no-alias' found
+
+  tip: to pass '--no-alias' as a value, use '-- --no-alias'
+
+Usage: moon info [OPTIONS] [PATH]...
+
+For more information, try '--help'.
+
+"#]]);
+}
+
+fn modified_time(path: &std::path::Path) -> std::time::SystemTime {
+    std::fs::metadata(path).unwrap().modified().unwrap()
+}
+
+#[test]
+fn test_check_publishes_mbti() {
     let dir = TestDir::new("mbti");
-    let _ = get_stdout(&dir, ["info", "--no-alias"]);
-    let lib_mi_out = &std::fs::read_to_string(dir.join("lib").join(MBTI_GENERATED)).unwrap();
-    expect![[r#"
-        // Generated using `moon info`, DON'T EDIT IT
-        package "username/hello/lib"
+    let lib_mbti = dir.join("lib").join(MBTI_GENERATED);
+    assert_success(&dir, ["check"]);
+    let checked = std::fs::read_to_string(&lib_mbti).unwrap();
 
-        // Values
-        pub fn hello() -> String
+    // `moon check` publishes the same interface as `moon info`.
+    let info_dir = TestDir::new("mbti");
+    assert_success(&info_dir, ["info"]);
+    let info = std::fs::read_to_string(info_dir.join("lib").join(MBTI_GENERATED)).unwrap();
+    assert_eq!(checked, info);
 
-        pub let hello_list : @moonbitlang/core/list.List[String]
+    // An up-to-date interface is not rewritten.
+    let published_at = modified_time(&lib_mbti);
+    assert_success(&dir, ["check"]);
+    assert_eq!(modified_time(&lib_mbti), published_at);
 
-        // Errors
+    // Moving declarations changes the `.mi` and regenerates the same
+    // interface, which must not rewrite the published file either.
+    let hello = dir.join("lib").join("hello.mbt");
+    let source = std::fs::read_to_string(&hello).unwrap();
+    std::fs::write(&hello, format!("\n{source}")).unwrap();
+    assert_success(&dir, ["check"]);
+    assert_eq!(modified_time(&lib_mbti), published_at);
 
-        // Types and methods
+    // A changed interface is published again.
+    let mut source = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("lib").join("hello.mbt"))
+        .unwrap();
+    writeln!(source, "\npub fn goodbye() -> String {{ \"bye\" }}").unwrap();
+    assert_success(&dir, ["check"]);
+    let updated = std::fs::read_to_string(&lib_mbti).unwrap();
+    assert!(updated.contains("pub fn goodbye() -> String"), "{updated}");
+}
 
-        // Type aliases
+#[test]
+fn test_check_repairs_stale_mbti() {
+    let dir = TestDir::new("mbti");
+    let lib_mbti = dir.join("lib").join(MBTI_GENERATED);
+    assert_success(&dir, ["check"]);
+    let published = std::fs::read_to_string(&lib_mbti).unwrap();
 
-        // Traits
-    "#]]
-    .assert_eq(lib_mi_out);
+    // Restoring a stale interface, e.g. from another revision, gives it a
+    // newer timestamp than the unchanged generated interface.
+    std::fs::write(&lib_mbti, "stale interface\n").unwrap();
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&lib_mbti)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
 
-    let main_mi_out = &std::fs::read_to_string(dir.join("main").join(MBTI_GENERATED)).unwrap();
-    expect![[r#"
-        // Generated using `moon info`, DON'T EDIT IT
-        package "username/hello/main"
+    assert_success(&dir, ["check"]);
+    assert_eq!(std::fs::read_to_string(&lib_mbti).unwrap(), published);
+}
 
-        // Values
+#[test]
+fn test_check_does_not_publish_mbti() {
+    let dir = TestDir::new("mbti");
+    let lib_mbti = dir.join("lib").join(MBTI_GENERATED);
 
-        // Errors
+    assert_success(&dir, ["check", "--no-mbti"]);
+    assert!(!lib_mbti.exists());
 
-        // Types and methods
+    // Only the package's preferred backend owns its published interface.
+    assert_success(&dir, ["check", "--target", "js"]);
+    assert!(!lib_mbti.exists());
 
-        // Type aliases
-
-        // Traits
-    "#]]
-    .assert_eq(main_mi_out);
+    // A failed check publishes nothing.
+    let mut source = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("lib").join("hello.mbt"))
+        .unwrap();
+    writeln!(source, "\npub fn broken() -> Int {{ \"not an int\" }}").unwrap();
+    let _ = get_err_stderr(&dir, ["check"]);
+    assert!(!lib_mbti.exists());
 }

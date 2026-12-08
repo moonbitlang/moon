@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -24,7 +24,7 @@ fn test_specify_source_dir_003() {
     check(
         get_stderr(&dir, ["check"]),
         expect![[r#"
-            Finished. moon: ran 2 tasks, now up to date
+            Finished. moon: ran 3 tasks, now up to date
         "#]],
     );
 }
@@ -35,7 +35,7 @@ fn test_specify_source_dir_004() {
     check(
         get_stderr(&dir, ["check"]),
         expect![[r#"
-            Finished. moon: ran 4 tasks, now up to date
+            Finished. moon: ran 6 tasks, now up to date
         "#]],
     );
 
@@ -69,21 +69,19 @@ fn test_specify_source_dir_005() {
 #[test]
 fn test_specify_source_dir_with_deps() {
     let dir = TestDir::new("specify_source_dir_with_deps_001.in");
-    assert_dry_run_graph(
-        &dir,
-        ["check", "--target", "wasm-gc", "--dry-run", "--sort-input"],
+    build_graph::assert(
+        moon_cmd(&dir).args(["check", "--target", "wasm-gc", "--dry-run", "--sort-input"]),
         expect_file!["./specify_source_dir_with_deps_001.in/check_graph.jsonl.snap"],
     );
-    assert_dry_run_graph(
-        &dir,
-        ["test", "--target", "wasm-gc", "--dry-run", "--sort-input"],
+    build_graph::assert(
+        moon_cmd(&dir).args(["test", "--target", "wasm-gc", "--dry-run", "--sort-input"]),
         expect_file!["./specify_source_dir_with_deps_001.in/test_graph.jsonl.snap"],
     );
 
     check(
         get_stderr(&dir, ["check"]),
         expect![[r#"
-            Finished. moon: ran 6 tasks, now up to date
+            Finished. moon: ran 12 tasks, now up to date
         "#]],
     );
     check(
@@ -112,20 +110,20 @@ fn test_specify_source_dir_with_deps() {
 fn test_specify_source_dir_with_deps_002() {
     let dir = TestDir::new("specify_source_dir_with_deps_002.in");
     check(
-        get_stderr(&dir, ["check"]),
+        get_stderr(&dir, ["check", "--no-render"]),
         expect![[r#"
-            Warning: Duplicate alias `lib` at "$ROOT/deps/hello004/lib/moon.pkg.json". "test-import" will automatically add "import" and current package as dependency so you don't need to add it manually. If you're test-importing a dependency with the same default alias as your current package, considering give it a different alias than the current package. Violating import: `just/hello003/lib`
-            Warning: Duplicate alias `lib` at "$ROOT/deps/hello003/source003/lib/moon.pkg.json". "test-import" will automatically add "import" and current package as dependency so you don't need to add it manually. If you're test-importing a dependency with the same default alias as your current package, considering give it a different alias than the current package. Violating import: `just/hello002/lib`
-            Warning: Duplicate alias `lib` at "$ROOT/deps/hello002/lib/moon.pkg.json". "test-import" will automatically add "import" and current package as dependency so you don't need to add it manually. If you're test-importing a dependency with the same default alias as your current package, considering give it a different alias than the current package. Violating import: `just/hello001/lib`
-            Finished. moon: ran 10 tasks, now up to date
+            Warning: $ROOT/deps/hello002/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello002/lib` as `@lib`. Give `just/hello001/lib` a different alias.
+            Warning: $ROOT/deps/hello003/source003/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello003/lib` as `@lib`. Give `just/hello002/lib` a different alias.
+            Warning: $ROOT/deps/hello004/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello004/lib` as `@lib`. Give `just/hello003/lib` a different alias.
+            Finished. moon: ran 27 tasks, now up to date
         "#]],
     );
     check(
-        get_stderr(&dir, ["build"]),
+        get_stderr(&dir, ["build", "--no-render"]),
         expect![[r#"
-            Warning: Duplicate alias `lib` at "$ROOT/deps/hello004/lib/moon.pkg.json". "test-import" will automatically add "import" and current package as dependency so you don't need to add it manually. If you're test-importing a dependency with the same default alias as your current package, considering give it a different alias than the current package. Violating import: `just/hello003/lib`
-            Warning: Duplicate alias `lib` at "$ROOT/deps/hello003/source003/lib/moon.pkg.json". "test-import" will automatically add "import" and current package as dependency so you don't need to add it manually. If you're test-importing a dependency with the same default alias as your current package, considering give it a different alias than the current package. Violating import: `just/hello002/lib`
-            Warning: Duplicate alias `lib` at "$ROOT/deps/hello002/lib/moon.pkg.json". "test-import" will automatically add "import" and current package as dependency so you don't need to add it manually. If you're test-importing a dependency with the same default alias as your current package, considering give it a different alias than the current package. Violating import: `just/hello001/lib`
+            Warning: $ROOT/deps/hello002/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello002/lib` as `@lib`. Give `just/hello001/lib` a different alias.
+            Warning: $ROOT/deps/hello003/source003/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello003/lib` as `@lib`. Give `just/hello002/lib` a different alias.
+            Warning: $ROOT/deps/hello004/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello004/lib` as `@lib`. Give `just/hello003/lib` a different alias.
             Finished. moon: ran 10 tasks, now up to date
         "#]],
     );

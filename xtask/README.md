@@ -6,15 +6,20 @@ cargo xtask
 
 This runs:
 
-- `cargo run --bin moon -- -C crates/moonbuild/template/test_driver_project check`
-- `cargo run --bin moon -- -C crates/moonbuild/template/test_driver_project fmt --check`
+- `cargo run --bin moon -- -C crates/moon/template/test_driver_project check`
+- `cargo run --bin moon -- -C crates/moon/template/test_driver_project fmt --check`
 - `cargo fmt -- --check`
-- `cargo clippy --all-targets --all-features -- -D warnings`
+- `cargo clippy --workspace --exclude moonrun --all-targets --all-features -- -D warnings`
+- `cargo clippy -p moonrun --all-targets -- -D warnings`
+
+Moonrun is checked with upstream V8. The conformance workflow also exercises
+trimmed V8 and Wasmtime.
 
 If any check fails, `xtask` prints plain copy-paste commands, for example:
 
-- `cargo run --bin moon -- -C crates/moonbuild/template/test_driver_project fmt`
-- `cargo clippy --fix --all-targets --all-features --allow-dirty --allow-staged`
+- `cargo run --bin moon -- -C crates/moon/template/test_driver_project fmt`
+- `cargo clippy --fix --workspace --exclude moonrun --all-targets --all-features --allow-dirty --allow-staged`
+- `cargo clippy --fix -p moonrun --all-targets --allow-dirty --allow-staged`
 - `cargo fmt`
 
 `xtask ci` does not fail fast; it runs all checks and reports all failures at the end.

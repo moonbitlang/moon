@@ -1,8 +1,19 @@
 # `moon bundle`
 
-`moon bundle` consolidates all packages in a whole module into a single file. It is currently only used in `moonbitlang/core`, the standard library, to provide the many packages of the whole standard library within only one argument of the build commands.
+`moon bundle` builds the per-package artifacts used to distribute a module. Its
+primary use is preparing `moonbitlang/core`, the standard library, for toolchain
+packaging.
 
-The behavior of `moon bundle` is as following:
+The behavior of `moon bundle` is as follows:
 
-1. Build all packages like `moon build`
-2. Use `moonc bundle`, and include all packages except virtual packages (`moonbitlang/core/abort`).
+1. Select every package with an implementation that supports the requested
+   backend, including packages that no other package imports.
+2. Build each selected package's `.core` and `.mi` files in
+   `_build/<backend>/release/bundle`, preserving the package directory layout.
+
+Virtual packages with default implementations produce their contract `.mi` and
+default implementation `.core`. Contracts of pure virtual packages are built
+when required by a selected package.
+
+Linking against the installed standard library uses the reachable per-package
+`.core` files in dependency order.

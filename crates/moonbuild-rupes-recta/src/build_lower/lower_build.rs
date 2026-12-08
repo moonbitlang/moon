@@ -1,36 +1,32 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 //! Lowering implementation for build actions.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
+use crate::RunMode;
 use moonutil::{
-    build_options::RunMode,
-    compiler_flags::{
-        ArchiverConfigBuilder, CC, CCConfigBuilder, LinkerConfigBuilder, OptLevel as CCOptLevel,
-        OutputType as CCOutputType, make_archiver_command_resolved,
-        make_cc_command_resolved_for_toolchain, make_cc_command_resolved_with_link_flags,
-        make_linker_command_resolved,
-    },
+    compiler_flags::Toolchain,
     cond_expr::OptLevel,
     package::JsFormat,
     resolution::{CORE_MODULE, ModuleId},
@@ -41,27 +37,48 @@ use petgraph::Direction;
 use tracing::{Level, instrument};
 
 use crate::{
-    build_action_plan::BuildProduct,
     build_lower::{
-        CExecutableRealization, CStubLibraryRealization, WarningCondition,
+        WarningCondition,
         compiler::{
             BuildCommonConfig, BuildCommonInput, CmdlineAbstraction, ErrorFormat, JsConfig,
             MiDependency, PackageSource, WasmConfig,
         },
     },
-    build_plan::{BuildCStubsInfo, BuildTargetInfo, LinkCoreInfo, MakeExecutableInfo},
+    build_plan::{
+        ArtifactKey, BuildCStubsInfo, BuildRuntimeInfo, BuildTargetInfo, ForeignLibraryInfo,
+        LinkCoreInfo, MakeExecutableInfo, PackageNativeConfig, WasmLinkInfo,
+    },
     discover::DiscoveredPackage,
-    model::{BackendConfig, BuildTarget, PackageId, TargetKind},
+    model::{BackendConfig, BuildTarget, NativeBackendMode, PackageId, TargetKind, WasmObject},
     pkg_name::{PackageFQN, PackagePath},
-    special_cases::{is_self_coverage_lib, should_skip_coverage},
+    special_cases::self_coverage,
     target_layout::proof_artifact_stem,
 };
 
+use super::compiler::native::{
+    ArchiverConfig, CCConfig, LinkerConfig, OutputType as CCOutputType, lower_link_response_file,
+    make_cc_command, make_linker_command,
+};
 use super::{
     BuildCommand, LoweringError, compiler,
-    context::{ActionProducts, LoweringContext},
+    context::{ActionArtifacts, LoweringContext},
     moonc_command,
 };
+
+/// The package name under which `link-core` receives the stdlib source root.
+static STDLIB_PACKAGE: LazyLock<PackageFQN> =
+    LazyLock::new(|| PackageFQN::new(CORE_MODULE.clone(), PackagePath::empty()));
+
+/// The Core IR closure of a compilation: every `.core` file it loads, in
+/// initialization order, and the source roots of their packages.
+struct CoreIrClosure<'a> {
+    /// The installed stdlib `.core` files, which n2 must observe explicitly.
+    stdlib_inputs: Vec<PathBuf>,
+    /// Every `.core` input in initialization order.
+    core_deps: Vec<PathBuf>,
+    /// The source root of each linked package, and of the stdlib.
+    package_sources: Vec<PackageSource<'a>>,
+}
 
 impl<'a> LoweringContext<'a> {
     fn compiler_source_files(&self, info: &BuildTargetInfo) -> Vec<PathBuf> {
@@ -76,10 +93,12 @@ impl<'a> LoweringContext<'a> {
     }
 
     pub(super) fn set_flags(&self) -> compiler::CompilationFlags {
+        let debug_info = self.plan.backend_plan().moonc_debug_info();
         compiler::CompilationFlags {
-            no_opt: self.opt.opt_level == OptLevel::Debug,
-            symbols: self.opt.debug_symbols,
-            source_map: self.opt.target_backend().supports_source_map() && self.opt.debug_symbols,
+            no_opt: self.opt.configuration().profile == OptLevel::Debug,
+            symbols: debug_info,
+            stacktrace: self.plan.backend_plan().moonc_stacktrace(),
+            source_map: self.opt.configuration().backend.supports_source_map() && debug_info,
             enable_coverage: false,
             self_coverage: false,
             enable_value_tracing: false,
@@ -103,25 +122,18 @@ impl<'a> LoweringContext<'a> {
     ) -> (bool, bool) {
         let enable_coverage = self.opt.enable_coverage
             && (!is_build || target.kind != TargetKind::BlackboxTest)
-            && !should_skip_coverage(fqn)
             && !self.is_module_third_party(package.module);
-        let self_coverage = enable_coverage && is_self_coverage_lib(fqn);
+        let self_coverage = enable_coverage && self_coverage::uses_self_runtime(fqn);
         (enable_coverage, self_coverage)
     }
 
     fn set_build_commons(
         &self,
+        artifacts: &ActionArtifacts,
         pkg: &DiscoveredPackage,
         info: &'a BuildTargetInfo,
         is_main: bool,
     ) -> BuildCommonConfig<'a> {
-        // Standard library settings
-        let stdlib_core_file = self
-            .opt
-            .stdlib_path
-            .as_ref()
-            .map(|x| moonutil::toolchain::core_bundle_in(x, self.opt.target_backend()).into());
-
         // Warning and error settings
         let error_format = if self.opt.moonc_output_json {
             ErrorFormat::Json
@@ -153,18 +165,31 @@ impl<'a> LoweringContext<'a> {
         // Patch and MI/virtual config
         let patch_file = info.patch_file.as_deref().map(|x| x.into());
 
-        // Compute -check-mi and virtual implementation mapping when requested
+        // BuildTargetInfo selects the virtual-package flag and alias behavior;
+        // the artifact dependency remains the sole authority for its `.mi`
+        // path.
         let mut virtual_implementation = None;
         let mut check_mi = None;
         let no_mi = info.no_mi();
 
         if let Some(v_target) = info.check_mi_against {
-            // The target to check against is always the Source target of the virtual package
-            let mi_path = self.artifact_paths.mi_of_build_target(
-                self.packages,
-                &v_target,
-                self.opt.target_backend(),
-            );
+            let mi_path = if self
+                .artifact_paths
+                .uses_prebuilt_stdlib(self.packages.get_package(v_target.package))
+            {
+                // Installed stdlib virtual contracts are known toolchain
+                // inputs, not artifacts produced by this Build Plan.
+                self.artifact_paths
+                    .mi_of_build_target(self.packages, &v_target)
+            } else {
+                artifacts.single_dependency_path_matching(|artifact| {
+                    matches!(
+                        artifact,
+                        ArtifactKey::VirtualContractMi { package }
+                            if *package == v_target.package
+                    )
+                })
+            };
 
             // If current package is NOT the same package as the virtual target,
             // this package is a concrete implementation → add -impl-virtual mapping.
@@ -197,7 +222,6 @@ impl<'a> LoweringContext<'a> {
         };
 
         BuildCommonConfig {
-            stdlib_core_file,
             error_format,
             deny_warn,
             warn_config,
@@ -205,6 +229,7 @@ impl<'a> LoweringContext<'a> {
             no_mi,
             workspace_root,
             pkgtype,
+            regex_backend: pkg.raw.regex_backend,
 
             check_mi,
             virtual_implementation,
@@ -214,51 +239,32 @@ impl<'a> LoweringContext<'a> {
 
     fn extend_extra_inputs(
         &self,
+        info: &BuildTargetInfo,
         commons: &BuildCommonConfig<'a>,
+        mi_inputs: &MiInputs<'a>,
         extra_inputs: &mut Vec<PathBuf>,
     ) {
-        // Also track any -check-mi file used by this command (virtual checks/impl)
-        if let Some(p) = &commons.check_mi {
-            extra_inputs.push(p.as_ref().to_path_buf());
-        }
-        if let Some(impl_v) = &commons.virtual_implementation {
-            extra_inputs.push(impl_v.mi_path.as_ref().to_path_buf());
+        extra_inputs.extend(mi_inputs.installed_stdlib.iter().cloned());
+        // Local virtual interfaces are already observed by their artifact
+        // dependency. Installed stdlib contracts have no provider in this
+        // plan, so observe the exact `-check-mi`/`-impl-virtual` file.
+        if let Some(target) = info.check_mi_against
+            && self
+                .artifact_paths
+                .uses_prebuilt_stdlib(self.packages.get_package(target.package))
+        {
+            let path = match (&commons.check_mi, &commons.virtual_implementation) {
+                (Some(path), None) => path.as_ref(),
+                (None, Some(implementation)) => implementation.mi_path.as_ref(),
+                _ => unreachable!("virtual validation should select exactly one interface path"),
+            };
+            if !extra_inputs.iter().any(|input| input == path) {
+                extra_inputs.push(path.to_path_buf());
+            }
         }
         if let Some(patch) = &commons.patch_file {
             extra_inputs.push(patch.as_ref().to_path_buf());
         }
-    }
-
-    fn prove_mi_inputs_of(&self, target: BuildTarget) -> Vec<MiDependency<'a>> {
-        let mut deps: Vec<MiDependency<'a>> = self
-            .rel
-            .dep_graph
-            .edges_directed(target, Direction::Outgoing)
-            .map(|(_, dep, w)| {
-                // `moonc prove` still expects stdlib interfaces as explicit `-i`
-                // inputs, but those come from the injected toolchain location
-                // (for example `$MOON_HOME/lib/core/_build/wasm-gc/.../prelude.mi`)
-                // rather than from proof emission. Non-stdlib proof deps instead
-                // use the emitted proof interface under `_build/verif`, for
-                // example `_build/verif/pkg_<stem>.mi`.
-                let in_file = if self.opt.stdlib_path.is_some()
-                    && self.packages.is_stdlib_package(dep.package)
-                {
-                    self.artifact_paths.mi_of_build_target(
-                        self.packages,
-                        &dep,
-                        self.opt.target_backend(),
-                    )
-                } else {
-                    self.artifact_paths
-                        .target_layout()
-                        .emit_proof_mi_path(self.packages, &dep)
-                };
-                MiDependency::new(in_file, &w.short_alias)
-            })
-            .collect();
-        deps.sort_by(|x, y| x.alias.cmp(&y.alias));
-        deps
     }
 
     fn dep_proofs_of(&self, target: BuildTarget) -> Vec<compiler::DepProof<'a>> {
@@ -272,9 +278,7 @@ impl<'a> LoweringContext<'a> {
             // `_build/verif`. If stdlib later grows proof-related artifacts of
             // its own, this filter and the surrounding lowering logic should be
             // revisited.
-            .filter(|(_, dep, _)| {
-                !(self.opt.stdlib_path.is_some() && self.packages.is_stdlib_package(dep.package))
-            })
+            .filter(|(_, dep, _)| !self.packages.is_stdlib_package(dep.package))
             .map(|(_, dep, _)| {
                 let pkg = self.packages.get_package(dep.package);
                 compiler::DepProof::new(pkg.fqn.to_string(), proof_artifact_stem(&pkg.fqn))
@@ -284,87 +288,36 @@ impl<'a> LoweringContext<'a> {
         deps
     }
 
-    fn proof_loadpaths_of(&self, target: BuildTarget) -> Vec<PathBuf> {
-        let mut visited = HashSet::new();
-        let mut pending = vec![target];
-        let mut loadpaths = BTreeSet::new();
-
-        if let Some(prelude_proof) = self.stdlib_prelude_proof_loadpath() {
-            loadpaths.insert(prelude_proof);
-        }
-
-        while let Some(current) = pending.pop() {
-            if !visited.insert(current) {
-                continue;
-            }
-
-            for dep in self
-                .rel
-                .dep_graph
-                .neighbors_directed(current, Direction::Outgoing)
-            {
-                if self.opt.stdlib_path.is_some() && self.packages.is_stdlib_package(dep.package) {
-                    continue;
-                }
-
-                loadpaths.insert(
-                    self.artifact_paths
-                        .target_layout()
-                        .verif_package_dir(self.packages, &dep),
-                );
-                pending.push(dep);
-            }
-        }
-
-        loadpaths.into_iter().collect()
-    }
-
-    fn stdlib_prelude_proof_loadpath(&self) -> Option<PathBuf> {
-        let prelude_proof = self
-            .opt
-            .stdlib_path
-            .as_ref()
-            .and_then(|stdlib_root| stdlib_root.parent())
-            .map(|lib_root| lib_root.join(moonutil::constants::PRELUDE_PROOF_DIR))?;
-
-        prelude_proof.is_dir().then_some(prelude_proof)
-    }
-
-    #[instrument(level = Level::DEBUG, skip(self, products, info))]
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
     pub(super) fn lower_check(
-        &self,
-        products: &ActionProducts,
+        &mut self,
+        artifacts: &ActionArtifacts,
         target: BuildTarget,
         info: &BuildTargetInfo,
     ) -> Result<BuildCommand, LoweringError> {
+        let mi_inputs = self.mi_inputs_of(artifacts, target);
         let package = self.get_package(target);
         let module = self.packages.module_info(package.module);
 
-        let mi_output = products
-            .optional_single_output_path_matching(|product| {
+        let mi_output = artifacts
+            .optional_single_output_path_matching(|artifact| {
                 matches!(
-                    product,
-                    BuildProduct::PackageInterface {
-                        target: product_target,
-                        ..
-                    } if *product_target == target
+                    artifact,
+                    ArtifactKey::CheckMi {
+                        package,
+                        target_kind,
+                    } if *package == target.package && *target_kind == target.kind
                 )
             })
             .unwrap_or_else(|| {
                 if info.check_mi_against.is_some() {
                     self.artifact_paths
-                        .mi_of_build_target_impl_virtual(
-                            self.packages,
-                            &target,
-                            self.opt.target_backend(),
-                        )
+                        .mi_of_build_target_impl_virtual(self.packages, &target)
                         .into_path()
                 } else {
-                    unreachable!("regular Check actions should have one package interface product")
+                    unreachable!("regular Check actions should have one package interface artifact")
                 }
             });
-        let mi_inputs = self.mi_inputs_of(target);
-
         // Collect files iterator once so we can pass slices and extra inputs
         let files_vec = self.compiler_source_files(info);
 
@@ -383,23 +336,23 @@ impl<'a> LoweringContext<'a> {
             | TargetKind::InlineTest
             | TargetKind::SubPackage => package.raw.is_main,
         };
-        let backend = self.opt.target_backend();
         let cmd = compiler::MooncCheck {
             required: BuildCommonInput::new(
                 &files_vec,
                 &info.doctest_files,
-                &mi_inputs,
+                &mi_inputs.deps,
                 compiler::CompiledPackageName::new(&package.fqn, target.kind),
                 &package.root_path,
                 self.artifact_paths
                     .target_layout()
-                    .all_pkgs_of_build_target(backend),
-                backend,
+                    .all_pkgs_of_build_target(),
+                self.opt.configuration(),
                 target.kind,
             ),
-            defaults: self.set_build_commons(package, info, is_main),
+            defaults: self.set_build_commons(artifacts, package, info, is_main),
             mi_out: mi_output.into(),
             single_file: package.is_single_file(),
+            ignore_import_declaration: package.is_mbtx_single_file(),
             extra_flags: module.compile_flags.as_deref().unwrap_or_default(),
         };
 
@@ -410,8 +363,7 @@ impl<'a> LoweringContext<'a> {
             extra_inputs.push(package.config_path());
         }
 
-        // Also track any -check-mi file used by this command (virtual checks/impl)
-        self.extend_extra_inputs(&cmd.defaults, &mut extra_inputs);
+        self.extend_extra_inputs(info, &cmd.defaults, &mi_inputs, &mut extra_inputs);
 
         let commandline =
             moonc_command::lower(cmd.build_command(&*BINARIES.moonc), cmd.mi_out.as_ref())?;
@@ -422,27 +374,24 @@ impl<'a> LoweringContext<'a> {
         })
     }
 
-    #[instrument(level = Level::DEBUG, skip(self, products, info))]
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
     pub(super) fn lower_emit_proof(
-        &self,
-        products: &ActionProducts,
+        &mut self,
+        artifacts: &ActionArtifacts,
         target: BuildTarget,
         info: &BuildTargetInfo,
     ) -> Result<BuildCommand, LoweringError> {
+        let mi_inputs = self.mi_inputs_of(artifacts, target);
         let package = self.get_package(target);
         let module = self.packages.module_info(package.module);
-        let mi_inputs = self.prove_mi_inputs_of(target);
 
         let files_vec = self.compiler_source_files(info);
 
-        let backend = self.opt.target_backend();
-        let whyml_output = products.single_output_path_matching(|product| {
+        let whyml_output = artifacts.single_output_path_matching(|artifact| {
             matches!(
-                product,
-                BuildProduct::ProofWhyml {
-                    target: product_target,
-                    ..
-                } if *product_target == target
+                artifact,
+                ArtifactKey::ProofWhyml { package, target_kind }
+                    if *package == target.package && *target_kind == target.kind
             )
         });
         let dep_proofs = self.dep_proofs_of(target);
@@ -450,22 +399,18 @@ impl<'a> LoweringContext<'a> {
             required: BuildCommonInput::new(
                 &files_vec,
                 &info.doctest_files,
-                &mi_inputs,
+                &mi_inputs.deps,
                 compiler::CompiledPackageName::new(&package.fqn, target.kind),
                 &package.root_path,
                 self.artifact_paths
                     .target_layout()
-                    .all_pkgs_of_build_target(backend),
-                backend,
+                    .all_pkgs_of_build_target(),
+                self.opt.configuration(),
                 target.kind,
             ),
-            defaults: self.set_build_commons(package, info, package.raw.is_main),
+            defaults: self.set_build_commons(artifacts, package, info, package.raw.is_main),
             whyml_out: whyml_output.clone().into(),
-            proof_report_out: None,
-            why3_config: None,
-            why3_loadpaths: Vec::new(),
             dep_proofs,
-            emit_only: true,
             single_file: package.is_single_file(),
             extra_flags: module.compile_flags.as_deref().unwrap_or_default(),
         };
@@ -475,91 +420,10 @@ impl<'a> LoweringContext<'a> {
         if !package.is_single_file() {
             extra_inputs.push(package.config_path());
         }
-        self.extend_extra_inputs(&cmd.defaults, &mut extra_inputs);
+        self.extend_extra_inputs(info, &cmd.defaults, &mi_inputs, &mut extra_inputs);
 
-        let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &whyml_output)?;
-
-        Ok(BuildCommand {
-            extra_inputs,
-            commandline,
-        })
-    }
-
-    #[instrument(level = Level::DEBUG, skip(self, products, info))]
-    pub(super) fn lower_prove(
-        &self,
-        products: &ActionProducts,
-        target: BuildTarget,
-        info: &BuildTargetInfo,
-    ) -> Result<BuildCommand, LoweringError> {
-        let package = self.get_package(target);
-        let module = self.packages.module_info(package.module);
-        let mi_inputs = self.prove_mi_inputs_of(target);
-
-        let files_vec = self.compiler_source_files(info);
-
-        let backend = self.opt.target_backend();
-        let why3_config = info
-            .why3_config
-            .clone()
-            .unwrap_or_else(|| self.artifact_paths.target_layout().why3_config_path());
-        let whyml_output = products.single_output_path_matching(|product| {
-            matches!(
-                product,
-                BuildProduct::ProofWhyml {
-                    target: product_target,
-                    ..
-                } if *product_target == target
-            )
-        });
-        let proof_report_output = products.single_output_path_matching(|product| {
-            matches!(
-                product,
-                BuildProduct::ProofReport {
-                    target: product_target,
-                    ..
-                } if *product_target == target
-            )
-        });
-        let dep_proofs = self.dep_proofs_of(target);
-        // Why3 needs every reachable non-stdlib proof directory on its loadpath
-        // once emitted proof artifacts live alongside package-local verification
-        // outputs under `_build/verif/<pkg>/...`.
-        let why3_loadpaths = self.proof_loadpaths_of(target);
-        let cmd = compiler::MooncProve {
-            required: BuildCommonInput::new(
-                &files_vec,
-                &info.doctest_files,
-                &mi_inputs,
-                compiler::CompiledPackageName::new(&package.fqn, target.kind),
-                &package.root_path,
-                self.artifact_paths
-                    .target_layout()
-                    .all_pkgs_of_build_target(backend),
-                backend,
-                target.kind,
-            ),
-            defaults: self.set_build_commons(package, info, package.raw.is_main),
-            whyml_out: whyml_output.clone().into(),
-            proof_report_out: Some(proof_report_output.clone().into()),
-            why3_config: Some(why3_config.clone().into()),
-            why3_loadpaths: why3_loadpaths.clone(),
-            dep_proofs,
-            emit_only: false,
-            single_file: package.is_single_file(),
-            extra_flags: module.compile_flags.as_deref().unwrap_or_default(),
-        };
-
-        let mut extra_inputs = files_vec.clone();
-        extra_inputs.extend(info.doctest_files.clone());
-        extra_inputs.push(why3_config);
-        extra_inputs.extend(why3_loadpaths);
-        if !package.is_single_file() {
-            extra_inputs.push(package.config_path());
-        }
-        self.extend_extra_inputs(&cmd.defaults, &mut extra_inputs);
-
-        let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &whyml_output)?;
+        let commandline =
+            moonc_command::lower(cmd.build_command(&*BINARIES.moonc_prove), &whyml_output)?;
 
         Ok(BuildCommand {
             extra_inputs,
@@ -567,56 +431,50 @@ impl<'a> LoweringContext<'a> {
         })
     }
 
-    #[instrument(level = Level::DEBUG, skip(self, products, info))]
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
     pub(super) fn lower_build_mbt(
-        &self,
-        products: &ActionProducts,
+        &mut self,
+        artifacts: &ActionArtifacts,
         target: BuildTarget,
         info: &BuildTargetInfo,
     ) -> Result<BuildCommand, LoweringError> {
+        let mi_inputs = self.mi_inputs_of(artifacts, target);
         let package = self.get_package(target);
         let module = self.packages.module_info(package.module);
 
-        let core_output = products.single_output_path_matching(|product| {
+        let core_output = artifacts.single_output_path_matching(|artifact| {
             matches!(
-                product,
-                BuildProduct::PackageCoreIr {
-                    target: product_target,
-                    ..
-                } if *product_target == target
+                artifact,
+                ArtifactKey::CoreIr {
+                    package,
+                    target_kind,
+                } if *package == target.package && *target_kind == target.kind
             )
         });
-        let mi_output = products
-            .optional_single_output_path_matching(|product| {
+        let mi_output = artifacts
+            .optional_single_output_path_matching(|artifact| {
                 matches!(
-                    product,
-                    BuildProduct::PackageInterface {
-                        target: product_target,
-                        ..
-                    } if *product_target == target
+                    artifact,
+                    ArtifactKey::BuildMi {
+                        package,
+                        target_kind,
+                    } if *package == target.package && *target_kind == target.kind
                 )
             })
             .unwrap_or_else(|| {
-                self.artifact_paths.mi_of_build_target(
-                    self.packages,
-                    &target,
-                    self.opt.target_backend(),
-                )
+                self.artifact_paths
+                    .mi_of_build_target(self.packages, &target)
             });
-
-        let mi_inputs = self.mi_inputs_of(target);
 
         let mut files = self.compiler_source_files(info);
         match target.kind {
             TargetKind::Source | TargetKind::SubPackage => {}
             TargetKind::WhiteboxTest | TargetKind::BlackboxTest | TargetKind::InlineTest => {
-                let test_driver = products.single_dependency_path_matching(|product| {
+                let test_driver = artifacts.single_dependency_path_matching(|artifact| {
                     matches!(
-                        product,
-                        BuildProduct::GeneratedTestDriver {
-                            target: product_target,
-                            ..
-                        } if *product_target == target
+                        artifact,
+                        ArtifactKey::GeneratedTestDriver { package, target_kind }
+                            if *package == target.package && *target_kind == target.kind
                     )
                 });
                 files.push(test_driver);
@@ -631,21 +489,20 @@ impl<'a> LoweringContext<'a> {
             TargetKind::Source | TargetKind::SubPackage => package.raw.is_main,
             TargetKind::InlineTest | TargetKind::WhiteboxTest | TargetKind::BlackboxTest => true,
         };
-        let backend = self.opt.target_backend();
         let mut cmd = compiler::MooncBuildPackage {
             required: BuildCommonInput::new(
                 &files,
                 &info.doctest_files,
-                &mi_inputs,
+                &mi_inputs.deps,
                 compiler::CompiledPackageName::new(&package.fqn, target.kind),
                 &package.root_path,
                 self.artifact_paths
                     .target_layout()
-                    .all_pkgs_of_build_target(backend),
-                backend,
+                    .all_pkgs_of_build_target(),
+                self.opt.configuration(),
                 target.kind,
             ),
-            defaults: self.set_build_commons(package, info, is_main),
+            defaults: self.set_build_commons(artifacts, package, info, is_main),
             core_out: core_output.clone().into(),
             mi_out: mi_output.into(),
             flags: self.set_flags(),
@@ -666,7 +523,7 @@ impl<'a> LoweringContext<'a> {
             extra_inputs.push(package.config_path());
         }
 
-        self.extend_extra_inputs(&cmd.defaults, &mut extra_inputs);
+        self.extend_extra_inputs(info, &cmd.defaults, &mi_inputs, &mut extra_inputs);
 
         let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &core_output)?;
 
@@ -676,64 +533,275 @@ impl<'a> LoweringContext<'a> {
         })
     }
 
-    #[instrument(level = Level::DEBUG, skip(self, products, info))]
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
     pub(super) fn lower_link_core(
         &mut self,
-        products: &ActionProducts,
+        artifacts: &ActionArtifacts,
         target: BuildTarget,
         info: &LinkCoreInfo,
-        make_executable_info: Option<&MakeExecutableInfo>,
+        native_toolchain: Option<&Toolchain>,
     ) -> Result<BuildCommand, LoweringError> {
         #[cfg(not(target_os = "windows"))]
-        let _ = make_executable_info;
+        let _ = native_toolchain;
 
         let package = self.get_package(target);
         let module = self.packages.module_info(package.module);
 
-        let mut core_input_files = Vec::new();
-        // Add core for the standard library
-        if let Some(stdlib) = &self.opt.stdlib_path {
-            // The two stdlib core files must be linked in the correct order,
-            // in order to get the correct order of initialization.
-            if !info.abort_overridden {
-                core_input_files.push(moonutil::toolchain::abort_core_in(
-                    stdlib,
-                    self.opt.target_backend(),
-                ));
+        let CoreIrClosure {
+            stdlib_inputs,
+            core_deps,
+            package_sources,
+        } = self.core_ir_closure(artifacts, info);
+
+        let out_file = artifacts.single_output_path();
+
+        let cmd = compiler::MooncLinkCore {
+            core_deps: &core_deps,
+            main_package: compiler::CompiledPackageName {
+                fqn: &package.fqn,
+                kind: target.kind,
+            },
+            library_object: false,
+            output_path: out_file.clone().into(),
+            package_sources: &package_sources,
+            stdlib_core_source: None,
+            target_backend: self.opt.configuration().backend,
+            direct_object_target: self.plan.backend_plan().direct_object_target(),
+            flags: self.set_flags(),
+            test_mode: target.kind.is_test(),
+            wasm_config: self.get_wasm_config(target, package),
+            js_config: self.get_js_config(target, package),
+            exports: package.exported_functions(self.opt.configuration().backend),
+            extra_link_opts: module.link_flags.as_deref().unwrap_or_default(),
+            #[cfg(target_os = "windows")]
+            native_toolchain_is_msvc: native_toolchain
+                .is_some_and(|toolchain| toolchain.uses_msvc_abi()),
+        };
+
+        let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &out_file)?;
+
+        Ok(BuildCommand {
+            extra_inputs: stdlib_inputs,
+            commandline,
+        })
+    }
+
+    /// Lower a wasm1 object: `link-core` of the target it compiles, with the
+    /// settings every object of a program shares.
+    ///
+    /// The main object carries the program's exports and test driver entry
+    /// points. Library objects are shared by all executables using the package.
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
+    pub(super) fn lower_build_wasm_object(
+        &mut self,
+        artifacts: &ActionArtifacts,
+        object: WasmObject,
+        info: &LinkCoreInfo,
+    ) -> Result<BuildCommand, LoweringError> {
+        let CoreIrClosure {
+            stdlib_inputs,
+            core_deps,
+            package_sources,
+        } = self.core_ir_closure(artifacts, info);
+        let out_file = artifacts.single_output_path();
+
+        let (target, library_object) = match object {
+            WasmObject::Main(target) => (target, false),
+            WasmObject::Library(package) => (package.build_target(TargetKind::Source), true),
+        };
+        let package = self.get_package(target);
+
+        let cmd = compiler::MooncLinkCore {
+            core_deps: &core_deps,
+            main_package: compiler::CompiledPackageName {
+                fqn: &package.fqn,
+                kind: target.kind,
+            },
+            library_object,
+            output_path: out_file.as_path().into(),
+            package_sources: &package_sources,
+            stdlib_core_source: None,
+            target_backend: TargetBackend::Wasm,
+            direct_object_target: None,
+            flags: self.set_flags(),
+            test_mode: target.kind.is_test(),
+            wasm_config: self.wasm_object_config(),
+            js_config: None,
+            exports: if library_object {
+                None
+            } else {
+                package.exported_functions(TargetBackend::Wasm)
+            },
+            // `links_wasm_objects` keeps modules with link flags whole.
+            extra_link_opts: &[],
+            #[cfg(target_os = "windows")]
+            native_toolchain_is_msvc: false,
+        };
+        let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &out_file)?;
+
+        Ok(BuildCommand {
+            extra_inputs: stdlib_inputs,
+            commandline,
+        })
+    }
+
+    /// Lower the `moonc wasm-ld` link of an executable from its main
+    /// package's object and its library objects, in initialization order.
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
+    pub(super) fn lower_link_wasm_objects(
+        &mut self,
+        artifacts: &ActionArtifacts,
+        target: BuildTarget,
+        info: &WasmLinkInfo,
+    ) -> Result<BuildCommand, LoweringError> {
+        let mut objects = info
+            .library_objects
+            .iter()
+            .map(|&object| {
+                artifacts.single_dependency_path_matching(|artifact| {
+                    matches!(artifact, ArtifactKey::WasmLibraryObject { package } if *package == object)
+                })
+            })
+            .collect::<Vec<_>>();
+        objects.push(artifacts.single_dependency_path_matching(|artifact| {
+            matches!(artifact, ArtifactKey::WasmMainObject { .. })
+        }));
+        let out_file = artifacts.single_output_path();
+
+        let config = self.wasm_object_config();
+        let cmd = compiler::MooncWasmLd {
+            objects: &objects,
+            output_path: out_file.as_path().into(),
+            symbols: self.set_flags().symbols,
+            wasi: config.wasi,
+            new_allocator: config.new_allocator,
+            collect_ref_cycle: config.collect_ref_cycle,
+        };
+        let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &out_file)?;
+
+        Ok(BuildCommand {
+            extra_inputs: Vec::new(),
+            commandline,
+        })
+    }
+
+    pub(super) fn lower_optimize_wasm(&self, artifacts: &ActionArtifacts) -> BuildCommand {
+        let input = artifacts
+            .single_dependency_path_matching(|a| matches!(a, ArtifactKey::LinkedWasm { .. }));
+        let output = artifacts.single_output_path();
+        BuildCommand {
+            commandline: vec![
+                dunce::simplified(&BINARIES.moon_wasm_opt)
+                    .display()
+                    .to_string(),
+                dunce::simplified(&input).display().to_string(),
+                "-O2".into(),
+                // Even stripped release modules can carry a package name.
+                "-g".into(),
+                // moonc emits bulk operations, multivalue results, SIMD, and
+                // exception tags. Modules can also import shared memory.
+                "--enable-bulk-memory".into(),
+                "--enable-exception-handling".into(),
+                "--enable-multivalue".into(),
+                "--enable-nontrapping-float-to-int".into(),
+                "--enable-reference-types".into(),
+                "--enable-simd".into(),
+                "--enable-relaxed-simd".into(),
+                "--enable-threads".into(),
+                "-o".into(),
+                dunce::simplified(&output).display().to_string(),
+            ]
+            .into(),
+            extra_inputs: Vec::new(),
+        }
+    }
+
+    pub(super) fn lower_print_wat(&self, artifacts: &ActionArtifacts) -> BuildCommand {
+        let input = artifacts
+            .single_dependency_path_matching(|a| matches!(a, ArtifactKey::Executable { .. }));
+        let output = artifacts.single_output_path();
+        BuildCommand {
+            commandline: vec![
+                dunce::simplified(&BINARIES.moonbuild).display().to_string(),
+                "tool".into(),
+                "print-wat".into(),
+                dunce::simplified(&input).display().to_string(),
+                "-o".into(),
+                dunce::simplified(&output).display().to_string(),
+            ]
+            .into(),
+            extra_inputs: Vec::new(),
+        }
+    }
+
+    /// The Wasm settings of every wasm1 object and of the `moonc wasm-ld`
+    /// link that combines them, taken from the backend alone: a library
+    /// object is shared by every executable using it, and the linker
+    /// generates a runtime matching the objects.
+    fn wasm_object_config(&self) -> WasmConfig<'static> {
+        WasmConfig {
+            wasi: self.opt.backend().wasi_link(),
+            new_allocator: self.uses_moonbit_tlsf_allocator(),
+            collect_ref_cycle: self.opt.backend().collect_ref_cycle(),
+            ..Default::default()
+        }
+    }
+
+    /// Whether the backend selects the MoonBit TLSF allocator (`tlsf-mbt`).
+    fn uses_moonbit_tlsf_allocator(&self) -> bool {
+        matches!(
+            self.opt.backend(),
+            BackendConfig::Wasm {
+                new_allocator: true,
+                ..
             }
-            core_input_files.push(moonutil::toolchain::core_core_in(
-                stdlib,
-                self.opt.target_backend(),
-            ));
-        }
-        // Linked core targets
+        )
+    }
+
+    /// Collect the Core IR closure of the packages `info` links.
+    fn core_ir_closure(
+        &self,
+        artifacts: &ActionArtifacts,
+        info: &LinkCoreInfo,
+    ) -> CoreIrClosure<'a> {
+        // Installed stdlib `.core` files are not produced by any action, so
+        // n2 must observe them as extra inputs.
+        let mut stdlib_inputs = Vec::new();
+        let mut core_deps = Vec::new();
+        // Linked core targets, including the stdlib packages they reach
         for target in &info.linked_order {
-            let core_path = products.single_dependency_path_matching(|product| {
-                matches!(
-                    product,
-                    BuildProduct::PackageCoreIr {
-                        target: product_target,
-                        ..
-                    } if product_target == target
-                )
-            });
-            core_input_files.push(core_path);
+            let core_path = if self
+                .artifact_paths
+                .uses_prebuilt_stdlib(self.packages.get_package(target.package))
+            {
+                let path = self
+                    .artifact_paths
+                    .core_of_build_target(self.packages, target);
+                stdlib_inputs.push(path.clone());
+                path
+            } else {
+                artifacts.single_dependency_path_matching(|artifact| {
+                    matches!(
+                        artifact,
+                        ArtifactKey::CoreIr {
+                            package,
+                            target_kind,
+                        } if *package == target.package && *target_kind == target.kind
+                    )
+                })
+            };
+            core_deps.push(core_path);
         }
 
-        let out_file = products.single_output_path_matching(|product| {
-            matches!(
-                product,
-                BuildProduct::LinkedCore {
-                    target: product_target,
-                    ..
-                } if *product_target == target
-            )
-        });
-
-        let core_fqn = PackageFQN::new(CORE_MODULE.clone(), PackagePath::empty());
+        // The stdlib module is described by a single source entry below.
         let package_sources = info
             .linked_order
             .iter()
+            .filter(|target| {
+                !self
+                    .artifact_paths
+                    .uses_prebuilt_stdlib(self.packages.get_package(target.package))
+            })
             .map(|target| {
                 let pkg = self.packages.get_package(target.package);
                 PackageSource {
@@ -741,58 +809,20 @@ impl<'a> LoweringContext<'a> {
                     source_dir: pkg.root_path.as_path().into(),
                 }
             })
-            .chain(self.opt.stdlib_path.as_ref().map(|p| PackageSource {
-                package_name: compiler::CompiledPackageName::new(&core_fqn, TargetKind::Source),
+            .chain(self.artifact_paths.stdlib_dir().map(|p| PackageSource {
+                package_name: compiler::CompiledPackageName::new(
+                    &STDLIB_PACKAGE,
+                    TargetKind::Source,
+                ),
                 source_dir: p.into(),
             }))
-            .collect::<Vec<_>>();
+            .collect();
 
-        let config_path = package.config_path();
-        let cmd = compiler::MooncLinkCore {
-            core_deps: &core_input_files,
-            main_package: compiler::CompiledPackageName {
-                fqn: &package.fqn,
-                kind: target.kind,
-            },
-            output_path: out_file.clone().into(),
-            pkg_config_path: config_path.clone().into(),
-            package_sources: &package_sources,
-            stdlib_core_source: None,
-            target_backend: self.opt.target_backend(),
-            native_target: self.opt.backend.direct_native_target(),
-            flags: self.set_flags(),
-            test_mode: target.kind.is_test(),
-            wasm_config: self.get_wasm_config(target, package),
-            js_config: self.get_js_config(target, package),
-            exports: package.exported_functions(self.opt.target_backend()),
-            extra_link_opts: module.link_flags.as_deref().unwrap_or_default(),
-            #[cfg(target_os = "windows")]
-            native_toolchain_is_msvc: make_executable_info
-                .is_some_and(|info| info.effective_native_toolchain.uses_msvc_abi()),
-        };
-
-        // Ensure n2 sees stdlib core bundle changes as inputs
-        let mut extra_inputs = Vec::new();
-        if let Some(stdlib) = &self.opt.stdlib_path {
-            extra_inputs.push(moonutil::toolchain::abort_core_in(
-                stdlib,
-                self.opt.target_backend(),
-            ));
-            extra_inputs.push(moonutil::toolchain::core_core_in(
-                stdlib,
-                self.opt.target_backend(),
-            ));
+        CoreIrClosure {
+            stdlib_inputs,
+            core_deps,
+            package_sources,
         }
-        if !package.is_single_file() {
-            extra_inputs.push(config_path);
-        }
-
-        let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &out_file)?;
-
-        Ok(BuildCommand {
-            extra_inputs,
-            commandline,
-        })
     }
 
     fn get_wasm_config<'b>(
@@ -800,7 +830,7 @@ impl<'a> LoweringContext<'a> {
         target: BuildTarget,
         pkg: &'b DiscoveredPackage,
     ) -> compiler::WasmConfig<'b> {
-        let mut wasm_config = if self.opt.target_backend() == TargetBackend::Wasm
+        let mut wasm_config = if self.opt.configuration().backend == TargetBackend::Wasm
             && let Some(cfg) = pkg.raw.link.as_ref().and_then(|x| x.wasm.as_ref())
         {
             WasmConfig {
@@ -810,9 +840,9 @@ impl<'a> LoweringContext<'a> {
                 shared_memory: cfg.shared_memory,
                 heap_start_address: cfg.heap_start_address,
                 link_flags: cfg.flags.as_deref(),
-                wasi: false,
+                ..Default::default()
             }
-        } else if self.opt.target_backend() == TargetBackend::WasmGC
+        } else if self.opt.configuration().backend == TargetBackend::WasmGC
             && let Some(cfg) = pkg.raw.link.as_ref().and_then(|x| x.wasm_gc.as_ref())
         {
             WasmConfig {
@@ -820,27 +850,52 @@ impl<'a> LoweringContext<'a> {
                 import_memory: cfg.import_memory.as_ref(),
                 memory_limits: cfg.memory_limits.as_ref(),
                 shared_memory: cfg.shared_memory,
-                heap_start_address: None,
+                use_js_builtin_string: cfg.use_js_builtin_string.unwrap_or(false),
+                imported_string_constants: cfg.imported_string_constants.as_deref(),
                 link_flags: cfg.flags.as_deref(),
-                wasi: false,
+                ..Default::default()
             }
         } else {
             WasmConfig::default()
         };
 
+        if let BackendConfig::Wasm {
+            new_allocator,
+            collect_ref_cycle,
+            ..
+        } = self.opt.backend()
+        {
+            wasm_config.new_allocator = *new_allocator;
+            wasm_config.collect_ref_cycle = *collect_ref_cycle;
+        }
         if self.should_link_wasi(target, pkg) {
             wasm_config.wasi = true;
+        }
+
+        if matches!(
+            self.opt.backend(),
+            BackendConfig::Wasm { .. } | BackendConfig::WasmGc { use_wat: false }
+        ) && self.opt.configuration().profile == OptLevel::Release
+        {
+            let module = self.packages.module_info(pkg.module);
+            // Use the manifest's optional version directly: version resolution
+            // may represent a missing version as `0.0.0` elsewhere.
+            let module_name = module.version.as_ref().map_or_else(
+                || pkg.fqn.to_string(),
+                |version| format!("{}@{version}", pkg.fqn),
+            );
+            wasm_config.module_name = Some(module_name.into());
         }
 
         wasm_config
     }
 
     fn should_link_wasi(&self, target: BuildTarget, pkg: &DiscoveredPackage) -> bool {
-        if !self.opt.backend.wasi_link() {
+        if !self.opt.backend().wasi_link() {
             return false;
         }
 
-        match self.opt.action {
+        match self.opt.action() {
             RunMode::Run | RunMode::Test | RunMode::Bench => true,
             RunMode::Build => {
                 matches!(target.kind, TargetKind::Source | TargetKind::SubPackage)
@@ -851,7 +906,7 @@ impl<'a> LoweringContext<'a> {
     }
 
     fn get_js_config(&self, target: BuildTarget, pkg: &DiscoveredPackage) -> Option<JsConfig> {
-        let backend = self.opt.target_backend();
+        let backend = self.opt.configuration().backend;
         if backend != TargetBackend::Js {
             return None;
         }
@@ -878,121 +933,94 @@ impl<'a> LoweringContext<'a> {
         })
     }
 
-    #[instrument(level = Level::DEBUG, skip(self, products, info))]
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
     pub(super) fn lower_build_c_stub(
         &mut self,
-        products: &ActionProducts,
+        artifacts: &ActionArtifacts,
         target: PackageId,
         index: u32,
         info: &BuildCStubsInfo,
     ) -> BuildCommand {
-        if !self.opt.target_backend().is_native() {
+        if !self.opt.configuration().backend.is_native() {
             unreachable!("C stubs are only lowered for C or LLVM backends")
         }
 
         let package = self.packages.get_package(target);
 
         let input_file = &package.c_stub_files[index as usize];
-        let output_file = products.single_output_path_matching(|product| {
+        let output_file = artifacts.single_output_path_matching(|artifact| {
             matches!(
-                product,
-                BuildProduct::CStubObject {
-                    package: product_package,
-                    index: product_index,
-                    ..
-                } if *product_package == target && *product_index == index
+                artifact,
+                ArtifactKey::CStubObject { package, .. } if *package == target
             )
         });
 
-        // Match legacy to_opt_level function exactly
-        let opt_level = match (
-            self.opt.opt_level == OptLevel::Release,
-            self.opt.debug_symbols,
-        ) {
-            (true, false) => CCOptLevel::Speed,
-            (true, true) => CCOptLevel::Debug,
-            (false, true) => CCOptLevel::Debug,
-            (false, false) => CCOptLevel::None,
+        let config = CCConfig {
+            debug_info: info.debug_info,
+            link_moonbitrun: true,
+            link_libbacktrace: false,
+            no_sys_header: true,
+            output_ty: CCOutputType::Object,
+            opt_level: info.opt_level,
+            allow_stacktrace: false,
+            define_use_shared_runtime_macro: false,
+            use_simdutf: false,
+            collect_ref_cycle: self.opt.backend().collect_ref_cycle(),
+            native_allocator: None,
         };
-        // `tcc run` uses shared runtime, others use static runtime
-        let use_shared_runtime = self.opt.backend.uses_shared_runtime();
-
-        let config = CCConfigBuilder::default()
-            .no_sys_header(true)
-            .output_ty(CCOutputType::Object)
-            .opt_level(opt_level)
-            .debug_info(self.opt.debug_symbols)
-            .link_moonbitrun(!use_shared_runtime)
-            .define_use_shared_runtime_macro(use_shared_runtime)
-            .build()
-            .expect("Failed to build CC configuration for C stub");
 
         let intermediate_dir = self
             .artifact_paths
             .target_layout()
-            .package_dir(&package.fqn, self.opt.target_backend())
+            .package_dir(&package.fqn)
             .display()
             .to_string();
 
-        let cc_cmd = make_cc_command_resolved_for_toolchain(
+        let mut command = make_cc_command(
             &info.effective_native_toolchain,
             config,
             &info.cc_flags,
-            &[] as &[&str],
+            &[],
             [input_file.display().to_string()],
             &intermediate_dir,
             Some(&output_file.display().to_string()),
-            self.opt.compiler_paths(),
+            self.opt
+                .backend()
+                .compiler_paths()
+                .expect("native lowering requires compiler paths"),
         );
 
         let mut extra_inputs = Vec::with_capacity(1 + package.c_stub_header_files.len());
         extra_inputs.push(input_file.clone());
         extra_inputs.extend(package.c_stub_header_files.iter().cloned());
 
-        BuildCommand {
-            commandline: cc_cmd.into(),
-            extra_inputs,
-        }
-        .with_msvc_env(&info.effective_native_toolchain)
+        command.extra_inputs.extend(extra_inputs);
+        command
     }
 
-    #[instrument(level = Level::DEBUG, skip(self, products, info))]
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
     pub(super) fn lower_archive_or_link_c_stubs(
         &mut self,
-        products: &ActionProducts,
+        artifacts: &ActionArtifacts,
         target: PackageId,
         info: &BuildCStubsInfo,
     ) -> BuildCommand {
-        if !self.opt.target_backend().is_native() {
+        if !self.opt.configuration().backend.is_native() {
             unreachable!("C stubs are only lowered for C or LLVM backends")
         }
 
-        let object_files = products.dependency_paths_matching(|product| {
-            matches!(product, BuildProduct::CStubObject { .. })
+        let object_files = artifacts.dependency_paths_matching(|artifact| {
+            matches!(artifact, ArtifactKey::CStubObject { .. })
         });
 
-        // There's two ways to handle this:
-        // - When not using `tcc -run`, this creates an archive of the C stubs.
-        // - When using `tcc -run`, this links the C stubs to an ELF .so, so tcc
-        //   can load it at runtime.
-        let output = products.single_output_path_matching(|product| {
+        let output = artifacts.single_output_path_matching(|artifact| {
             matches!(
-                product,
-                BuildProduct::CStubLibrary {
-                    package: product_package,
-                    ..
-                } if *product_package == target
+                artifact,
+                ArtifactKey::CStubLibrary { package }
+                    if *package == target
             )
         });
-
-        match self.opt.backend.c_stub_library_realization() {
-            CStubLibraryRealization::SharedLibraryForTccRun => {
-                self.lower_link_c_stubs(products, info, &object_files, output)
-            }
-            CStubLibraryRealization::StaticArchive => {
-                self.lower_archive_c_stubs(info, &object_files, output)
-            }
-        }
+        self.lower_archive_c_stubs(info, &object_files, output)
     }
 
     fn lower_archive_c_stubs(
@@ -1001,150 +1029,208 @@ impl<'a> LoweringContext<'a> {
         object_files: &[PathBuf],
         archive: PathBuf,
     ) -> BuildCommand {
-        let config = ArchiverConfigBuilder::default()
-            .archive_moonbitrun(false)
-            .build()
-            .expect("Failed to build archiver configuration");
-        let cc = info.effective_native_toolchain.cc().clone();
-        let commandline = make_archiver_command_resolved(
-            cc,
+        let config = ArchiverConfig::default();
+        BuildCommand::archive(
+            &info.effective_native_toolchain,
             config,
-            &object_files
-                .iter()
-                .map(|object| object.to_string_lossy())
-                .collect::<Vec<_>>(),
-            &archive.display().to_string(),
-            self.opt.compiler_paths(),
-        );
-
-        BuildCommand {
-            extra_inputs: vec![],
-            commandline: commandline.into(),
-        }
-        .with_msvc_env(&info.effective_native_toolchain)
+            object_files,
+            &archive,
+            self.opt
+                .backend()
+                .compiler_paths()
+                .expect("native lowering requires compiler paths"),
+        )
     }
 
-    fn lower_link_c_stubs(
-        &mut self,
-        products: &ActionProducts,
-        info: &BuildCStubsInfo,
-        object_files: &[PathBuf],
-        dylib_out: PathBuf,
-    ) -> BuildCommand {
-        let dest_dir = dylib_out
-            .parent()
-            .expect("c stub dylib should have a parent directory")
-            .display()
-            .to_string();
-
-        // Track libruntime.{DYN_EXT} as a dependency but do not pass it as a direct linker src.
-        // Legacy adds runtime into build inputs then links via -lruntime using link_shared_runtime.
-        let runtime_dylib = products
-            .single_dependency_path_matching(|product| matches!(product, BuildProduct::RuntimeLib));
-        let runtime_parent = runtime_dylib
-            .parent()
-            .expect("runtime dylib should have a parent directory");
-
-        // Use the effective toolchain (already resolved at planning time)
-        let cc = info.effective_native_toolchain.cc().clone();
-
-        // Build linker config: shared lib, no libmoonbitrun, and link shared runtime dir
-        let lcfg = LinkerConfigBuilder::<&Path>::default()
-            .link_moonbitrun(false) // this is only for tcc -run
-            .link_libbacktrace(true)
-            .output_ty(CCOutputType::SharedLib)
-            .link_shared_runtime(Some(runtime_parent))
-            .build()
-            .expect("Failed to build LinkerConfig for C stub dylib");
-
-        // Sources: only object files; runtime handled via link_shared_runtime (-lruntime + rpath)
-        let sources: Vec<String> = object_files
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect();
-
-        let cc_cmd = make_linker_command_resolved(
-            cc,
-            lcfg,
-            &info.link_flags,
-            &sources,
-            &dest_dir,
-            &dylib_out.display().to_string(),
-            &self.opt.compiler_paths().lib_path,
-        );
-
-        // Note: Runtime input is tracked in build plan, so no need to add here.
-        BuildCommand {
-            extra_inputs: vec![],
-            commandline: cc_cmd.into(),
-        }
-        .with_msvc_env(&info.effective_native_toolchain)
-    }
-
-    #[instrument(level = Level::DEBUG, skip(self, products, info))]
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
     pub(super) fn lower_make_exe(
         &mut self,
-        products: &ActionProducts,
+        artifacts: &ActionArtifacts,
         target: BuildTarget,
         info: &MakeExecutableInfo,
     ) -> BuildCommand {
         debug_assert!({
-            let planned_c_stub_count = products
-                .dependency_paths_matching(|product| {
-                    matches!(product, BuildProduct::CStubLibrary { .. })
+            let expected_c_stub = |artifact: &ArtifactKey, expected_package: Option<PackageId>| {
+                let package = match artifact {
+                    ArtifactKey::CStubLibrary { package } => Some(package),
+                    _ => None,
+                };
+                package.is_some_and(|package| {
+                    expected_package.is_none_or(|expected| *package == expected)
                 })
+            };
+            let planned_c_stub_count = artifacts
+                .dependency_paths_matching(|artifact| expected_c_stub(artifact, None))
                 .len();
             planned_c_stub_count == info.link_c_stubs.len()
                 && info.link_c_stubs.iter().all(|package| {
-                    !products
-                        .dependency_paths_matching(|product| {
-                            matches!(
-                                product,
-                                BuildProduct::CStubLibrary {
-                                    package: actual,
-                                    ..
-                                } if actual == package
-                            )
+                    !artifacts
+                        .dependency_paths_matching(|artifact| {
+                            expected_c_stub(artifact, Some(*package))
                         })
                         .is_empty()
                 })
         });
 
-        match &self.opt.backend {
+        let mut command = match self.opt.backend() {
             BackendConfig::Wasm { .. } | BackendConfig::WasmGc { .. } | BackendConfig::Js => {
-                unreachable!("non-native make-executable actions are no-ops during lowering")
+                unreachable!("non-native plans do not contain MakeExecutable actions")
             }
-            BackendConfig::Native(backend) => match backend.executable_realization() {
-                CExecutableRealization::WriteTccRunResponseFile => {
-                    let tcc_run = backend
-                        .tcc_run()
-                        .expect("tcc-run realization should carry tcc-run config");
-                    let internal_tcc = tcc_run.internal_tcc().clone();
-                    self.build_tcc_run_driver_command(products, info, internal_tcc)
+            BackendConfig::Native { .. } => match self.plan.backend_plan().native_mode() {
+                NativeBackendMode::DirectObject(_) => {
+                    self.lower_link_new_native_exe(artifacts, target, info)
                 }
-                CExecutableRealization::LinkDirectObject => {
-                    self.lower_link_new_native_exe(products, target, info)
-                }
-                CExecutableRealization::CompileAndLinkGeneratedC => {
-                    self.lower_build_exe_regular(products, target, info)
+                NativeBackendMode::GeneratedC => {
+                    self.lower_link_exe_regular(artifacts, target, info)
                 }
             },
-            BackendConfig::Llvm => self.lower_build_exe_regular(products, target, info),
+            BackendConfig::Llvm { .. } => self.lower_link_exe_regular(artifacts, target, info),
+        };
+        command.commandline = lower_link_response_file(
+            info.native.effective_native_toolchain.cc(),
+            command.commandline,
+            &artifacts.single_output_path(),
+        );
+        command
+    }
+
+    /// Compile a target's generated C into its payload object, e.g.
+    /// for package `lib` in a release build with a GCC-like compiler:
+    ///
+    /// ```text
+    /// cc -o _build/native/release/build/lib/__moonbit_link_core__/lib.o \
+    ///    -I$MOON_HOME/include -c -fwrapv -fno-strict-aliasing -O2 \
+    ///    -DMOONBIT_ALLOCATOR=MOONBIT_ALLOCATOR_MIMALLOC \
+    ///    _build/native/release/build/lib/lib.c
+    /// ```
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
+    pub(super) fn lower_compile_generated_c(
+        &mut self,
+        artifacts: &ActionArtifacts,
+        target: BuildTarget,
+        info: &PackageNativeConfig,
+    ) -> BuildCommand {
+        let source = artifacts.single_dependency_path_matching(|artifact| {
+            matches!(
+                artifact,
+                ArtifactKey::LinkedCore { package, target_kind }
+                    if *package == target.package && *target_kind == target.kind
+            )
+        });
+        let output = artifacts.single_output_path();
+
+        let config = CCConfig {
+            debug_info: info.driver_debug_info,
+            link_moonbitrun: true,
+            link_libbacktrace: false,
+            no_sys_header: true,
+            output_ty: CCOutputType::Object,
+            opt_level: info.driver_opt_level,
+            allow_stacktrace: false,
+            define_use_shared_runtime_macro: false,
+            use_simdutf: false,
+            collect_ref_cycle: self.opt.backend().collect_ref_cycle(),
+            native_allocator: Some(info.native_allocator),
+        };
+
+        let pkg_dir = self
+            .artifact_paths
+            .target_layout()
+            .package_dir(&self.get_package(target).fqn)
+            .display()
+            .to_string();
+
+        make_cc_command(
+            &info.effective_native_toolchain,
+            config,
+            &info.cc_flags,
+            &[],
+            [source.display().to_string()],
+            &pkg_dir,
+            Some(&output.display().to_string()),
+            self.opt
+                .backend()
+                .compiler_paths()
+                .expect("native lowering requires compiler paths"),
+        )
+    }
+
+    /// Archive a foreign library's payload, C stub, and runtime objects, e.g.
+    /// for package `lib` importing `dep`, with GNU `ar` in a release build:
+    ///
+    /// ```text
+    /// moon tool archive --output _build/native/release/build/lib/lib.a -- \
+    ///   ar -r -c -s _build/native/release/build/lib/lib.a \
+    ///    $MOON_HOME/lib/libmoonbitrun.o \
+    ///    _build/native/release/build/lib/__moonbit_link_core__/lib.o \
+    ///    _build/native/release/build/lib/lib_stub.o \
+    ///    _build/native/release/build/dep/dep_stub.o \
+    ///    _build/native/release/build/runtime-runtime.o ... \
+    ///    $MOON_HOME/lib/simdutf.o
+    /// ```
+    ///
+    /// Archivers that recreate the archive run directly with the same members,
+    /// such as `libtool -static -o .../lib.a` on macOS or
+    /// `lib /nologo /Out:...\lib.lib` with MSVC. Windows ships no
+    /// `libmoonbitrun.o`.
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info, runtime))]
+    pub(super) fn lower_archive_foreign_library(
+        &mut self,
+        artifacts: &ActionArtifacts,
+        info: &ForeignLibraryInfo,
+        runtime: &BuildRuntimeInfo,
+    ) -> BuildCommand {
+        let archive = artifacts.single_output_path();
+
+        // The MoonBit payload comes first, followed by the C stubs that may
+        // reference runtime symbols, and then the runtime itself.
+        let mut members = artifacts.dependency_paths_matching(|artifact| {
+            matches!(
+                artifact,
+                ArtifactKey::LinkedCore { .. } | ArtifactKey::GeneratedCObject { .. }
+            )
+        });
+        for package in &info.c_stub_packages {
+            members.extend(artifacts.dependency_paths_matching(|artifact| {
+                matches!(artifact, ArtifactKey::CStubObject { package: actual, .. } if actual == package)
+            }));
         }
+        members.extend(artifacts.dependency_paths_matching(|artifact| {
+            matches!(artifact, ArtifactKey::RuntimeObject { .. })
+        }));
+        members.extend(runtime.simdutf_objects.iter().cloned());
+
+        let config = ArchiverConfig {
+            archive_moonbitrun: true,
+            native_allocator: info.native_allocator,
+        };
+        let mut command = BuildCommand::archive(
+            &info.effective_native_toolchain,
+            config,
+            &members,
+            &archive,
+            self.opt
+                .backend()
+                .compiler_paths()
+                .expect("native lowering requires compiler paths"),
+        );
+        command
+            .extra_inputs
+            .extend(runtime.simdutf_objects.iter().cloned());
+        command
     }
 
     pub(super) fn lower_generate_dsym(
         &self,
-        products: &ActionProducts,
+        artifacts: &ActionArtifacts,
         target: BuildTarget,
         dsymutil: &Path,
     ) -> BuildCommand {
-        let executable = products.single_dependency_path_matching(|product| {
+        let executable = artifacts.single_dependency_path_matching(|artifact| {
             matches!(
-                product,
-                BuildProduct::Executable {
-                    target: product_target,
-                } if *product_target == target
+                artifact,
+                ArtifactKey::Executable { package, target_kind }
+                    if *package == target.package && *target_kind == target.kind
             )
         });
         BuildCommand {
@@ -1159,292 +1245,312 @@ impl<'a> LoweringContext<'a> {
 
     fn native_executable_dependency_paths(
         &self,
-        products: &ActionProducts,
+        artifacts: &ActionArtifacts,
         info: &MakeExecutableInfo,
-        include_linked_core: bool,
     ) -> Vec<PathBuf> {
         let mut sources = Vec::new();
 
         // Runtime is a static archive for regular builds, so place it after the
         // linked core and C stub archives that may introduce runtime symbols.
-        // TCC-run uses a shared runtime and keeps the legacy runtime-first order.
-        if include_linked_core {
-            sources.extend(products.dependency_paths_matching(|product| {
-                matches!(product, BuildProduct::LinkedCore { .. })
-            }));
-        } else {
-            sources.extend(
-                products.dependency_paths_matching(|product| {
-                    matches!(product, BuildProduct::RuntimeLib)
-                }),
-            );
-        }
+        sources.extend(artifacts.dependency_paths_matching(|artifact| {
+            matches!(
+                artifact,
+                ArtifactKey::LinkedCore { .. } | ArtifactKey::GeneratedCObject { .. }
+            )
+        }));
 
         for package in &info.link_c_stubs {
-            sources.extend(products.dependency_paths_matching(|product| {
-                matches!(product, BuildProduct::CStubLibrary { package: actual, .. } if actual == package)
+            sources.extend(artifacts.dependency_paths_matching(|artifact| {
+                matches!(artifact, ArtifactKey::CStubLibrary { package: actual } if actual == package)
             }));
         }
 
-        if include_linked_core {
-            sources.extend(
-                products.dependency_paths_matching(|product| {
-                    matches!(product, BuildProduct::RuntimeLib)
-                }),
-            );
-        }
+        sources.extend(
+            artifacts.dependency_paths_matching(|artifact| {
+                matches!(artifact, ArtifactKey::RuntimeLibrary)
+            }),
+        );
 
         sources
     }
 
-    fn lower_build_exe_regular(
+    fn lower_link_exe_regular(
         &mut self,
-        products: &ActionProducts,
+        artifacts: &ActionArtifacts,
         target: BuildTarget,
         info: &MakeExecutableInfo,
     ) -> BuildCommand {
-        let _package = self.get_package(target);
+        // The generated-C payload is already compiled. Preserve the historical
+        // driver flags here because they can also affect linking (e.g. LTO).
 
-        // Two things needs to be done here:
-        // - compile the program (if needed)
-        // - link with runtime library & artifacts of other C stubs
+        let sources = self.native_executable_dependency_paths(artifacts, info);
+        let native = &info.native;
 
-        let sources = self.native_executable_dependency_paths(products, info, true);
-
-        let opt_level = match self.opt.opt_level {
-            OptLevel::Release => CCOptLevel::Speed,
-            OptLevel::Debug => CCOptLevel::Debug,
+        let config = LinkerConfig::<&Path> {
+            driver_flags: native.cc_flags.clone(),
+            opt_level: Some(native.driver_opt_level),
+            debug_info: native.driver_debug_info,
+            link_moonbitrun: true,
+            link_libbacktrace: true,
+            native_allocator: native.native_allocator,
+            ..Default::default()
         };
-        let config = CCConfigBuilder::default()
-            .no_sys_header(true)
-            .output_ty(CCOutputType::Executable) // TODO: support compiling to library
-            .opt_level(opt_level)
-            .debug_info(self.opt.debug_symbols)
-            .link_moonbitrun(true)
-            .link_libbacktrace(true)
-            .define_use_shared_runtime_macro(false)
-            .build()
-            .expect("Failed to build CC configuration for executable");
 
-        let dest = products.single_output_path().display().to_string();
+        let dest = artifacts.single_output_path().display().to_string();
 
         // This directory is used for MSVC to place intermediate files.
         // Each package should use their own to minimize conflicts.
         let pkg_dir = self
             .artifact_paths
             .target_layout()
-            .package_dir(&self.get_package(target).fqn, self.opt.target_backend())
+            .package_dir(&self.get_package(target).fqn)
             .display()
             .to_string();
 
-        let cc_cmd = make_cc_command_resolved_for_toolchain(
-            &info.effective_native_toolchain,
+        let cc_cmd = make_linker_command(
+            native.effective_native_toolchain.cc().clone(),
             config,
-            &info.c_flags,
-            &info.link_flags,
-            sources.iter().map(|x| x.display().to_string()),
+            &info.link_args,
+            &sources
+                .iter()
+                .map(|x| x.display().to_string())
+                .collect::<Vec<_>>(),
             &pkg_dir,
-            Some(&dest),
-            self.opt.compiler_paths(),
+            &dest,
+            self.opt
+                .backend()
+                .compiler_paths()
+                .expect("native lowering requires compiler paths"),
         );
 
-        BuildCommand {
-            extra_inputs: vec![],
-            commandline: cc_cmd.into(),
-        }
-        .with_msvc_env(&info.effective_native_toolchain)
+        cc_cmd.with_msvc_env(&native.effective_native_toolchain)
     }
 
     fn lower_link_new_native_exe(
         &mut self,
-        products: &ActionProducts,
+        artifacts: &ActionArtifacts,
         target: BuildTarget,
         info: &MakeExecutableInfo,
     ) -> BuildCommand {
-        let sources = self.native_executable_dependency_paths(products, info, true);
-        let cc = info.effective_native_toolchain.cc().clone();
+        let compiler_paths = self
+            .opt
+            .backend()
+            .compiler_paths()
+            .expect("native lowering requires compiler paths");
+        let sources = self.native_executable_dependency_paths(artifacts, info);
+        let native = &info.native;
+        let cc = native.effective_native_toolchain.cc().clone();
 
-        let dest = products.single_output_path().display().to_string();
+        let dest = artifacts.single_output_path().display().to_string();
 
         let pkg_dir = self
             .artifact_paths
             .target_layout()
-            .package_dir(&self.get_package(target).fqn, self.opt.target_backend())
+            .package_dir(&self.get_package(target).fqn)
             .display()
             .to_string();
 
-        let config = LinkerConfigBuilder::<&Path>::default()
-            .link_moonbitrun(true)
-            .link_libbacktrace(true)
-            .output_ty(CCOutputType::Executable)
-            .build()
-            .expect("Failed to build LinkerConfig for new native executable");
+        let config = LinkerConfig::<&Path> {
+            link_moonbitrun: true,
+            link_libbacktrace: true,
+            output_ty: CCOutputType::Executable,
+            native_allocator: native.native_allocator,
+            ..Default::default()
+        };
 
         let source_args = sources
             .iter()
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>();
-        let commandline = if info.effective_native_toolchain.uses_msvc_driver() {
-            compiler::msvc::link_executable_command(
-                &info.effective_native_toolchain,
+        let command = if native.effective_native_toolchain.uses_msvc_abi() {
+            let commandline = compiler::native::msvc::link_executable_command(
+                &native.effective_native_toolchain,
                 &source_args,
-                &info.link_flags,
+                &info.link_args,
                 &dest,
-                &self.opt.compiler_paths().lib_path,
+                &compiler_paths.lib_path,
             )
-            .into()
+            .into();
+            BuildCommand {
+                extra_inputs: vec![],
+                commandline,
+            }
         } else {
-            let linker_cmd = make_linker_command_resolved(
+            make_linker_command(
                 cc,
                 config,
-                &info.link_flags,
+                &info.link_args,
                 &source_args,
                 &pkg_dir,
                 &dest,
-                &self.opt.compiler_paths().lib_path,
-            );
-            linker_cmd.into()
+                compiler_paths,
+            )
         };
 
-        BuildCommand {
-            extra_inputs: vec![],
-            commandline,
-        }
-        .with_msvc_env(&info.effective_native_toolchain)
+        command.with_msvc_env(&native.effective_native_toolchain)
     }
 
-    /// Build the command for `tcc -run` to execute when running, as well as
-    /// putting that into a response file.
-    fn build_tcc_run_driver_command(
-        &self,
-        products: &ActionProducts,
-        info: &MakeExecutableInfo,
-        cc: CC,
-    ) -> BuildCommand {
-        let sources = self.native_executable_dependency_paths(products, info, false);
-
-        let cfg = CCConfigBuilder::default()
-            .no_sys_header(true) // -DMOONBIT_NATIVE_NO_SYS_HEADER for TCC
-            .output_ty(CCOutputType::Executable) // base flags akin to "run"
-            .opt_level(match self.opt.opt_level {
-                OptLevel::Release => CCOptLevel::Speed,
-                OptLevel::Debug => CCOptLevel::Debug,
-            })
-            .debug_info(self.opt.debug_symbols)
-            .link_moonbitrun(false) // never link libmoonbitrun.o under tcc -run
-            .define_use_shared_runtime_macro(true) // -DMOONBIT_USE_SHARED_RUNTIME (+ -fPIC on gcc-like)
-            .build()
-            .expect("Failed to build CC configuration for tcc-run");
-
-        let mut cmdline = make_cc_command_resolved_with_link_flags(
-            cc,
-            cfg,
-            &[] as &[&str], // no user flags
-            &info.link_flags,
-            sources.iter().map(|x| x.to_string_lossy().into_owned()),
-            "", // TCC is not MSVC, no need to set special dest dir
-            None,
-            self.opt.compiler_paths(),
-        );
-
-        // The C file from moonc link-core
-        cmdline.push("-run".to_string());
-        let c_file = products.single_dependency_path_matching(|product| {
-            matches!(product, BuildProduct::LinkedCore { .. })
-        });
-        cmdline.push(c_file.display().to_string());
-
-        // Note: at this point, we have our TCC command.
-        // However, this command should be executed when the user runs the final
-        // executable, not in this build graph. Thus, we need to put them into
-        // a response file so that `tcc` will run it later.
-        //
-        // We have a tool for this: `moon tool write-tcc-rsp-file <out> <args...>`
-        let moonbuild = BINARIES
-            .moonbuild
-            .to_str()
-            .expect("moonbuild path is valid UTF-8");
-        let mut rsp_cmdline = vec![
-            moonbuild.to_string(),
-            "tool".to_string(),
-            "write-tcc-rsp-file".to_string(),
-        ];
-        let rsp_path = products.single_output_path();
-
-        rsp_cmdline.push(rsp_path.display().to_string());
-        rsp_cmdline.extend(cmdline.into_iter().skip(1)); // skip original `tcc` command
-
-        BuildCommand {
-            extra_inputs: vec![],
-            commandline: rsp_cmdline.into(),
-        }
-    }
-
-    #[instrument(level = Level::DEBUG, skip(self))]
+    #[instrument(level = Level::DEBUG, skip(self, artifacts))]
     pub(super) fn lower_parse_mbti(
         &mut self,
+        artifacts: &ActionArtifacts,
         pid: PackageId,
+        mbti_path: &Path,
     ) -> Result<BuildCommand, LoweringError> {
         let pkg = self.packages.get_package(pid);
-        let Some(mbti_path) = &pkg.virtual_mbti else {
-            panic!(
-                "Lowering ParseMbti node for non-virtual package {}, this is a bug",
-                pkg.fqn
-            );
-        };
 
         // The virtual package interface is emitted as the `.mi` of the source target
         let target = pid.build_target(TargetKind::Source);
-        let mi_out = self.artifact_paths.mi_of_build_target(
-            self.packages,
-            &target,
-            self.opt.target_backend(),
-        );
+        let mi_out = self
+            .artifact_paths
+            .mi_of_build_target(self.packages, &target);
 
         // Resolve interface dependencies from the dep graph (path:alias pairs)
-        let mi_inputs = self.mi_inputs_of(target);
+        let mi_inputs = self.mi_inputs_of(artifacts, target);
 
         // Construct `moonc build-interface` command
-        let mut cmd = compiler::MooncBuildInterface::new(
-            mbti_path.as_path(),
+        let cmd = compiler::MooncBuildInterface::new(
+            mbti_path,
             mi_out.as_path(),
-            &mi_inputs,
+            &mi_inputs.deps,
             compiler::CompiledPackageName::new(&pkg.fqn, TargetKind::Source),
             &pkg.root_path,
         );
 
-        // Provide std path when stdlib is enabled
-        if let Some(stdlib_root) = &self.opt.stdlib_path {
-            cmd.stdlib_core_file = Some(
-                moonutil::toolchain::core_bundle_in(stdlib_root, self.opt.target_backend()).into(),
-            );
-        }
-
         let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &mi_out)?;
 
+        // Track the user-written `.mbti` contract as an explicit input
+        let mut extra_inputs = vec![mbti_path.to_path_buf()];
+        extra_inputs.extend(mi_inputs.installed_stdlib);
+
         Ok(BuildCommand {
-            // Track the user-written `.mbti` contract as an explicit input
-            extra_inputs: vec![mbti_path.clone()],
+            extra_inputs,
             commandline,
         })
     }
 
-    #[instrument(level = Level::DEBUG, skip(self))]
-    pub(super) fn mi_inputs_of(&self, target: BuildTarget) -> Vec<MiDependency<'a>> {
+    #[instrument(level = Level::DEBUG, skip(self, artifacts))]
+    pub(super) fn mi_inputs_of(
+        &mut self,
+        artifacts: &ActionArtifacts,
+        target: BuildTarget,
+    ) -> MiInputs<'a> {
+        let mut stdlib_deps = Vec::new();
+        // The package graph retains compiler-facing aliases and ordering. The
+        // selected artifact requirement supplies each dependency's path.
         let mut deps: Vec<MiDependency<'a>> = self
             .rel
             .dep_graph
             .edges_directed(target, Direction::Outgoing)
-            .map(|(_, it, w)| {
-                let in_file = self.artifact_paths.mi_of_build_target(
-                    self.packages,
-                    &it,
-                    self.opt.target_backend(),
-                );
-                MiDependency::new(in_file, &w.short_alias)
+            .filter_map(|(_, dep, w)| {
+                // Side-effect imports remain in the link closure and bind no interface.
+                let alias = w.alias.as_deref()?;
+                let in_file = if self
+                    .artifact_paths
+                    .uses_prebuilt_stdlib(self.packages.get_package(dep.package))
+                {
+                    // Installed stdlib interfaces are selected by the known
+                    // toolchain layout, outside this Build Plan's providers.
+                    stdlib_deps.push(dep);
+                    self.artifact_paths.mi_of_build_target(self.packages, &dep)
+                } else {
+                    artifacts.single_dependency_path_matching(|artifact| {
+                        matches!(
+                            artifact,
+                            ArtifactKey::CheckMi {
+                                package,
+                                target_kind,
+                            }
+                                | ArtifactKey::BuildMi {
+                                    package,
+                                    target_kind,
+                                }
+                                | ArtifactKey::ProofMi {
+                                    package,
+                                    target_kind,
+                                }
+                                if *package == dep.package && *target_kind == dep.kind
+                        ) || matches!(
+                            artifact,
+                            ArtifactKey::VirtualContractMi { package }
+                                if *package == dep.package
+                        )
+                    })
+                };
+                Some(MiDependency::new(in_file, alias, w.import_all))
             })
             .collect::<Vec<_>>();
         deps.sort_by(|x, y| x.alias.cmp(&y.alias));
-        deps
+        // Each installed stdlib package has one interface path in this lowering.
+        // Merge by identity, cloning each cached path only once per action.
+        // The common action-lowering boundary sorts the final input paths.
+        let mut installed_stdlib = BTreeMap::new();
+        for root in stdlib_deps {
+            for (&package, path) in self.installed_stdlib_closure(root) {
+                installed_stdlib
+                    .entry(package)
+                    .or_insert_with(|| path.clone());
+            }
+        }
+        MiInputs {
+            deps,
+            installed_stdlib: installed_stdlib.into_values().collect(),
+        }
     }
+
+    /// Installed stdlib interfaces that `moonc` may read when importing `root`.
+    ///
+    /// Besides each `-i` file, `moonc` loads the interfaces of indirect
+    /// dependencies through the paths listed in `all_pkgs.json`. Local
+    /// interfaces are covered by their producers, but installed stdlib
+    /// interfaces have none, so the whole reachable stdlib closure is observed.
+    ///
+    /// TODO: Extend prebuilt input tracking to the builtin-type interfaces
+    /// `moonc` preloads outside this declared-import closure, as source fallback
+    /// already does through its artifact requirements.
+    fn installed_stdlib_closure(&mut self, root: BuildTarget) -> &BTreeMap<PackageId, PathBuf> {
+        if !self.installed_stdlib_closures.contains_key(&root) {
+            let mut visited = HashSet::new();
+            let mut pending = vec![root];
+            let mut paths = BTreeMap::new();
+            while let Some(current) = pending.pop() {
+                if !visited.insert(current) {
+                    continue;
+                }
+                if let Some(cached) = self.installed_stdlib_closures.get(&current) {
+                    for (&package, path) in cached {
+                        paths.entry(package).or_insert_with(|| path.clone());
+                    }
+                    continue;
+                }
+                paths.insert(
+                    current.package,
+                    self.artifact_paths
+                        .mi_of_build_target(self.packages, &current),
+                );
+                pending.extend(
+                    self.rel
+                        .dep_graph
+                        .neighbors_directed(current, Direction::Outgoing)
+                        .filter(|dep| {
+                            self.artifact_paths
+                                .uses_prebuilt_stdlib(self.packages.get_package(dep.package))
+                        }),
+                );
+            }
+            // Cache only roots requested by compiler actions. Materializing
+            // every intermediate closure costs more for small import sets.
+            self.installed_stdlib_closures.insert(root, paths);
+        }
+        &self.installed_stdlib_closures[&root]
+    }
+}
+
+/// Interface dependencies of one compiler action.
+pub(super) struct MiInputs<'a> {
+    /// `-i` arguments, sorted by alias.
+    pub(super) deps: Vec<MiDependency<'a>>,
+    /// Installed stdlib interfaces reachable from `deps`. No action in this
+    /// plan produces them, so the action observes them as explicit file inputs.
+    pub(super) installed_stdlib: Vec<PathBuf>,
 }

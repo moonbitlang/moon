@@ -1,35 +1,111 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use crate::v8_builder::ObjectExt;
-
-use super::context::{
-    AsyncContext, FinishI32, FinishI64, FinishVoid, ImportArgs, ImportContext, callback_context,
-    throw_import_error,
-};
+use super::context::ImportContext;
 #[cfg(test)]
-use super::provenance::{PortedImport, SourceLocation, SourceRoot};
+use super::provenance::{PortedImport, SourceRoot};
 use super::{
     c_buffer, env_util, event_bus, event_loop, fd_util, fs, io, os_error, os_string, process,
     random, runtime, signal, socket, stdio, thread_pool, time, tls,
 };
+use crate::async_host::{AsyncHostError, AsyncHostResult};
+use crate::runtime::Runtime;
+use crate::wasm_imports::{Caller, ImportError, ImportRegistry, WasmResult};
 
-pub(crate) const MOONBIT_ASYNC_MODULE: &str = "moonbitlang/async";
+use super::MOONBIT_ASYNC_MODULE;
+
+// Ported operations retain their native-shaped infallible/fallible signatures.
+// Normalize them here, before the engine-specific return conversion.
+trait IntoAsyncResult<T> {
+    fn into_async_result(self) -> AsyncHostResult<T>;
+}
+impl<T: WasmResult> IntoAsyncResult<T> for T {
+    fn into_async_result(self) -> AsyncHostResult<T> {
+        Ok(self)
+    }
+}
+impl<T: WasmResult> IntoAsyncResult<T> for AsyncHostResult<T> {
+    fn into_async_result(self) -> AsyncHostResult<T> {
+        self
+    }
+}
+
+macro_rules! return_type {
+    (void) => {
+        ()
+    };
+    ($ty:ident) => {
+        $ty
+    };
+}
+
+macro_rules! register_async_import {
+    (fake, $registry:ident, $name:literal, $ret:ident, $module:ident::$callback:ident, ($($arg:ident: $ty:ident),*)) => {
+        $registry.func_wrap(MOONBIT_ASYNC_MODULE, $name,
+            |_: Caller<'_, '_, Runtime>, $($arg: $ty),*| -> Result<return_type!($ret), ImportError> {
+                let _ = ($($arg,)*);
+                Err(anyhow::anyhow!("platform-inactive moonbitlang/async import `{}` was called", $name).into())
+            })?;
+    };
+    ($kind:ident, $registry:ident, $name:literal, $ret:ident, $module:ident::$callback:ident, ($($arg:ident: $ty:ident),*)) => {
+        $registry.func_wrap(MOONBIT_ASYNC_MODULE, $name,
+            |caller: Caller<'_, '_, Runtime>, $($arg: $ty),*| -> Result<return_type!($ret), ImportError> {
+                caller.with_memory(|caller| {
+                    let mut context = ImportContext {
+                        host: caller.data.async_host(),
+                        filesystem: caller.data.filesystem(),
+                        memory: caller.memory.map_err(|_| AsyncHostError::Fault),
+                        termination_request: caller.termination,
+                    };
+                    let result = $module::$callback(&mut context, $($arg),*).into_async_result();
+                    if caller.termination.is_requested() {
+                        return Err(ImportError::Terminated);
+                    }
+                    result.map_err(|error| ImportError::Operation(format!("{error:?}")))
+                })
+            })?;
+    };
+}
+
+macro_rules! declare_async_imports {
+    ($(
+        $(#[$meta:meta])*
+        $kind:ident $module:ident::$callback:ident ($($arg:ident: $arg_ty:ident),* $(,)?)
+        -> $ret_ty:ident => $wasm_symbol:literal;
+    )*) => {
+        #[cfg(test)]
+        const ASYNC_IMPORTS: &[AsyncImport] = &[
+            $($(#[$meta])* AsyncImport {
+                kind: import_kind!($kind),
+                callback_module: stringify!($module),
+                callback_symbol: stringify!($callback),
+                wasm_symbol: $wasm_symbol,
+                params: &[$(wasm_type!($arg_ty)),*],
+                result: wasm_result!($ret_ty),
+            },)*
+        ];
+        pub(crate) fn register<R: ImportRegistry<Runtime>>(registry: &mut R) -> Result<(), R::Error> {
+            $($(#[$meta])* register_async_import!($kind, registry, $wasm_symbol, $ret_ty, $module::$callback, ($($arg: $arg_ty),*));)*
+            Ok(())
+        }
+    };
+}
+
 #[cfg(test)]
 const NATIVE_ASYNC_PREFIX: &str = "moonbitlang_async_";
 
@@ -37,6 +113,7 @@ const NATIVE_ASYNC_PREFIX: &str = "moonbitlang_async_";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AsyncImportKind {
     Ported,
+    Compat,
     Helper,
     Fake,
 }
@@ -61,6 +138,9 @@ struct AsyncImport {
 
 #[cfg(test)]
 macro_rules! import_kind {
+    (compat) => {
+        AsyncImportKind::Compat
+    };
     (ported) => {
         AsyncImportKind::Ported
     };
@@ -74,7 +154,11 @@ macro_rules! import_kind {
 
 #[cfg(test)]
 macro_rules! wasm_type {
+    // Wasm integer types are signless, so both Rust types map to the same ABI.
     (i32) => {
+        WasmType::I32
+    };
+    (u32) => {
         WasmType::I32
     };
     (i64) => {
@@ -95,168 +179,6 @@ macro_rules! wasm_result {
     };
 }
 
-macro_rules! decode_wasm_arg {
-    ($args:ident, i32) => {
-        $args.next_i32()
-    };
-    ($args:ident, i64) => {
-        $args.next_i64()
-    };
-    ($args:ident, u64) => {
-        $args.next_u64()
-    };
-}
-
-macro_rules! decode_wasm_args {
-    ($scope:ident, $args:ident,) => {
-        Ok(())
-    };
-    ($scope:ident, $args:ident, $($arg:ident : $arg_ty:ident),+ $(,)?) => {{
-        let mut import_args = ImportArgs::new($scope, &$args);
-        let decoded_args: crate::async_host::AsyncHostResult<_> = (|| {
-            $(
-                let $arg = decode_wasm_arg!(import_args, $arg_ty)?;
-            )*
-            Ok(($($arg,)*))
-        })();
-        decoded_args
-    }};
-}
-
-macro_rules! finish_wasm_import {
-    ($scope:ident, $ret:ident, $name:expr, void, $result:expr) => {
-        $result.finish_void($scope, &mut $ret, $name)
-    };
-    ($scope:ident, $ret:ident, $name:expr, i32, $result:expr) => {
-        $result.finish_i32($scope, &mut $ret, $name)
-    };
-    ($scope:ident, $ret:ident, $name:expr, i64, $result:expr) => {
-        $result.finish_i64($scope, &mut $ret, $name)
-    };
-    ($scope:ident, $ret:ident, $name:expr, u64, $result:expr) => {
-        $result.finish_i64($scope, &mut $ret, $name)
-    };
-}
-
-macro_rules! declare_async_imports {
-    ($(
-        $(#[$meta:meta])*
-        $kind:ident $module:ident::$callback:ident (
-            $($arg:ident : $arg_ty:ident),* $(,)?
-        ) -> $ret_ty:ident => $wasm_symbol:literal;
-    )*) => {
-        #[cfg(test)]
-        const ASYNC_IMPORTS: &[AsyncImport] = &[
-            $(
-                $(#[$meta])*
-                AsyncImport {
-                    kind: import_kind!($kind),
-                    callback_module: stringify!($module),
-                    callback_symbol: stringify!($callback),
-                    wasm_symbol: $wasm_symbol,
-                    params: &[$(wasm_type!($arg_ty)),*],
-                    result: wasm_result!($ret_ty),
-                },
-            )*
-        ];
-
-        pub(super) fn register_imports<'s>(
-            obj: v8::Local<'s, v8::Object>,
-            scope: &mut v8::PinScope<'s, '_>,
-            context_ptr: *const AsyncContext,
-        ) {
-            $(
-                $(#[$meta])*
-                register_async_import!(
-                    $kind,
-                    obj,
-                    scope,
-                    context_ptr,
-                    $wasm_symbol,
-                    $ret_ty,
-                    $module::$callback,
-                    ($($arg : $arg_ty),*)
-                );
-            )*
-        }
-    };
-}
-
-macro_rules! register_async_import {
-    (
-        fake,
-        $obj:ident,
-        $scope:ident,
-        $context_ptr:ident,
-        $wasm_symbol:literal,
-        $ret_ty:ident,
-        $module:ident::$callback:ident,
-        ($($arg:ident : $arg_ty:ident),* $(,)?)
-    ) => {{
-        fn callback(
-            _scope: &mut v8::PinScope<'_, '_>,
-            _args: v8::FunctionCallbackArguments,
-            _ret: v8::ReturnValue,
-        ) {
-            unreachable!("fake async import should not be called")
-        }
-        register_func_impl($obj, $scope, $wasm_symbol, callback, $context_ptr);
-    }};
-    (
-        $kind:ident,
-        $obj:ident,
-        $scope:ident,
-        $context_ptr:ident,
-        $wasm_symbol:literal,
-        $ret_ty:ident,
-        $module:ident::$callback:ident,
-        ($($arg:ident : $arg_ty:ident),* $(,)?)
-    ) => {{
-        fn callback(
-            scope: &mut v8::PinScope<'_, '_>,
-            args: v8::FunctionCallbackArguments,
-            mut ret: v8::ReturnValue,
-        ) {
-            let _ = &args;
-            let host_context = callback_context(&args);
-            let decoded_args: crate::async_host::AsyncHostResult<_> =
-                decode_wasm_args!(scope, args, $($arg : $arg_ty),*);
-            match decoded_args {
-                Ok(($($arg,)*)) => {
-                    let result = {
-                        let mut context = ImportContext::new(scope, host_context);
-                        $module::$callback(&mut context, $($arg),*)
-                    };
-                    finish_wasm_import!(
-                        scope,
-                        ret,
-                        $wasm_symbol,
-                        $ret_ty,
-                        result
-                    );
-                }
-                Err(error) => throw_import_error(scope, $wasm_symbol, error),
-            }
-        }
-        register_func_impl($obj, $scope, $wasm_symbol, callback, $context_ptr);
-    }};
-}
-
-fn register_func_impl<'s>(
-    obj: v8::Local<'s, v8::Object>,
-    scope: &mut v8::PinScope<'s, '_>,
-    name: &str,
-    callback: impl v8::MapFnTo<v8::FunctionCallback>,
-    context_ptr: *const AsyncContext,
-) {
-    let data = v8::External::new(scope, context_ptr as *mut std::ffi::c_void);
-    let function = v8::Function::builder(callback)
-        .data(data.into())
-        .build(scope)
-        .unwrap();
-    obj.set_value(scope, name, function.into());
-}
-
 // This block is the complete `moonbitlang/async` ABI surface registered by moonrun.
 //
 // Entry shape:
@@ -265,6 +187,9 @@ fn register_func_impl<'s>(
 // Kind legend:
 // - ported: imports that have Rust ports corresponding to moonbitlang/async
 //   implementations. Tests require separate provenance entries for these imports.
+// - compat: retained adapters whose original upstream implementation or import
+//   was removed or replaced. A pinned wasm wrapper may still use one while a
+//   cross-repository migration is in progress.
 // - helper: auxiliary glue around ported ABI.
 // - fake: link-only import for runtime-dispatched wasm; the generated callback is unreachable.
 declare_async_imports! {
@@ -272,29 +197,37 @@ declare_async_imports! {
     // Runtime platform and worker control.
     helper runtime::exit(code: i32) -> void => "runtime/exit";
 
+    ported runtime::terminate_process_by_signal(signal: i32) -> void => "runtime/terminate_process_by_signal";
+
     ported event_loop::get_platform() -> i32 => "runtime/get_platform";
 
     #[cfg(windows)]
-    ported event_loop::init_wsa() -> i32 => "runtime/init_WSA";
+    ported socket::init_wsa() -> i32 => "runtime/init_WSA";
 
     #[cfg(not(windows))]
-    fake event_loop::init_wsa() -> i32 => "runtime/init_WSA";
+    fake socket::init_wsa() -> i32 => "runtime/init_WSA";
 
     #[cfg(windows)]
-    ported event_loop::cleanup_wsa() -> i32 => "runtime/cleanup_WSA";
+    ported socket::cleanup_wsa() -> i32 => "runtime/cleanup_WSA";
 
     #[cfg(not(windows))]
-    fake event_loop::cleanup_wsa() -> i32 => "runtime/cleanup_WSA";
+    fake socket::cleanup_wsa() -> i32 => "runtime/cleanup_WSA";
 
     ported event_bus::create() -> u64 => "event_bus/create";
 
     ported event_bus::destroy(bus: u64) -> void => "event_bus/destroy";
 
-    ported event_bus::register(
+    compat event_bus::register_legacy(
         bus: u64,
         fd: u64,
         read_only: i32,
     ) -> i32 => "event_bus/register";
+
+    ported event_bus::try_register(
+        bus: u64,
+        fd: u64,
+        read_only: i32,
+    ) -> i32 => "event_bus/try_register";
 
     #[cfg(target_os = "macos")]
     ported event_bus::register_pid(bus: u64, pid: i32) -> i32 => "event_bus/register_pid";
@@ -304,7 +237,7 @@ declare_async_imports! {
 
     ported event_bus::wait(bus: u64, timeout_ms: i32) -> i32 => "event_bus/wait";
 
-    ported event_bus::get_event(bus: u64, index: i32) -> u64 => "event_bus/get_event";
+    ported event_bus::get_event(bus: u64, index: u32) -> u64 => "event_bus/get_event";
 
     ported event_bus::event_fd(event: u64) -> u64 => "event_bus/event_fd";
 
@@ -327,10 +260,10 @@ declare_async_imports! {
     fake event_bus::event_io_result(event: u64) -> u64 => "event_bus/event_io_result/windows";
 
     #[cfg(windows)]
-    ported event_bus::event_bytes_transferred(event: u64) -> i32 => "event_bus/event_bytes_transferred/windows";
+    ported event_bus::event_bytes_transferred(event: u64) -> u32 => "event_bus/event_bytes_transferred/windows";
 
     #[cfg(not(windows))]
-    fake event_bus::event_bytes_transferred(event: u64) -> i32 => "event_bus/event_bytes_transferred/windows";
+    fake event_bus::event_bytes_transferred(event: u64) -> u32 => "event_bus/event_bytes_transferred/windows";
 
     ported event_loop::errno_is_cancelled(errno: i32) -> i32 => "thread_pool/errno_is_cancelled";
 
@@ -344,23 +277,27 @@ declare_async_imports! {
 
     ported thread_pool::spawn_worker(completion_id: i32, job: u64) -> u64 => "thread_pool/spawn_worker";
 
+    helper thread_pool::spawn_worker_with_pipe(completion_id: i32, job: u64, writer: u64) -> u64 => "thread_pool/spawn_worker_with_pipe";
+
     ported thread_pool::free_worker(worker: u64) -> void => "thread_pool/free_worker";
 
     ported thread_pool::wake_worker(worker: u64, completion_id: i32, job: u64) -> void => "thread_pool/wake_worker";
 
     ported thread_pool::worker_enter_idle(worker: u64) -> void => "thread_pool/worker_enter_idle";
 
-    ported thread_pool::cancel_worker(worker: u64) -> i32 => "thread_pool/cancel_worker";
+    compat thread_pool::cancel_worker(worker: u64) -> i32 => "thread_pool/cancel_worker";
+
+    ported thread_pool::cancel_worker_with_retry(worker: u64) -> i32 => "thread_pool/cancel_worker_with_retry";
 
     helper thread_pool::init_thread_pool(poll: u64) -> u64 => "thread_pool/init_thread_pool";
 
     helper thread_pool::destroy_thread_pool() -> void => "thread_pool/destroy_thread_pool";
 
     #[cfg(unix)]
-    helper thread_pool::fetch_completion(source_fd: u64, dst: i32, max_jobs: i32) -> i32 => "thread_pool/fetch_completion/unix";
+    helper thread_pool::fetch_completion(source_fd: u64, dst: u32, max_jobs: u32) -> i32 => "thread_pool/fetch_completion/unix";
 
     #[cfg(windows)]
-    fake thread_pool::fetch_completion(source_fd: u64, dst: i32, max_jobs: i32) -> i32 => "thread_pool/fetch_completion/unix";
+    fake thread_pool::fetch_completion(source_fd: u64, dst: u32, max_jobs: u32) -> i32 => "thread_pool/fetch_completion/unix";
 
     ported thread_pool::make_sleep_job(duration_ms: i32) -> u64 => "thread_pool/make_sleep_job";
 
@@ -369,71 +306,84 @@ declare_async_imports! {
 
     // Cryptographically secure random bytes. Like the other native-style
     // helpers, this returns 0 on success and -1 after recording errno.
-    helper random::fill(buffer: i32, length: i32) -> i32 => "random/fill";
+    helper random::fill(buffer: u32, length: u32) -> i32 => "random/fill";
 
     // os_error/stub.c predicates, errno accessors, and string formatting.
     ported os_error::get_errno() -> i32 => "os_error/get_errno";
 
-    ported os_error::is_nonblocking_io_error(errno: i32) -> i32 => "os_error/is_nonblocking_io_error";
+    compat os_error::is_nonblocking_io_error(errno: i32) -> i32 => "os_error/is_nonblocking_io_error";
 
-    ported os_error::is_eintr(errno: i32) -> i32 => "os_error/is_EINTR";
+    compat os_error::is_eintr(errno: i32) -> i32 => "os_error/is_EINTR";
 
-    ported os_error::is_enoent(errno: i32) -> i32 => "os_error/is_ENOENT";
+    compat os_error::is_enoent(errno: i32) -> i32 => "os_error/is_ENOENT";
 
-    ported os_error::is_eexist(errno: i32) -> i32 => "os_error/is_EEXIST";
+    compat os_error::is_eexist(errno: i32) -> i32 => "os_error/is_EEXIST";
 
-    ported os_error::is_eacces(errno: i32) -> i32 => "os_error/is_EACCES";
+    compat os_error::is_eacces(errno: i32) -> i32 => "os_error/is_EACCES";
 
-    ported os_error::is_econnrefused(errno: i32) -> i32 => "os_error/is_ECONNREFUSED";
+    compat os_error::is_econnrefused(errno: i32) -> i32 => "os_error/is_ECONNREFUSED";
 
-    ported os_error::is_error_notify_enum_dir(errno: i32) -> i32 => "os_error/is_ERROR_NOTIFY_ENUM_DIR";
+    compat os_error::is_error_notify_enum_dir(errno: i32) -> i32 => "os_error/is_ERROR_NOTIFY_ENUM_DIR";
 
-    ported os_error::get_enotdir() -> i32 => "os_error/get_ENOTDIR";
+    compat os_error::get_enotdir() -> i32 => "os_error/get_ENOTDIR";
+
+    compat os_error::get_enotsup() -> i32 => "os_error/get_ENOTSUP";
 
     ported os_error::errno_to_string(errno: i32) -> u64 => "os_error/errno_to_string";
 
     helper os_error::free_errno_str(ptr: u64) -> void => "os_error/free_errno_str";
 
     // Decode host-native strings into guest-owned MoonBit String storage.
-    helper os_string::decode_len(ptr: u64, offset: i32, len: i32) -> i32 => "os_string/decode_len";
+    helper os_string::decode_len(ptr: u64, offset: u32, len: i32) -> u32 => "os_string/decode_len";
 
-    helper os_string::decode(ptr: u64, offset: i32, len: i32, out: i32, out_len: i32) -> void => "os_string/decode";
+    helper os_string::decode(ptr: u64, offset: u32, len: i32, out: u32, out_len: u32) -> void => "os_string/decode";
 
     helper fs::close_fd(fd: u64) -> i32 => "fd_util/close_fd";
 
     helper fd_util::invalid_fd() -> u64 => "fd_util/invalid_fd";
 
+    helper stdio::kind_of_fd(fd: u64) -> i32 => "stdio/kind_of_fd";
     helper stdio::get_stdio_handle(id: i32) -> u64 => "stdio/get_stdio_handle";
 
-    helper signal::get_signal_by_index(index: i32) -> i32 => "signal/get_signal_by_index";
+    helper signal::get_signal_by_index(index: u32) -> i32 => "signal/get_signal_by_index";
 
     ported signal::set_global_cancellation_signals(
-        all_signals: i32,
-        all_signals_len: i32,
-        signals: i32,
-        signals_len: i32,
+        all_signals: u32,
+        all_signals_len: u32,
+        signals: u32,
+        signals_len: u32,
     ) -> void => "signal/set_global_cancellation_signals";
 
     #[cfg(windows)]
     ported signal::set_console_control_handler(add: i32) -> i32 => "signal/set_console_control_handler";
 
     #[cfg(unix)]
+    ported signal::start_signal_handler() -> void => "signal/start_signal_handler";
+    #[cfg(windows)]
+    fake signal::start_signal_handler() -> void => "signal/start_signal_handler";
+
+    #[cfg(unix)]
+    ported signal::terminate_signal_handler() -> void => "signal/terminate_signal_handler";
+    #[cfg(windows)]
+    fake signal::terminate_signal_handler() -> void => "signal/terminate_signal_handler";
+
+    #[cfg(unix)]
     fake signal::set_console_control_handler(add: i32) -> i32 => "signal/set_console_control_handler";
 
-    ported fd_util::kind_of_fd(fd: u64) -> i32 => "fd_util/kind_of_fd";
+    compat fd_util::kind_of_fd(fd: u64) -> i32 => "fd_util/kind_of_fd";
 
     #[cfg(unix)]
     ported fd_util::pipe(
-        dst: i32,
-        len: i32,
+        dst: u32,
+        len: u32,
         read_end_is_async: i32,
         write_end_is_async: i32,
     ) -> i32 => "fd_util/pipe";
 
     #[cfg(windows)]
     helper fd_util::pipe(
-        dst: i32,
-        len: i32,
+        dst: u32,
+        len: u32,
         read_end_is_async: i32,
         write_end_is_async: i32,
     ) -> i32 => "fd_util/pipe";
@@ -442,42 +392,42 @@ declare_async_imports! {
 
     helper fd_util::set_cloexec(fd: u64) -> i32 => "fd_util/set_cloexec";
 
-    helper fd_util::sizeof_file_time() -> i32 => "fd_util/sizeof_file_time";
+    compat fd_util::sizeof_file_time() -> u32 => "fd_util/sizeof_file_time";
 
-    ported fd_util::get_atime_sec(ptr: i32) -> i64 => "fd_util/get_atime_sec";
+    compat fd_util::get_atime_sec(ptr: u32) -> i64 => "fd_util/get_atime_sec";
 
-    ported fd_util::get_atime_nsec(ptr: i32) -> i32 => "fd_util/get_atime_nsec";
+    compat fd_util::get_atime_nsec(ptr: u32) -> i32 => "fd_util/get_atime_nsec";
 
-    ported fd_util::get_mtime_sec(ptr: i32) -> i64 => "fd_util/get_mtime_sec";
+    compat fd_util::get_mtime_sec(ptr: u32) -> i64 => "fd_util/get_mtime_sec";
 
-    ported fd_util::get_mtime_nsec(ptr: i32) -> i32 => "fd_util/get_mtime_nsec";
+    compat fd_util::get_mtime_nsec(ptr: u32) -> i32 => "fd_util/get_mtime_nsec";
 
-    ported fd_util::get_ctime_sec(ptr: i32) -> i64 => "fd_util/get_ctime_sec";
+    compat fd_util::get_ctime_sec(ptr: u32) -> i64 => "fd_util/get_ctime_sec";
 
-    ported fd_util::get_ctime_nsec(ptr: i32) -> i32 => "fd_util/get_ctime_nsec";
+    compat fd_util::get_ctime_nsec(ptr: u32) -> i32 => "fd_util/get_ctime_nsec";
 
     // Small internal utility stubs.
     ported env_util::getpid() -> i32 => "env_util/getpid";
 
     #[cfg(unix)]
-    ported io::read(fd: u64, dst: i32, offset: i32, len: i32) -> i32 => "io/read/unix";
+    ported io::read(fd: u64, dst: u32, offset: u32, len: u32) -> i32 => "io/read/unix";
 
     #[cfg(windows)]
-    fake io::read(fd: u64, dst: i32, offset: i32, len: i32) -> i32 => "io/read/unix";
+    fake io::read(fd: u64, dst: u32, offset: u32, len: u32) -> i32 => "io/read/unix";
 
     #[cfg(unix)]
-    ported io::write(fd: u64, src: i32, offset: i32, len: i32) -> i32 => "io/write/unix";
+    ported io::write(fd: u64, src: u32, offset: u32, len: u32) -> i32 => "io/write/unix";
 
     #[cfg(windows)]
-    fake io::write(fd: u64, src: i32, offset: i32, len: i32) -> i32 => "io/write/unix";
+    fake io::write(fd: u64, src: u32, offset: u32, len: u32) -> i32 => "io/write/unix";
 
-    ported socket::ipv4_addr_size() -> i32 => "socket/ipv4_addr_size";
+    ported socket::ipv4_addr_size() -> u32 => "socket/ipv4_addr_size";
 
-    ported socket::ipv6_addr_size() -> i32 => "socket/ipv6_addr_size";
+    ported socket::ipv6_addr_size() -> u32 => "socket/ipv6_addr_size";
 
-    ported socket::init_ip_addr(addr: i32, ip: i32, port: i32) -> void => "socket/init_ip_addr";
+    ported socket::init_ip_addr(addr: u32, ip: u32, port: u32) -> void => "socket/init_ip_addr";
 
-    ported socket::init_ipv6_addr(addr: i32, ip: i32, port: i32, scope_id: i32) -> void => "socket/init_ipv6_addr";
+    ported socket::init_ipv6_addr(addr: u32, ip: u32, port: u32, scope_id: u32) -> void => "socket/init_ipv6_addr";
 
     #[cfg(unix)]
     ported socket::gai_strerror(code: i32) -> u64 => "socket/gai_strerror";
@@ -485,29 +435,29 @@ declare_async_imports! {
     #[cfg(windows)]
     fake socket::gai_strerror(code: i32) -> u64 => "socket/gai_strerror";
 
-    ported socket::ip_addr_get_ip(addr: i32, addr_len: i32) -> i32 => "socket/ip_addr_get_ip";
+    ported socket::ip_addr_get_ip(addr: u32, addr_len: u32) -> u32 => "socket/ip_addr_get_ip";
 
-    ported socket::ip_addr_get_port(addr: i32, addr_len: i32) -> i32 => "socket/ip_addr_get_port";
+    ported socket::ip_addr_get_port(addr: u32, addr_len: u32) -> u32 => "socket/ip_addr_get_port";
 
-    ported socket::addr_is_ipv6(addr: i32, addr_len: i32) -> i32 => "socket/addr_is_ipv6";
+    ported socket::addr_is_ipv6(addr: u32, addr_len: u32) -> i32 => "socket/addr_is_ipv6";
 
-    ported socket::addr_is_multicast(addr: i32, addr_len: i32) -> i32 => "socket/addr_is_multicast";
+    ported socket::addr_is_multicast(addr: u32, addr_len: u32) -> i32 => "socket/addr_is_multicast";
 
-    ported socket::addr_get_ipv6_bytes_offset() -> i32 => "socket/addr_get_ipv6_bytes_offset";
+    ported socket::addr_get_ipv6_bytes_offset() -> u32 => "socket/addr_get_ipv6_bytes_offset";
 
-    helper socket::addr_copy_ipv6_bytes(addr: i32, out: i32, addr_len: i32, len: i32) -> void => "socket/addr_copy_ipv6_bytes";
+    helper socket::addr_copy_ipv6_bytes(addr: u32, out: u32, addr_len: u32, len: u32) -> void => "socket/addr_copy_ipv6_bytes";
 
-    ported socket::addr_get_ipv6_scope_id(addr: i32, addr_len: i32) -> i32 => "socket/addr_get_ipv6_scope_id";
+    ported socket::addr_get_ipv6_scope_id(addr: u32, addr_len: u32) -> u32 => "socket/addr_get_ipv6_scope_id";
 
-    ported socket::addr_is_ipv6_wildcard(addr: i32, addr_len: i32) -> i32 => "socket/addr_is_ipv6_wildcard";
+    ported socket::addr_is_ipv6_wildcard(addr: u32, addr_len: u32) -> i32 => "socket/addr_is_ipv6_wildcard";
 
     helper socket::addrinfo_is_null(addrinfo: u64) -> i32 => "socket/addrinfo_is_null";
 
     helper socket::addrinfo_get_next(addrinfo: u64) -> u64 => "socket/addrinfo_get_next";
 
-    ported socket::addrinfo_addr_size(addrinfo: u64) -> i32 => "socket/addrinfo_addr_size";
+    ported socket::addrinfo_addr_size(addrinfo: u64) -> u32 => "socket/addrinfo_addr_size";
 
-    ported socket::addrinfo_fill_addr(addrinfo: u64, out: i32, port: i32, out_len: i32) -> void => "socket/addrinfo_fill_addr";
+    ported socket::addrinfo_fill_addr(addrinfo: u64, out: u32, port: u32, out_len: u32) -> void => "socket/addrinfo_fill_addr";
 
     helper socket::addrinfo_free(addrinfo: u64) -> void => "socket/addrinfo_free";
 
@@ -515,13 +465,13 @@ declare_async_imports! {
 
     ported socket::make_udp_socket(family: i32, multicast: i32) -> u64 => "socket/make_udp_socket";
 
-    ported socket::join_multicast_group(fd: u64, multi_addr: i32, local_addr: i32, multi_addr_len: i32, local_addr_len: i32) -> i32 => "socket/join_multicast_group";
+    ported socket::join_multicast_group(fd: u64, multi_addr: u32, local_addr: u32, multi_addr_len: u32, local_addr_len: u32) -> i32 => "socket/join_multicast_group";
 
-    ported socket::join_multicast_group_v6(fd: u64, multi_addr: i32, interface_index: i32, multi_addr_len: i32) -> i32 => "socket/join_multicast_group_v6";
+    ported socket::join_multicast_group_v6(fd: u64, multi_addr: u32, interface_index: u32, multi_addr_len: u32) -> i32 => "socket/join_multicast_group_v6";
 
-    ported socket::set_multicast_interface(fd: u64, local_addr: i32, local_addr_len: i32) -> i32 => "socket/set_multicast_interface";
+    ported socket::set_multicast_interface(fd: u64, local_addr: u32, local_addr_len: u32) -> i32 => "socket/set_multicast_interface";
 
-    ported socket::set_multicast_interface_v6(fd: u64, interface_index: i32) -> i32 => "socket/set_multicast_interface_v6";
+    ported socket::set_multicast_interface_v6(fd: u64, interface_index: u32) -> i32 => "socket/set_multicast_interface_v6";
 
     ported socket::set_multicast_ttl(fd: u64, ttl: i32, family: i32) -> i32 => "socket/set_multicast_ttl";
 
@@ -530,6 +480,7 @@ declare_async_imports! {
     ported socket::disable_nagle(fd: u64) -> i32 => "socket/disable_nagle";
 
     ported socket::allow_reuse_addr(fd: u64) -> i32 => "socket/allow_reuse_addr";
+    ported socket::allow_reuse_port(fd: u64) -> i32 => "socket/allow_reuse_port";
 
     ported socket::set_ipv6_only(fd: u64, ipv6_only: i32) -> i32 => "socket/set_ipv6_only";
 
@@ -537,35 +488,36 @@ declare_async_imports! {
 
     ported socket::enable_keepalive(fd: u64, keep_idle: i32, keep_count: i32, keep_intvl: i32) -> i32 => "socket/enable_keepalive";
 
-    ported socket::getsockname(fd: u64, addr: i32, addr_len: i32) -> i32 => "socket/getsockname";
+    ported socket::getsockname(fd: u64, addr: u32, addr_len: u32) -> i32 => "socket/getsockname";
 
-    ported socket::if_nametoindex(name: i32, name_len: i32) -> i32 => "socket/if_nametoindex";
+    ported socket::if_nametoindex(name: u32, name_len: u32) -> u32 => "socket/if_nametoindex";
 
-    ported socket::if_indextoname(index: i32) -> u64 => "socket/if_indextoname";
+    ported socket::if_indextoname(index: u32) -> u64 => "socket/if_indextoname";
 
-    ported socket::find_ipv6_test_interface() -> i32 => "socket/find_ipv6_test_interface";
+    ported socket::find_ipv6_test_interface() -> u32 => "socket/find_ipv6_test_interface";
 
-    ported socket::udp_client_connect(fd: u64, addr: i32, addr_len: i32) -> i32 => "socket/udp_client_connect";
+    ported socket::udp_client_connect(fd: u64, addr: u32, addr_len: u32) -> i32 => "socket/udp_client_connect";
 
-    helper socket::bind(fd: u64, addr: i32, addr_len: i32) -> i32 => "socket/bind";
-
-    #[cfg(unix)]
-    ported socket::recvfrom(fd: u64, buf: i32, offset: i32, len: i32, addr: i32, addr_len: i32) -> i32 => "socket/recvfrom/unix";
-
-    #[cfg(windows)]
-    fake socket::recvfrom(fd: u64, buf: i32, offset: i32, len: i32, addr: i32, addr_len: i32) -> i32 => "socket/recvfrom/unix";
+    // Deprecated; use thread_pool/make_bind_job.
+    helper socket::bind(fd: u64, addr: u32, addr_len: u32) -> i32 => "socket/bind";
 
     #[cfg(unix)]
-    ported socket::sendto(fd: u64, buf: i32, offset: i32, len: i32, addr: i32, addr_len: i32) -> i32 => "socket/sendto/unix";
+    ported socket::recvfrom(fd: u64, buf: u32, offset: u32, len: u32, addr: u32, addr_len: u32) -> i32 => "socket/recvfrom/unix";
 
     #[cfg(windows)]
-    fake socket::sendto(fd: u64, buf: i32, offset: i32, len: i32, addr: i32, addr_len: i32) -> i32 => "socket/sendto/unix";
+    fake socket::recvfrom(fd: u64, buf: u32, offset: u32, len: u32, addr: u32, addr_len: u32) -> i32 => "socket/recvfrom/unix";
 
     #[cfg(unix)]
-    ported socket::connect(fd: u64, addr: i32, addr_len: i32) -> i32 => "socket/connect/unix";
+    ported socket::sendto(fd: u64, buf: u32, offset: u32, len: u32, addr: u32, addr_len: u32) -> i32 => "socket/sendto/unix";
 
     #[cfg(windows)]
-    fake socket::connect(fd: u64, addr: i32, addr_len: i32) -> i32 => "socket/connect/unix";
+    fake socket::sendto(fd: u64, buf: u32, offset: u32, len: u32, addr: u32, addr_len: u32) -> i32 => "socket/sendto/unix";
+
+    #[cfg(unix)]
+    ported socket::connect(fd: u64, addr: u32, addr_len: u32) -> i32 => "socket/connect/unix";
+
+    #[cfg(windows)]
+    fake socket::connect(fd: u64, addr: u32, addr_len: u32) -> i32 => "socket/connect/unix";
 
     #[cfg(unix)]
     ported socket::getsockerr(fd: u64) -> i32 => "socket/getsockerr/unix";
@@ -574,10 +526,10 @@ declare_async_imports! {
     fake socket::getsockerr(fd: u64) -> i32 => "socket/getsockerr/unix";
 
     #[cfg(unix)]
-    ported socket::accept(fd: u64, addr: i32, addr_len: i32) -> u64 => "socket/accept/unix";
+    ported socket::accept(fd: u64, addr: u32, addr_len: u32) -> u64 => "socket/accept/unix";
 
     #[cfg(windows)]
-    fake socket::accept(fd: u64, addr: i32, addr_len: i32) -> u64 => "socket/accept/unix";
+    fake socket::accept(fd: u64, addr: u32, addr_len: u32) -> u64 => "socket/accept/unix";
 
     #[cfg(windows)]
     ported socket::connect_io_result(fd: u64, result: u64) -> i32 => "socket/connect/windows";
@@ -605,113 +557,119 @@ declare_async_imports! {
 
     #[cfg(windows)]
     ported io::make_file_read_io_result(
-        len: i32,
+        len: u32,
         position: i64,
     ) -> u64 => "io/make_file_read_io_result/windows";
 
     #[cfg(not(windows))]
     fake io::make_file_read_io_result(
-        len: i32,
+        len: u32,
         position: i64,
     ) -> u64 => "io/make_file_read_io_result/windows";
 
     #[cfg(windows)]
     ported io::make_file_write_io_result(
-        src: i32,
-        offset: i32,
-        len: i32,
+        src: u32,
+        offset: u32,
+        len: u32,
         position: i64,
     ) -> u64 => "io/make_file_write_io_result/windows";
 
     #[cfg(not(windows))]
     fake io::make_file_write_io_result(
-        src: i32,
-        offset: i32,
-        len: i32,
+        src: u32,
+        offset: u32,
+        len: u32,
         position: i64,
     ) -> u64 => "io/make_file_write_io_result/windows";
 
     #[cfg(windows)]
     ported io::make_socket_read_io_result(
-        len: i32,
+        len: u32,
         flags: i32,
     ) -> u64 => "io/make_socket_read_io_result/windows";
 
     #[cfg(not(windows))]
     fake io::make_socket_read_io_result(
-        len: i32,
+        len: u32,
         flags: i32,
     ) -> u64 => "io/make_socket_read_io_result/windows";
 
     #[cfg(windows)]
     ported io::make_socket_write_io_result(
-        src: i32,
-        offset: i32,
-        len: i32,
+        src: u32,
+        offset: u32,
+        len: u32,
         flags: i32,
     ) -> u64 => "io/make_socket_write_io_result/windows";
 
     #[cfg(not(windows))]
     fake io::make_socket_write_io_result(
-        src: i32,
-        offset: i32,
-        len: i32,
+        src: u32,
+        offset: u32,
+        len: u32,
         flags: i32,
     ) -> u64 => "io/make_socket_write_io_result/windows";
 
     #[cfg(windows)]
     ported io::make_socket_with_addr_read_io_result(
-        len: i32,
+        len: u32,
         flags: i32,
-        addr: i32,
-        addr_len: i32,
+        addr: u32,
+        addr_len: u32,
     ) -> u64 => "io/make_socket_with_addr_read_io_result/windows";
 
     #[cfg(not(windows))]
     fake io::make_socket_with_addr_read_io_result(
-        len: i32,
+        len: u32,
         flags: i32,
-        addr: i32,
-        addr_len: i32,
+        addr: u32,
+        addr_len: u32,
     ) -> u64 => "io/make_socket_with_addr_read_io_result/windows";
 
     #[cfg(windows)]
     ported io::make_socket_with_addr_write_io_result(
-        src: i32,
-        offset: i32,
-        len: i32,
+        src: u32,
+        offset: u32,
+        len: u32,
         flags: i32,
-        addr: i32,
-        addr_len: i32,
+        addr: u32,
+        addr_len: u32,
     ) -> u64 => "io/make_socket_with_addr_write_io_result/windows";
 
     #[cfg(not(windows))]
     fake io::make_socket_with_addr_write_io_result(
-        src: i32,
-        offset: i32,
-        len: i32,
+        src: u32,
+        offset: u32,
+        len: u32,
         flags: i32,
-        addr: i32,
-        addr_len: i32,
+        addr: u32,
+        addr_len: u32,
     ) -> u64 => "io/make_socket_with_addr_write_io_result/windows";
 
     #[cfg(windows)]
-    ported io::make_connect_io_result(addr: i32, addr_len: i32) -> u64 => "io/make_connect_io_result/windows";
+    ported io::make_connect_io_result(addr: u32, addr_len: u32) -> u64 => "io/make_connect_io_result/windows";
 
     #[cfg(not(windows))]
-    fake io::make_connect_io_result(addr: i32, addr_len: i32) -> u64 => "io/make_connect_io_result/windows";
+    fake io::make_connect_io_result(addr: u32, addr_len: u32) -> u64 => "io/make_connect_io_result/windows";
 
     #[cfg(windows)]
-    ported io::make_accept_io_result(addr_len: i32) -> u64 => "io/make_accept_io_result/windows";
+    ported io::make_accept_io_result(addr_len: u32) -> u64 => "io/make_accept_io_result/windows";
 
     #[cfg(not(windows))]
-    fake io::make_accept_io_result(addr_len: i32) -> u64 => "io/make_accept_io_result/windows";
+    fake io::make_accept_io_result(addr_len: u32) -> u64 => "io/make_accept_io_result/windows";
 
     #[cfg(windows)]
-    ported io::get_accept_peer_addr(result: u64, dst: i32, dst_len: i32) -> void => "io/get_accept_peer_addr/windows";
+    helper io::make_read_dir_changes_io_result(buffer: u64) -> u64 => "io/make_read_dir_changes_io_result/windows";
 
     #[cfg(not(windows))]
-    fake io::get_accept_peer_addr(result: u64, dst: i32, dst_len: i32) -> void => "io/get_accept_peer_addr/windows";
+    fake io::make_read_dir_changes_io_result(buffer: u64) -> u64 => "io/make_read_dir_changes_io_result/windows";
+
+    #[cfg(windows)]
+    ported io::get_accept_peer_addr(result: u64, dst: u32, dst_len: u32) -> void => "io/get_accept_peer_addr/windows";
+
+    #[cfg(not(windows))]
+    fake io::get_accept_peer_addr(result: u64, dst: u32, dst_len: u32) -> void => "io/get_accept_peer_addr/windows";
 
     #[cfg(windows)]
     ported io::free_io_result(result: u64) -> void => "io/free_io_result/windows";
@@ -738,22 +696,28 @@ declare_async_imports! {
     fake io::io_result_get_status(result: u64, fd: u64) -> i32 => "io/io_result_get_status/windows";
 
     #[cfg(windows)]
-    helper io::io_result_copy_read(result: u64, dst: i32, offset: i32, len: i32) -> void => "io/io_result_copy_read/windows";
+    helper io::io_result_copy_read(result: u64, dst: u32, offset: u32, len: u32) -> void => "io/io_result_copy_read/windows";
 
     #[cfg(not(windows))]
-    fake io::io_result_copy_read(result: u64, dst: i32, offset: i32, len: i32) -> void => "io/io_result_copy_read/windows";
+    fake io::io_result_copy_read(result: u64, dst: u32, offset: u32, len: u32) -> void => "io/io_result_copy_read/windows";
 
     #[cfg(windows)]
-    helper io::io_result_copy_read_with_addr(result: u64, dst: i32, offset: i32, len: i32, addr: i32, addr_len: i32) -> void => "io/io_result_copy_read_with_addr/windows";
+    helper io::io_result_copy_read_with_addr(result: u64, dst: u32, offset: u32, len: u32, addr: u32, addr_len: u32) -> void => "io/io_result_copy_read_with_addr/windows";
 
     #[cfg(not(windows))]
-    fake io::io_result_copy_read_with_addr(result: u64, dst: i32, offset: i32, len: i32, addr: i32, addr_len: i32) -> void => "io/io_result_copy_read_with_addr/windows";
+    fake io::io_result_copy_read_with_addr(result: u64, dst: u32, offset: u32, len: u32, addr: u32, addr_len: u32) -> void => "io/io_result_copy_read_with_addr/windows";
 
     #[cfg(windows)]
     ported io::read_io_result(fd: u64, result: u64) -> i32 => "io/read/windows";
 
     #[cfg(not(windows))]
     fake io::read_io_result(fd: u64, result: u64) -> i32 => "io/read/windows";
+
+    #[cfg(windows)]
+    ported io::read_dir_changes_io_result(fd: u64, result: u64) -> i32 => "io/read_dir_changes/windows";
+
+    #[cfg(not(windows))]
+    fake io::read_dir_changes_io_result(fd: u64, result: u64) -> i32 => "io/read_dir_changes/windows";
 
     #[cfg(windows)]
     ported io::write_io_result(fd: u64, result: u64) -> i32 => "io/write/windows";
@@ -769,17 +733,17 @@ declare_async_imports! {
 
     helper c_buffer::is_null(ptr: u64) -> i32 => "c_buffer/is_null";
 
-    ported c_buffer::blit_to_c(dst: u64, dst_offset: i32, src: i32, src_offset: i32, len: i32) -> void => "c_buffer/blit_to_c";
+    ported c_buffer::blit_to_c(dst: u64, dst_offset: u32, src: u32, src_offset: u32, len: u32) -> void => "c_buffer/blit_to_c";
 
-    ported c_buffer::blit_from_c(src: u64, src_offset: i32, dst: i32, dst_offset: i32, len: i32) -> void => "c_buffer/blit_from_c";
+    ported c_buffer::blit_from_c(src: u64, src_offset: u32, dst: u32, dst_offset: u32, len: u32) -> void => "c_buffer/blit_from_c";
 
-    ported c_buffer::c_buffer_get(buf: u64, index: i32) -> i32 => "c_buffer/c_buffer_get";
+    ported c_buffer::c_buffer_get(buf: u64, index: u32) -> i32 => "c_buffer/c_buffer_get";
 
-    ported c_buffer::strlen(buf: u64) -> i32 => "c_buffer/strlen";
+    ported c_buffer::strlen(buf: u64) -> u32 => "c_buffer/strlen";
 
-    helper c_buffer::length(buf: u64) -> i32 => "c_buffer/length";
+    helper c_buffer::length(buf: u64) -> u32 => "c_buffer/length";
 
-    ported c_buffer::new(size: i32) -> u64 => "c_buffer/new";
+    ported c_buffer::new(size: u32) -> u64 => "c_buffer/new";
 
     helper c_buffer::free(ptr: u64) -> void => "c_buffer/free";
 
@@ -789,89 +753,89 @@ declare_async_imports! {
 
     ported tls::set_client(
         tls: u64,
-        host: i32,
-        host_len: i32,
+        host: u32,
+        host_len: u32,
         sni: i32,
         trust: i32,
     ) -> i32 => "tls/connection/set_client";
 
     ported tls::add_root_certificate(
         tls: u64,
-        root: i32,
-        root_len: i32,
+        root: u32,
+        root_len: u32,
     ) -> i32 => "tls/connection/add_root_certificate";
 
     ported tls::set_server_files(
         tls: u64,
-        private_key_file: i32,
-        private_key_file_len: i32,
+        private_key_file: u32,
+        private_key_file_len: u32,
         private_key_type_abi: i32,
-        certificate_file: i32,
-        certificate_file_len: i32,
+        certificate_file: u32,
+        certificate_file_len: u32,
         certificate_type_abi: i32,
     ) -> i32 => "tls/connection/set_server_files";
 
     ported tls::set_server_pfx(
         tls: u64,
-        pfx_content: i32,
-        pfx_content_len: i32,
+        pfx_content: u32,
+        pfx_content_len: u32,
     ) -> i32 => "tls/connection/set_server_pfx";
 
     ported tls::free(tls: u64) -> void => "tls/connection/free";
 
     ported tls::take_error(tls: u64) -> u64 => "tls/connection/take_error";
 
-    ported tls::take_global_error() -> u64 => "tls/error/take_global";
+    compat tls::take_global_error() -> u64 => "tls/error/take_global";
 
     ported tls::read_plain(
         tls: u64,
-        in_buffer: i32,
-        in_buffer_offset: i32,
-        in_buffer_len: i32,
-        out_buffer: i32,
-        out_buffer_offset: i32,
-        out_buffer_len: i32,
-        plain_buffer: i32,
-        plain_buffer_offset: i32,
-        plain_buffer_len: i32,
+        in_buffer: u32,
+        in_buffer_offset: u32,
+        in_buffer_len: u32,
+        out_buffer: u32,
+        out_buffer_offset: u32,
+        out_buffer_len: u32,
+        plain_buffer: u32,
+        plain_buffer_offset: u32,
+        plain_buffer_len: u32,
     ) -> i32 => "tls/connection/read_plain";
 
     ported tls::write_plain(
         tls: u64,
-        in_buffer: i32,
-        in_buffer_offset: i32,
-        in_buffer_len: i32,
-        out_buffer: i32,
-        out_buffer_offset: i32,
-        out_buffer_len: i32,
-        plain_buffer: i32,
-        plain_buffer_offset: i32,
-        plain_buffer_len: i32,
+        in_buffer: u32,
+        in_buffer_offset: u32,
+        in_buffer_len: u32,
+        out_buffer: u32,
+        out_buffer_offset: u32,
+        out_buffer_len: u32,
+        plain_buffer: u32,
+        plain_buffer_offset: u32,
+        plain_buffer_len: u32,
     ) -> i32 => "tls/connection/write_plain";
 
     ported tls::connect(
         tls: u64,
-        in_buffer: i32,
-        in_buffer_offset: i32,
-        in_buffer_len: i32,
-        out_buffer: i32,
-        out_buffer_offset: i32,
-        out_buffer_len: i32,
+        in_buffer: u32,
+        in_buffer_offset: u32,
+        in_buffer_len: u32,
+        out_buffer: u32,
+        out_buffer_offset: u32,
+        out_buffer_len: u32,
     ) -> i32 => "tls/connection/connect";
 
     ported tls::accept(
         tls: u64,
-        in_buffer: i32,
-        in_buffer_offset: i32,
-        in_buffer_len: i32,
-        out_buffer: i32,
-        out_buffer_offset: i32,
-        out_buffer_len: i32,
+        in_buffer: u32,
+        in_buffer_offset: u32,
+        in_buffer_len: u32,
+        out_buffer: u32,
+        out_buffer_offset: u32,
+        out_buffer_len: u32,
     ) -> i32 => "tls/connection/accept";
 
-    ported tls::bytes_read(tls: u64) -> i32 => "tls/connection/bytes_read";
+    ported tls::bytes_read(tls: u64) -> u32 => "tls/connection/bytes_read";
 
-    ported tls::bytes_to_write(tls: u64) -> i32 => "tls/connection/bytes_to_write";
+    ported tls::bytes_to_write(tls: u64) -> u32 => "tls/connection/bytes_to_write";
 
     ported tls::wants_read(tls: u64) -> i32 => "tls/connection/wants_read";
 
@@ -898,29 +862,173 @@ declare_async_imports! {
 
     // Writes the native temporary directory as UTF-16 code units into a
     // guest-allocated MoonBit String.
-    ported fs::get_tmp_path(ptr: i32, len: i32) -> i32 => "fs/get_tmp_path";
+    ported fs::get_tmp_path(ptr: u32, len: u32) -> i32 => "fs/get_tmp_path";
 
+    // Deprecated; use fs/get_tmp_path_len and fs/get_tmp_path.
     helper fs::get_tmp_path_buffer() -> u64 => "fs/get_tmp_path_buffer";
 
-    ported fs::dir_buffer_min_size() -> i32 => "fs/dir_buffer_min_size";
+    ported fs::dir_buffer_min_size() -> u32 => "fs/dir_buffer_min_size";
 
-    ported fs::dir_entry_length(buf: u64, offset: i32) -> i32 => "fs/dir_entry_length";
+    ported fs::dir_entry_length(buf: u64, offset: u32) -> u32 => "fs/dir_entry_length";
 
-    ported fs::dir_entry_name_len(buf: u64, offset: i32) -> i32 => "fs/dir_entry_get_name_len";
+    ported fs::dir_entry_name_len(buf: u64, offset: u32) -> u32 => "fs/dir_entry_get_name_len";
 
-    ported fs::dir_entry_name_offset(buf: u64, offset: i32) -> i32 => "fs/dir_entry_get_name_offset";
+    ported fs::dir_entry_name_offset(buf: u64, offset: u32) -> u32 => "fs/dir_entry_get_name_offset";
 
-    ported fs::dir_entry_is_dir(buf: u64, offset: i32) -> i32 => "fs/dir_entry_is_dir";
+    ported fs::dir_entry_is_dir(buf: u64, offset: u32) -> i32 => "fs/dir_entry_is_dir";
 
-    ported fs::dir_entry_is_hidden(buf: u64, offset: i32) -> i32 => "fs/dir_entry_is_hidden";
+    ported fs::dir_entry_is_hidden(buf: u64, offset: u32) -> i32 => "fs/dir_entry_is_hidden";
 
-    ported fs::dir_entry_file_id(buf: u64, offset: i32) -> u64 => "fs/dir_entry_get_file_id";
+    ported fs::dir_entry_file_id(buf: u64, offset: u32) -> u64 => "fs/dir_entry_get_file_id";
+
+    #[cfg(target_os = "linux")]
+    ported fs::inotify_create() -> u64 => "fs/inotify/create";
+
+    #[cfg(not(target_os = "linux"))]
+    fake fs::inotify_create() -> u64 => "fs/inotify/create";
+
+    #[cfg(target_os = "linux")]
+    ported fs::inotify_remove_file(watcher: u64, wd: u64) -> i32 => "fs/inotify/remove_file";
+
+    #[cfg(not(target_os = "linux"))]
+    fake fs::inotify_remove_file(watcher: u64, wd: u64) -> i32 => "fs/inotify/remove_file";
+
+    #[cfg(target_os = "linux")]
+    ported fs::inotify_event_buffer_size() -> u32 => "fs/inotify/event_buffer_size";
+
+    #[cfg(not(target_os = "linux"))]
+    fake fs::inotify_event_buffer_size() -> u32 => "fs/inotify/event_buffer_size";
+
+    #[cfg(target_os = "linux")]
+    ported fs::inotify_fetch_event(watcher: u64, buffer: u64, len: u32) -> i32 => "fs/inotify/fetch_event";
+
+    #[cfg(not(target_os = "linux"))]
+    fake fs::inotify_fetch_event(watcher: u64, buffer: u64, len: u32) -> i32 => "fs/inotify/fetch_event";
+
+    #[cfg(target_os = "linux")]
+    ported fs::inotify_event_get_size(buffer: u64, offset: u32) -> u32 => "fs/inotify/event_get_size";
+
+    #[cfg(not(target_os = "linux"))]
+    fake fs::inotify_event_get_size(buffer: u64, offset: u32) -> u32 => "fs/inotify/event_get_size";
+
+    #[cfg(target_os = "linux")]
+    ported fs::inotify_event_get_wd(buffer: u64, offset: u32) -> u64 => "fs/inotify/event_get_wd";
+
+    #[cfg(not(target_os = "linux"))]
+    fake fs::inotify_event_get_wd(buffer: u64, offset: u32) -> u64 => "fs/inotify/event_get_wd";
+
+    #[cfg(target_os = "linux")]
+    ported fs::inotify_event_has_relevant_event(buffer: u64, offset: u32) -> i32 => "fs/inotify/event_has_relevant_event";
+
+    #[cfg(not(target_os = "linux"))]
+    fake fs::inotify_event_has_relevant_event(buffer: u64, offset: u32) -> i32 => "fs/inotify/event_has_relevant_event";
+
+    #[cfg(target_os = "linux")]
+    ported fs::inotify_event_has_overflow(buffer: u64, offset: u32) -> i32 => "fs/inotify/event_has_overflow";
+
+    #[cfg(not(target_os = "linux"))]
+    fake fs::inotify_event_has_overflow(buffer: u64, offset: u32) -> i32 => "fs/inotify/event_has_overflow";
+
+    #[cfg(target_os = "linux")]
+    ported fs::inotify_event_has_ignore(buffer: u64, offset: u32) -> i32 => "fs/inotify/event_has_ignore";
+
+    #[cfg(not(target_os = "linux"))]
+    fake fs::inotify_event_has_ignore(buffer: u64, offset: u32) -> i32 => "fs/inotify/event_has_ignore";
+
+    #[cfg(target_os = "macos")]
+    ported fs::kqueue_watcher_create() -> u64 => "fs/kqueue_watcher/create";
+
+    #[cfg(not(target_os = "macos"))]
+    fake fs::kqueue_watcher_create() -> u64 => "fs/kqueue_watcher/create";
+
+    #[cfg(target_os = "macos")]
+    ported fs::kqueue_watcher_buffer_size() -> u32 => "fs/kqueue_watcher/buffer_size";
+
+    #[cfg(not(target_os = "macos"))]
+    fake fs::kqueue_watcher_buffer_size() -> u32 => "fs/kqueue_watcher/buffer_size";
+
+    #[cfg(target_os = "macos")]
+    ported fs::kqueue_watcher_add_file(kqueue: u64, file: u64, is_dir: i32) -> i32 => "fs/kqueue_watcher/add_file";
+
+    #[cfg(not(target_os = "macos"))]
+    fake fs::kqueue_watcher_add_file(kqueue: u64, file: u64, is_dir: i32) -> i32 => "fs/kqueue_watcher/add_file";
+
+    #[cfg(target_os = "macos")]
+    ported fs::kqueue_watcher_fetch_event(kqueue: u64, buffer: u64, len: u32) -> i32 => "fs/kqueue_watcher/fetch_event";
+
+    #[cfg(not(target_os = "macos"))]
+    fake fs::kqueue_watcher_fetch_event(kqueue: u64, buffer: u64, len: u32) -> i32 => "fs/kqueue_watcher/fetch_event";
+
+    #[cfg(target_os = "macos")]
+    ported fs::kqueue_watcher_event_get_fd(buffer: u64, index: u32) -> u64 => "fs/kqueue_watcher/event_get_fd";
+
+    #[cfg(not(target_os = "macos"))]
+    fake fs::kqueue_watcher_event_get_fd(buffer: u64, index: u32) -> u64 => "fs/kqueue_watcher/event_get_fd";
+
+    #[cfg(target_os = "macos")]
+    ported fs::kqueue_watcher_event_has_modify(buffer: u64, index: u32) -> i32 => "fs/kqueue_watcher/event_has_modify";
+
+    #[cfg(not(target_os = "macos"))]
+    fake fs::kqueue_watcher_event_has_modify(buffer: u64, index: u32) -> i32 => "fs/kqueue_watcher/event_has_modify";
+
+    #[cfg(windows)]
+    helper fs::windows_watcher_buffer_new() -> u64 => "fs/watcher/windows/buffer/new";
+
+    #[cfg(not(windows))]
+    fake fs::windows_watcher_buffer_new() -> u64 => "fs/watcher/windows/buffer/new";
+
+    #[cfg(windows)]
+    helper fs::windows_watcher_buffer_free(buffer: u64) -> void => "fs/watcher/windows/buffer/free";
+
+    #[cfg(not(windows))]
+    fake fs::windows_watcher_buffer_free(buffer: u64) -> void => "fs/watcher/windows/buffer/free";
+
+    #[cfg(windows)]
+    ported fs::watcher_event_get_size(buffer: u64, offset: u32) -> u32 => "fs/watcher/windows/event_get_size";
+
+    #[cfg(not(windows))]
+    fake fs::watcher_event_get_size(buffer: u64, offset: u32) -> u32 => "fs/watcher/windows/event_get_size";
+
+    #[cfg(windows)]
+    ported fs::watcher_event_is_modify(buffer: u64, offset: u32) -> i32 => "fs/watcher/windows/event_is_modify";
+
+    #[cfg(not(windows))]
+    fake fs::watcher_event_is_modify(buffer: u64, offset: u32) -> i32 => "fs/watcher/windows/event_is_modify";
+
+    // Returns the number of UTF-16 code units in the event path.
+    #[cfg(windows)]
+    helper fs::watcher_event_path_len(buffer: u64, offset: u32) -> u32 => "fs/watcher/windows/event_path_len";
+
+    #[cfg(not(windows))]
+    fake fs::watcher_event_path_len(buffer: u64, offset: u32) -> u32 => "fs/watcher/windows/event_path_len";
+
+    // Copies the event's raw UTF-16 code units into guest String storage.
+    #[cfg(windows)]
+    helper fs::watcher_event_path_copy(buffer: u64, offset: u32, out: u32, out_len: u32) -> void => "fs/watcher/windows/event_path_copy";
+
+    #[cfg(not(windows))]
+    fake fs::watcher_event_path_copy(buffer: u64, offset: u32, out: u32, out_len: u32) -> void => "fs/watcher/windows/event_path_copy";
+
+    // Extended notifications carry file IDs; basic notifications require a
+    // path lookup to recover the same information.
+    #[cfg(windows)]
+    helper fs::watcher_event_has_file_ids(buffer: u64) -> i32 => "fs/watcher/windows/event_has_file_ids";
+
+    #[cfg(not(windows))]
+    fake fs::watcher_event_has_file_ids(buffer: u64) -> i32 => "fs/watcher/windows/event_has_file_ids";
+
+    // Returns FileId for content changes and ParentFileId for entry changes.
+    #[cfg(windows)]
+    helper fs::watcher_event_dirty_file_id(buffer: u64, offset: u32) -> u64 => "fs/watcher/windows/event_dirty_file_id";
+
+    #[cfg(not(windows))]
+    fake fs::watcher_event_dirty_file_id(buffer: u64, offset: u32) -> u64 => "fs/watcher/windows/event_dirty_file_id";
 
     // thread_pool.c FS jobs. Path-taking jobs use the Guest String Path ABI:
     // MoonBit String pointer plus UTF-16 code-unit length.
-    ported thread_pool::make_open_job(
-        path_ptr: i32,
-        path_len: i32,
+    compat thread_pool::make_open_job_legacy(
+        path_ptr: u32,
+        path_len: u32,
         access: i32,
         create_mode: i32,
         append: i32,
@@ -928,123 +1036,210 @@ declare_async_imports! {
         mode: i32,
     ) -> u64 => "thread_pool/make_open_job";
 
+    compat thread_pool::make_open_stat_job(
+        path_ptr: u32,
+        path_len: u32,
+        access: i32,
+        create_mode: i32,
+        append: i32,
+        sync: i32,
+        mode: i32,
+        stat_request: i32,
+        stat_result_len: u32,
+    ) -> u64 => "thread_pool/make_open_stat_job";
+
+    ported thread_pool::make_openat_job(
+        parent: u64,
+        path_ptr: u32,
+        path_len: u32,
+        access: i32,
+        create_mode: i32,
+        append: i32,
+        sync: i32,
+        mode: i32,
+        stat_request: i32,
+        stat_result_len: u32,
+    ) -> u64 => "thread_pool/make_openat_job";
+
+    ported thread_pool::make_fstatx_job(
+        fd: u64,
+        stat_request: i32,
+        stat_result_len: u32,
+    ) -> u64 => "thread_pool/make_fstatx_job";
+
+    ported thread_pool::make_statx_job(
+        path_ptr: u32,
+        path_len: u32,
+        stat_request: i32,
+        stat_result_len: u32,
+        parent: u64,
+        follow_symlink: i32,
+    ) -> u64 => "thread_pool/make_statx_job";
+
+    helper thread_pool::get_stat_result(job: u64, dst: u32, dst_len: u32) -> void => "thread_pool/get_stat_result";
+
     ported thread_pool::open_job_get_fd(job: u64) -> u64 => "thread_pool/open_job_get_fd";
 
-    ported thread_pool::open_job_get_kind(job: u64) -> i32 => "thread_pool/open_job_get_kind";
+    compat thread_pool::open_job_get_kind(job: u64) -> i32 => "thread_pool/open_job_get_kind";
 
-    ported thread_pool::open_job_get_dev_id(job: u64) -> u64 => "thread_pool/open_job_get_dev_id";
+    compat thread_pool::open_job_get_dev_id(job: u64) -> u64 => "thread_pool/open_job_get_dev_id";
 
-    ported thread_pool::open_job_get_file_id(job: u64) -> u64 => "thread_pool/open_job_get_file_id";
+    compat thread_pool::open_job_get_file_id(job: u64) -> u64 => "thread_pool/open_job_get_file_id";
 
-    ported thread_pool::make_read_job(fd: u64, len: i32, position: i64) -> u64 => "thread_pool/make_read_job";
+    ported thread_pool::make_read_job(fd: u64, len: u32, position: i64) -> u64 => "thread_pool/make_read_job";
 
-    ported thread_pool::make_write_job(fd: u64, ptr: i32, offset: i32, len: i32, position: i64) -> u64 => "thread_pool/make_write_job";
+    ported thread_pool::make_write_job(fd: u64, ptr: u32, offset: u32, len: u32, position: i64) -> u64 => "thread_pool/make_write_job";
 
-    helper thread_pool::get_read_result(job: u64, dst: i32, offset: i32, len: i32) -> void => "thread_pool/get_read_result";
+    // Counts and offsets are UTF-16 code units. Read results are copied after completion.
+    ported thread_pool::make_read_console_job(fd: u64, len: u32) -> u64 => "thread_pool/make_read_console_job";
+    ported thread_pool::make_write_console_job(fd: u64, ptr: u32, offset: u32, len: u32) -> u64 => "thread_pool/make_write_console_job";
+    helper thread_pool::get_read_console_result(job: u64, dst: u32, offset: u32, len: u32) -> void => "thread_pool/get_read_console_result";
 
-    ported thread_pool::make_file_kind_by_path_job(
+    helper thread_pool::get_read_result(job: u64, dst: u32, offset: u32, len: u32) -> void => "thread_pool/get_read_result";
+
+    compat thread_pool::make_file_kind_by_path_job(
         parent: u64,
-        path_ptr: i32,
-        path_len: i32,
+        path_ptr: u32,
+        path_len: u32,
         follow_symlink: i32,
     ) -> u64 => "thread_pool/make_file_kind_by_path_job";
 
-    ported thread_pool::make_file_size_job(fd: u64) -> u64 => "thread_pool/make_file_size_job";
+    compat thread_pool::make_file_size_job(fd: u64) -> u64 => "thread_pool/make_file_size_job";
 
-    ported thread_pool::get_file_size_result(job: u64) -> i64 => "thread_pool/get_file_size_result";
+    compat thread_pool::get_file_size_result(job: u64) -> i64 => "thread_pool/get_file_size_result";
 
-    ported thread_pool::make_file_time_job(fd: u64) -> u64 => "thread_pool/make_file_time_job";
+    compat thread_pool::make_file_time_job(fd: u64) -> u64 => "thread_pool/make_file_time_job";
 
-    ported thread_pool::make_file_time_by_path_job(
-        path_ptr: i32,
-        path_len: i32,
+    compat thread_pool::make_file_time_by_path_job(
+        path_ptr: u32,
+        path_len: u32,
         follow_symlink: i32,
     ) -> u64 => "thread_pool/make_file_time_by_path_job";
 
-    helper thread_pool::get_file_time_result(job: u64, out: i32) -> void => "thread_pool/get_file_time_result";
+    helper thread_pool::get_file_time_result(job: u64, out: u32) -> void => "thread_pool/get_file_time_result";
 
-    ported thread_pool::make_access_job(path_ptr: i32, path_len: i32, access: i32) -> u64 => "thread_pool/make_access_job";
+    ported thread_pool::make_access_job(path_ptr: u32, path_len: u32, access: i32) -> u64 => "thread_pool/make_access_job";
 
-    ported thread_pool::make_chmod_job(path_ptr: i32, path_len: i32, mode: i32) -> u64 => "thread_pool/make_chmod_job";
+    ported thread_pool::make_chmod_job(path_ptr: u32, path_len: u32, mode: i32) -> u64 => "thread_pool/make_chmod_job";
 
     ported thread_pool::make_fsync_job(fd: u64, only_data: i32) -> u64 => "thread_pool/make_fsync_job";
 
     ported thread_pool::make_flock_job(fd: u64, exclusive: i32) -> u64 => "thread_pool/make_flock_job";
 
-    ported thread_pool::make_remove_job(path_ptr: i32, path_len: i32) -> u64 => "thread_pool/make_remove_job";
+    compat thread_pool::make_remove_job(path_ptr: u32, path_len: u32) -> u64 => "thread_pool/make_remove_job";
+
+    ported thread_pool::make_removeat_job(parent: u64, path_ptr: u32, path_len: u32) -> u64 => "thread_pool/make_removeat_job";
 
     ported thread_pool::make_rename_job(
-        old_path_ptr: i32,
-        old_path_len: i32,
-        new_path_ptr: i32,
-        new_path_len: i32,
+        old_path_ptr: u32,
+        old_path_len: u32,
+        new_path_ptr: u32,
+        new_path_len: u32,
         replace: i32,
     ) -> u64 => "thread_pool/make_rename_job";
 
     ported thread_pool::make_symlink_job(
-        target_ptr: i32,
-        target_len: i32,
-        path_ptr: i32,
-        path_len: i32,
+        target_ptr: u32,
+        target_len: u32,
+        path_ptr: u32,
+        path_len: u32,
         force_symlink: i32,
     ) -> u64 => "thread_pool/make_symlink_job";
 
-    ported thread_pool::make_mkdir_job(path_ptr: i32, path_len: i32, mode: i32) -> u64 => "thread_pool/make_mkdir_job";
+    ported thread_pool::make_mkdir_job(path_ptr: u32, path_len: u32, mode: i32) -> u64 => "thread_pool/make_mkdir_job";
 
-    ported thread_pool::make_rmdir_job(path_ptr: i32, path_len: i32) -> u64 => "thread_pool/make_rmdir_job";
+    ported thread_pool::make_rmdir_job(path_ptr: u32, path_len: u32) -> u64 => "thread_pool/make_rmdir_job";
 
-    ported thread_pool::make_readdir_job(dir: u64, buf: u64, len: i32, restart: i32) -> u64 => "thread_pool/make_readdir_job";
+    ported thread_pool::make_readdir_job(dir: u64, buf: u64, len: u32, restart: i32) -> u64 => "thread_pool/make_readdir_job";
 
-    ported thread_pool::make_bind_job(socket: u64, addr: i32, addr_len: i32) -> u64 => "thread_pool/make_bind_job";
+    #[cfg(target_os = "linux")]
+    ported thread_pool::make_inotify_add_watch_job(
+        inotify: u64,
+        path_ptr: u32,
+        path_len: u32,
+        is_dir: i32,
+    ) -> u64 => "thread_pool/make_inotify_add_watch_job";
 
-    ported thread_pool::make_getaddrinfo_job(host: i32, host_len: i32) -> u64 => "thread_pool/make_getaddrinfo_job";
+    #[cfg(not(target_os = "linux"))]
+    fake thread_pool::make_inotify_add_watch_job(
+        inotify: u64,
+        path_ptr: u32,
+        path_len: u32,
+        is_dir: i32,
+    ) -> u64 => "thread_pool/make_inotify_add_watch_job";
+
+    ported thread_pool::make_bind_job(socket: u64, addr: u32, addr_len: u32) -> u64 => "thread_pool/make_bind_job";
+
+    ported thread_pool::make_getaddrinfo_job(host: u32, host_len: u32) -> u64 => "thread_pool/make_getaddrinfo_job";
 
     helper thread_pool::get_getaddrinfo_result(job: u64) -> u64 => "thread_pool/get_getaddrinfo_result";
 
-    ported thread_pool::make_realpath_job(path_ptr: i32, path_len: i32) -> u64 => "thread_pool/make_realpath_job";
+    ported thread_pool::make_realpath_job(path_ptr: u32, path_len: u32) -> u64 => "thread_pool/make_realpath_job";
 
     ported thread_pool::get_realpath_result(job: u64) -> u64 => "thread_pool/get_realpath_result";
 
     #[cfg(unix)]
-    ported thread_pool::make_spawn_job_unix(
-        path: i32,
-        path_len: i32,
+    compat thread_pool::make_spawn_job_unix(
+        path: u32,
+        path_len: u32,
         args: u64,
         env: u64,
-        inherited_env_entry_count: i32,
+        inherited_env_entry_count: u32,
         stdin: u64,
         stdout: u64,
         stderr: u64,
-        cwd: i32,
-        cwd_len: i32,
+        cwd: u32,
+        cwd_len: u32,
         has_cwd: i32,
     ) -> u64 => "thread_pool/make_spawn_job/unix";
 
     #[cfg(windows)]
     fake thread_pool::make_spawn_job_unix(
-        path: i32,
-        path_len: i32,
+        path: u32,
+        path_len: u32,
         args: u64,
         env: u64,
-        inherited_env_entry_count: i32,
+        inherited_env_entry_count: u32,
         stdin: u64,
         stdout: u64,
         stderr: u64,
-        cwd: i32,
-        cwd_len: i32,
+        cwd: u32,
+        cwd_len: u32,
         has_cwd: i32,
     ) -> u64 => "thread_pool/make_spawn_job/unix";
 
-    #[cfg(windows)]
-    ported thread_pool::make_spawn_job_windows(
-        command_line: i32,
-        command_line_len: i32,
+    #[cfg(unix)]
+    ported thread_pool::spawn_job_unix(
+        path: u32,
+        path_len: u32,
+        args: u64,
         env: u64,
         stdin: u64,
         stdout: u64,
         stderr: u64,
-        cwd: i32,
-        cwd_len: i32,
+    ) -> u64 => "thread_pool/spawn_job/unix";
+
+    #[cfg(windows)]
+    fake thread_pool::spawn_job_unix(
+        path: u32,
+        path_len: u32,
+        args: u64,
+        env: u64,
+        stdin: u64,
+        stdout: u64,
+        stderr: u64,
+    ) -> u64 => "thread_pool/spawn_job/unix";
+
+    #[cfg(windows)]
+    compat thread_pool::make_spawn_job_windows(
+        command_line: u32,
+        command_line_len: u32,
+        env: u64,
+        stdin: u64,
+        stdout: u64,
+        stderr: u64,
+        cwd: u32,
+        cwd_len: u32,
         has_cwd: i32,
         no_console_window: i32,
         is_orphan: i32,
@@ -1052,56 +1247,106 @@ declare_async_imports! {
 
     #[cfg(unix)]
     fake thread_pool::make_spawn_job_windows(
-        command_line: i32,
-        command_line_len: i32,
+        command_line: u32,
+        command_line_len: u32,
         env: u64,
         stdin: u64,
         stdout: u64,
         stderr: u64,
-        cwd: i32,
-        cwd_len: i32,
+        cwd: u32,
+        cwd_len: u32,
         has_cwd: i32,
         no_console_window: i32,
         is_orphan: i32,
     ) -> u64 => "thread_pool/make_spawn_job/windows";
 
-    ported thread_pool::get_spawn_job_result_handle(job: u64) -> u64 => "thread_pool/get_spawn_job_result_handle";
+    #[cfg(windows)]
+    ported thread_pool::spawn_job_windows(
+        command_line: u32,
+        command_line_len: u32,
+        env: u64,
+        stdin: u64,
+        stdout: u64,
+        stderr: u64,
+        is_orphan: i32,
+    ) -> u64 => "thread_pool/spawn_job/windows";
+
+    #[cfg(unix)]
+    fake thread_pool::spawn_job_windows(
+        command_line: u32,
+        command_line_len: u32,
+        env: u64,
+        stdin: u64,
+        stdout: u64,
+        stderr: u64,
+        is_orphan: i32,
+    ) -> u64 => "thread_pool/spawn_job/windows";
+
+    ported thread_pool::spawn_job_set_cwd(
+        job: u64,
+        cwd: u32,
+        cwd_len: u32,
+    ) -> void => "thread_pool/spawn_job/set_cwd";
+
+    #[cfg(windows)]
+    ported thread_pool::spawn_job_set_no_console_window(
+        job: u64,
+    ) -> void => "thread_pool/spawn_job/set_no_console_window";
+
+    #[cfg(unix)]
+    fake thread_pool::spawn_job_set_no_console_window(
+        job: u64,
+    ) -> void => "thread_pool/spawn_job/set_no_console_window";
+
+    ported thread_pool::spawn_job_get_result_handle(job: u64) -> u64 => "thread_pool/spawn_job_get_result_handle";
+
+    helper thread_pool::get_spawn_job_result_handle_legacy(job: u64, copy_output: i32) -> u64 => "thread_pool/get_spawn_job_result_handle";
 
     ported thread_pool::make_wait_for_process_job(handle: u64, pid: i32) -> u64 => "thread_pool/make_wait_for_process_job";
 
     #[cfg(unix)]
-    ported thread_pool::make_sigwait_job(signals: i32, signals_len: i32) -> u64 => "thread_pool/make_sigwait_job";
+    compat thread_pool::make_sigwait_job(signals: u32, signals_len: u32) -> u64 => "thread_pool/make_sigwait_job";
 
     #[cfg(windows)]
-    fake thread_pool::make_sigwait_job(signals: i32, signals_len: i32) -> u64 => "thread_pool/make_sigwait_job";
+    fake thread_pool::make_sigwait_job(signals: u32, signals_len: u32) -> u64 => "thread_pool/make_sigwait_job";
 
     helper process::get_curr_env() -> u64 => "process/get_curr_env";
 
-    helper process::env_block_length(env: u64) -> i32 => "process/env_block_length";
+    helper process::env_block_length(env: u64) -> u32 => "process/env_block_length";
 
-    helper process::allocate_env_block(size: i32) -> u64 => "process/allocate_env_block";
+    helper process::allocate_env_block(size: u32) -> u64 => "process/allocate_env_block";
 
-    helper process::free_env(env: u64) -> void => "process/free_env";
+    compat process::free_env(env: u64) -> void => "process/free_env";
 
     helper process::write_env_block(dst: u64, src: u64) -> void => "process/write_env_block";
 
     helper process::env_block_add_entry(
         env: u64,
-        index_or_offset: i32,
-        key: i32,
-        key_len: i32,
-        value: i32,
-        value_len: i32,
+        index_or_offset: u32,
+        key: u32,
+        key_len: u32,
+        value: u32,
+        value_len: u32,
     ) -> void => "process/env_block_add_entry";
 
+    helper process::make_env(inherit_env: i32) -> u64 => "process/make_env";
+
+    ported process::env_add_entry(
+        env: u64,
+        key: u32,
+        key_len: u32,
+        value: u32,
+        value_len: u32,
+    ) -> void => "process/env_add_entry";
+
     #[cfg(unix)]
-    helper process::make_argv_array_unix(len: i32) -> u64 => "process/make_argv_array/unix";
+    helper process::make_argv_array_unix(len: u32) -> u64 => "process/make_argv_array/unix";
 
     #[cfg(windows)]
-    fake process::make_argv_array_unix(len: i32) -> u64 => "process/make_argv_array/unix";
+    fake process::make_argv_array_unix(len: u32) -> u64 => "process/make_argv_array/unix";
 
     #[cfg(unix)]
-    helper process::free_argv(argv: u64) -> void => "process/free_argv";
+    compat process::free_argv(argv: u64) -> void => "process/free_argv";
 
     #[cfg(windows)]
     fake process::free_argv(argv: u64) -> void => "process/free_argv";
@@ -1109,38 +1354,38 @@ declare_async_imports! {
     #[cfg(unix)]
     helper process::argv_array_add_encoded_entry_unix(
         argv: u64,
-        index: i32,
-        arg: i32,
-        arg_len: i32,
+        index: u32,
+        arg: u32,
+        arg_len: u32,
     ) -> void => "process/argv_array_add_encoded_entry/unix";
 
     #[cfg(windows)]
     fake process::argv_array_add_encoded_entry_unix(
         argv: u64,
-        index: i32,
-        arg: i32,
-        arg_len: i32,
+        index: u32,
+        arg: u32,
+        arg_len: u32,
     ) -> void => "process/argv_array_add_encoded_entry/unix";
 
     #[cfg(unix)]
     helper process::argv_array_add_entry_unix(
         argv: u64,
-        index: i32,
-        arg: i32,
-        arg_len: i32,
+        index: u32,
+        arg: u32,
+        arg_len: u32,
     ) -> void => "process/argv_array_add_entry/unix";
 
     #[cfg(windows)]
     fake process::argv_array_add_entry_unix(
         argv: u64,
-        index: i32,
-        arg: i32,
-        arg_len: i32,
+        index: u32,
+        arg: u32,
+        arg_len: u32,
     ) -> void => "process/argv_array_add_entry/unix";
 
     helper process::open_pid_handle(pid: i32) -> u64 => "process/open_pid_handle";
 
-    ported process::get_process_result(handle: u64, pid: i32, out: i32) -> i32 => "process/get_process_result";
+    ported process::get_process_result(handle: u64, pid: i32, out: u32) -> i32 => "process/get_process_result";
 
     ported process::terminate(pid: i32, signal: i32) -> void => "process/terminate";
 
@@ -1150,6 +1395,7 @@ declare_async_imports! {
 #[cfg(test)]
 fn async_api_ported_imports() -> Vec<PortedImport> {
     let mut imports = Vec::new();
+    imports.extend_from_slice(runtime::PORTED_IMPORTS);
     imports.extend_from_slice(event_loop::PORTED_IMPORTS);
     imports.extend_from_slice(event_bus::PORTED_IMPORTS);
     imports.extend_from_slice(thread_pool::PORTED_IMPORTS);
@@ -1167,6 +1413,18 @@ fn async_api_ported_imports() -> Vec<PortedImport> {
 }
 
 #[cfg(test)]
+fn async_api_compat_imports() -> Vec<super::provenance::CompatImport> {
+    let mut imports = Vec::new();
+    imports.extend_from_slice(event_bus::COMPAT_IMPORTS);
+    imports.extend_from_slice(thread_pool::COMPAT_IMPORTS);
+    imports.extend_from_slice(fd_util::COMPAT_IMPORTS);
+    imports.extend_from_slice(process::COMPAT_IMPORTS);
+    imports.extend_from_slice(os_error::COMPAT_IMPORTS);
+    imports.extend_from_slice(tls::COMPAT_IMPORTS);
+    imports
+}
+
+#[cfg(test)]
 mod tests {
     use std::{collections::BTreeSet, fs, path::Path};
 
@@ -1177,14 +1435,6 @@ mod tests {
             .parent()
             .and_then(Path::parent)
             .expect("moonrun crate must live under crates/moonrun")
-    }
-
-    fn source_path(source: SourceLocation) -> std::path::PathBuf {
-        match source.root {
-            SourceRoot::MoonbitAsync => repo_root()
-                .join("third_party/moonbitlang_async")
-                .join(source.path),
-        }
     }
 
     fn native_symbol(import: &AsyncImport) -> String {
@@ -1201,7 +1451,18 @@ mod tests {
         ported_import
             .native_symbol
             .map(str::to_string)
-            .unwrap_or_else(|| native_symbol(import))
+            .unwrap_or_else(|| {
+                let symbol = native_symbol(import);
+                if ported_import
+                    .sources
+                    .iter()
+                    .any(|source| source.root == SourceRoot::MoonbitRuntime)
+                {
+                    symbol.replacen("moonbitlang_async_", "moonbit_rt_", 1)
+                } else {
+                    symbol
+                }
+            })
     }
 
     fn module_leaf(module_path: &str) -> Option<&str> {
@@ -1213,12 +1474,6 @@ mod tests {
             module_leaf(ported_import.rust_module) == Some(import.callback_module)
                 && ported_import.rust_symbol == import.callback_symbol
         })
-    }
-
-    fn rust_ported_symbols() -> Vec<crate::async_sys::PortedSymbol> {
-        let mut symbols = crate::async_sys::ported_symbols();
-        symbols.extend(tls::ported_symbols());
-        symbols
     }
 
     #[test]
@@ -1234,13 +1489,22 @@ mod tests {
     }
 
     #[test]
-    fn runtime_exit_is_part_of_moonbit_async() {
-        assert!(
-            ASYNC_IMPORTS.iter().any(|import| {
-                import.kind == AsyncImportKind::Helper && import.wasm_symbol == "runtime/exit"
-            }),
-            "async wasm integration must not depend on older runtime namespaces for exit"
-        );
+    fn runtime_termination_imports_have_exact_abis() {
+        let exit = ASYNC_IMPORTS
+            .iter()
+            .find(|import| import.wasm_symbol == "runtime/exit")
+            .expect("async wasm integration must provide runtime/exit");
+        assert_eq!(exit.kind, AsyncImportKind::Helper);
+        assert_eq!(exit.params, &[WasmType::I32]);
+        assert_eq!(exit.result, None);
+
+        let signal = ASYNC_IMPORTS
+            .iter()
+            .find(|import| import.wasm_symbol == "runtime/terminate_process_by_signal")
+            .expect("async wasm integration must provide signal termination");
+        assert_eq!(signal.kind, AsyncImportKind::Ported);
+        assert_eq!(signal.params, &[WasmType::I32]);
+        assert_eq!(signal.result, None);
     }
 
     #[test]
@@ -1251,8 +1515,12 @@ mod tests {
         {
             assert_eq!(
                 import.kind,
-                AsyncImportKind::Ported,
-                "TLS import {} must be classified as ported ABI",
+                if import.wasm_symbol == "tls/error/take_global" {
+                    AsyncImportKind::Compat
+                } else {
+                    AsyncImportKind::Ported
+                },
+                "TLS import {} must preserve its upstream provenance",
                 import.wasm_symbol
             );
         }
@@ -1289,6 +1557,199 @@ mod tests {
     }
 
     #[test]
+    fn filesystem_job_imports_coexist_with_legacy_abis() {
+        let current_imports: &[(&str, &[WasmType])] = &[
+            (
+                "thread_pool/make_openat_job",
+                &[
+                    WasmType::I64,
+                    WasmType::I32,
+                    WasmType::I32,
+                    WasmType::I32,
+                    WasmType::I32,
+                    WasmType::I32,
+                    WasmType::I32,
+                    WasmType::I32,
+                    WasmType::I32,
+                    WasmType::I32,
+                ],
+            ),
+            (
+                "thread_pool/make_fstatx_job",
+                &[WasmType::I64, WasmType::I32, WasmType::I32],
+            ),
+            (
+                "thread_pool/make_statx_job",
+                &[
+                    WasmType::I32,
+                    WasmType::I32,
+                    WasmType::I32,
+                    WasmType::I32,
+                    WasmType::I64,
+                    WasmType::I32,
+                ],
+            ),
+            (
+                "thread_pool/make_removeat_job",
+                &[WasmType::I64, WasmType::I32, WasmType::I32],
+            ),
+        ];
+        for &(wasm_symbol, parameter_types) in current_imports {
+            let import = ASYNC_IMPORTS
+                .iter()
+                .find(|import| import.wasm_symbol == wasm_symbol)
+                .expect("current filesystem job import must be registered");
+            assert_eq!(
+                import.kind,
+                AsyncImportKind::Ported,
+                "filesystem job import {wasm_symbol} must track the current upstream operation"
+            );
+            assert_eq!(
+                import.params, parameter_types,
+                "filesystem job maker {wasm_symbol} must have an exact pointer-free Wasm ABI"
+            );
+            assert_eq!(import.result, Some(WasmType::I64));
+        }
+        for (wasm_symbol, parameter_count) in [
+            ("thread_pool/make_open_job", 7),
+            ("thread_pool/make_open_stat_job", 9),
+            ("thread_pool/make_remove_job", 2),
+        ] {
+            let import = ASYNC_IMPORTS
+                .iter()
+                .find(|import| import.wasm_symbol == wasm_symbol)
+                .expect("legacy filesystem job import must remain registered");
+            assert_eq!(import.kind, AsyncImportKind::Compat);
+            assert_eq!(import.params, vec![WasmType::I32; parameter_count]);
+            assert_eq!(import.result, Some(WasmType::I64));
+        }
+
+        let copy_result = ASYNC_IMPORTS
+            .iter()
+            .find(|import| import.wasm_symbol == "thread_pool/get_stat_result")
+            .expect("generic stat copy-out import must be registered");
+        assert_eq!(copy_result.kind, AsyncImportKind::Helper);
+        assert_eq!(
+            copy_result.params,
+            &[WasmType::I64, WasmType::I32, WasmType::I32]
+        );
+        assert_eq!(copy_result.result, None);
+        for wasm_symbol in [
+            "thread_pool/make_open_job",
+            "fd_util/kind_of_fd",
+            "thread_pool/open_job_get_kind",
+            "thread_pool/open_job_get_dev_id",
+            "thread_pool/open_job_get_file_id",
+            "thread_pool/make_file_kind_by_path_job",
+            "thread_pool/make_file_size_job",
+            "thread_pool/get_file_size_result",
+            "thread_pool/make_file_time_job",
+            "thread_pool/make_file_time_by_path_job",
+        ] {
+            assert_eq!(
+                ASYNC_IMPORTS
+                    .iter()
+                    .find(|import| import.wasm_symbol == wasm_symbol)
+                    .map(|import| import.kind),
+                Some(AsyncImportKind::Compat),
+                "removed native stat ABI {wasm_symbol} must remain available through a compatibility adapter"
+            );
+        }
+    }
+
+    #[test]
+    fn signal_handler_imports_coexist_with_the_legacy_job_abi() {
+        for symbol in [
+            "signal/start_signal_handler",
+            "signal/terminate_signal_handler",
+        ] {
+            let import = ASYNC_IMPORTS
+                .iter()
+                .find(|import| import.wasm_symbol == symbol)
+                .unwrap();
+            assert!(import.params.is_empty());
+            assert_eq!(import.result, None);
+        }
+        let legacy = ASYNC_IMPORTS
+            .iter()
+            .find(|import| import.wasm_symbol == "thread_pool/make_sigwait_job")
+            .unwrap();
+        assert_eq!(legacy.params, &[WasmType::I32, WasmType::I32]);
+        assert_eq!(legacy.result, Some(WasmType::I64));
+        #[cfg(unix)]
+        assert_eq!(legacy.kind, AsyncImportKind::Compat);
+    }
+
+    #[test]
+    fn console_jobs_use_code_unit_counts_and_exact_wasm_abis() {
+        for (name, params, result) in [
+            (
+                "thread_pool/make_read_console_job",
+                &[WasmType::I64, WasmType::I32][..],
+                Some(WasmType::I64),
+            ),
+            (
+                "thread_pool/make_write_console_job",
+                &[WasmType::I64, WasmType::I32, WasmType::I32, WasmType::I32][..],
+                Some(WasmType::I64),
+            ),
+            (
+                "thread_pool/get_read_console_result",
+                &[WasmType::I64, WasmType::I32, WasmType::I32, WasmType::I32][..],
+                None,
+            ),
+        ] {
+            let import = ASYNC_IMPORTS
+                .iter()
+                .find(|import| import.wasm_symbol == name)
+                .unwrap_or_else(|| panic!("missing console import {name}"));
+            assert_eq!(import.params, params);
+            assert_eq!(import.result, result);
+        }
+    }
+
+    #[test]
+    fn cancellation_retry_imports_preserve_the_legacy_abi() {
+        for (symbol, kind) in [
+            ("thread_pool/cancel_worker", AsyncImportKind::Compat),
+            (
+                "thread_pool/cancel_worker_with_retry",
+                AsyncImportKind::Ported,
+            ),
+        ] {
+            let import = ASYNC_IMPORTS
+                .iter()
+                .find(|import| import.wasm_symbol == symbol)
+                .unwrap();
+            assert_eq!(import.kind, kind);
+            assert_eq!(import.params, &[WasmType::I64]);
+            assert_eq!(import.result, Some(WasmType::I32));
+        }
+    }
+
+    #[test]
+    fn aggregate_wasm_arguments_are_fully_declared() {
+        let spawn_result = ASYNC_IMPORTS
+            .iter()
+            .find(|import| import.wasm_symbol == "thread_pool/spawn_job_get_result_handle")
+            .expect("canonical spawn result import must be registered");
+        assert_eq!(spawn_result.params, &[WasmType::I64]);
+        assert_eq!(spawn_result.result, Some(WasmType::I64));
+
+        let legacy_spawn_result = ASYNC_IMPORTS
+            .iter()
+            .find(|import| import.wasm_symbol == "thread_pool/get_spawn_job_result_handle")
+            .expect("legacy aggregate spawn result import must remain registered");
+        assert_eq!(legacy_spawn_result.kind, AsyncImportKind::Helper);
+        assert_eq!(
+            legacy_spawn_result.params,
+            &[WasmType::I64, WasmType::I32],
+            "SpawnJob lowers to its handle and copy-output closure fields"
+        );
+        assert_eq!(legacy_spawn_result.result, Some(WasmType::I64));
+    }
+
+    #[test]
     fn wasm_import_names_are_namespaced() {
         for import in ASYNC_IMPORTS {
             let Some((_namespace, _)) = import.wasm_symbol.split_once('/') else {
@@ -1317,7 +1778,7 @@ mod tests {
                 .expect("ported import must have a registered wasm import");
             let native_symbol = native_symbol_for(registered_import, &ported_import);
             for source in ported_import.sources {
-                let source_path = source_path(*source);
+                let source_path = source.root.path(source.path);
                 let contents = fs::read_to_string(&source_path)
                     .unwrap_or_else(|error| panic!("failed to read {:?}: {error}", source_path));
                 assert!(
@@ -1362,66 +1823,83 @@ mod tests {
     }
 
     #[test]
-    fn ported_imports_have_ported_implementations() {
-        let api_ported_imports = async_api_ported_imports();
-        let ported_symbols = rust_ported_symbols();
+    fn compatibility_imports_record_the_upstream_replacement() {
+        let compat_imports = async_api_compat_imports();
+        let compat_symbols = crate::upstream::compat_symbols();
 
-        for import in ASYNC_IMPORTS {
-            if import.kind != AsyncImportKind::Ported {
-                continue;
-            }
-
-            let ported_import = api_ported_imports
-                .iter()
-                .find(|ported_import| {
-                    module_leaf(ported_import.rust_module) == Some(import.callback_module)
-                        && ported_import.rust_symbol == import.callback_symbol
-                })
-                .unwrap_or_else(|| {
-                    panic!(
-                        "async import {} has no ported provenance",
-                        import.wasm_symbol
-                    )
-                });
-            let native_symbol = native_symbol_for(import, ported_import);
+        for import in ASYNC_IMPORTS
+            .iter()
+            .filter(|import| import.kind == AsyncImportKind::Compat)
+        {
             assert!(
-                ported_import.sources.iter().any(|source| {
-                    source.root == SourceRoot::MoonbitAsync
-                        && ported_symbols.iter().any(|ported| {
-                            ported.native_symbol == native_symbol && ported.source == source.path
-                        })
+                compat_imports.iter().any(|compat| {
+                    module_leaf(compat.rust_module) == Some(import.callback_module)
+                        && compat.rust_symbol == import.callback_symbol
                 }),
-                "async import {} has no Rust port origin",
+                "compatibility import {} has no compatibility provenance",
                 import.wasm_symbol
             );
+        }
+
+        for compat in compat_imports {
+            assert_ne!(compat.upstream_pr, 0);
+            assert!(!compat.replacement.is_empty());
+            assert!(!(compat.no_op && compat.api_only));
+            let has_matching_native_compat = compat_symbols.iter().any(|symbol| {
+                symbol.native_symbol == compat.original_symbol
+                    && symbol.historical_source == compat.historical_source
+                    && symbol.upstream_pr == compat.upstream_pr
+                    && !symbol.replacement.is_empty()
+            });
+            if compat.api_only {
+                assert!(
+                    !has_matching_native_compat,
+                    "API-only compatibility adapter {}::{} has a redundant native adapter",
+                    compat.rust_module, compat.rust_symbol
+                );
+            } else if !compat.no_op {
+                assert!(
+                    has_matching_native_compat,
+                    "compatibility adapter {}::{} has no matching native implementation",
+                    compat.rust_module, compat.rust_symbol
+                );
+            }
+
+            let historical_source = repo_root()
+                .join("third_party/moonbitlang_async")
+                .join(compat.historical_source);
+            if let Ok(contents) = fs::read_to_string(historical_source) {
+                // Wasm import names are string literals. Include their quotes
+                // so a retained prefix such as `register_pid` does not look
+                // like the removed `register` import.
+                let original_symbol = if compat.api_only {
+                    format!("\"{}\"", compat.original_symbol)
+                } else {
+                    compat.original_symbol.to_owned()
+                };
+                assert!(
+                    !contents.contains(&original_symbol),
+                    "compatibility symbol {} still exists upstream and should be ported",
+                    compat.original_symbol
+                );
+            }
         }
     }
 
     #[test]
-    fn ported_implementations_are_registered_imports() {
-        let api_ported_imports = async_api_ported_imports();
-        for ported in rust_ported_symbols() {
+    fn ported_imports_have_provenance() {
+        let ported_imports = async_api_ported_imports();
+        for import in ASYNC_IMPORTS
+            .iter()
+            .filter(|import| import.kind == AsyncImportKind::Ported)
+        {
             assert!(
-                api_ported_imports.iter().any(|ported_import| {
-                    let Some(registered_import) = registered_import_for_ported(ported_import)
-                    else {
-                        return false;
-                    };
-                    let native_symbol = native_symbol_for(registered_import, ported_import);
-                    ASYNC_IMPORTS
-                        .iter()
-                        .any(|import| import.wasm_symbol == registered_import.wasm_symbol)
-                        && ported_import.sources.iter().any(|source| {
-                            native_symbol == ported.native_symbol
-                                && source.root == SourceRoot::MoonbitAsync
-                                && source.path == ported.source
-                        })
+                ported_imports.iter().any(|ported| {
+                    module_leaf(ported.rust_module) == Some(import.callback_module)
+                        && ported.rust_symbol == import.callback_symbol
                 }),
-                "ported symbol {}::{} from {} / {} is not registered",
-                ported.rust_module,
-                ported.rust_symbol,
-                ported.source,
-                ported.native_symbol
+                "async import {} has no ported provenance",
+                import.wasm_symbol
             );
         }
     }

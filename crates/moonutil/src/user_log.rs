@@ -1,22 +1,26 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use std::{fmt::Display, io::Write};
+use std::{
+    fmt::Display,
+    io::Write,
+    sync::{Arc, Mutex},
+};
 
 use anstyle::{AnsiColor, Style};
 use log::LevelFilter;
@@ -25,9 +29,42 @@ const ERROR_STYLE: Style = AnsiColor::Red.on_default().bold();
 const WARNING_STYLE: Style = AnsiColor::Yellow.on_default().bold();
 const DEBUG_STYLE: Style = AnsiColor::BrightBlack.on_default().bold();
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UserLogEntryLevel {
+    Error,
+    Warning,
+    Info,
+    Debug,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UserLogEntry {
+    pub level: UserLogEntryLevel,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UserLogCapture {
+    entries: Arc<Mutex<Vec<UserLogEntry>>>,
+}
+
+impl UserLogCapture {
+    pub fn take(&self) -> Vec<UserLogEntry> {
+        std::mem::take(&mut *self.entries.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+#[derive(Debug, Clone)]
+enum UserLogDestination {
+    Stderr,
+    Capture(UserLogCapture),
+}
+
+#[derive(Debug, Clone)]
 pub struct UserLog {
     level: LevelFilter,
+    destination: UserLogDestination,
 }
 
 /// Maps legacy CLI verbosity flags to the shared user-log level.
@@ -45,27 +82,128 @@ pub fn user_log_level(verbose: bool, quiet: bool) -> LevelFilter {
 
 impl UserLog {
     pub fn new(level: LevelFilter) -> Self {
-        Self { level }
+        Self {
+            level,
+            destination: UserLogDestination::Stderr,
+        }
+    }
+
+    pub fn captured(level: LevelFilter) -> (Self, UserLogCapture) {
+        let capture = UserLogCapture::default();
+        (
+            Self {
+                level,
+                destination: UserLogDestination::Capture(capture.clone()),
+            },
+            capture,
+        )
+    }
+
+    pub fn with_level(&self, level: LevelFilter) -> Self {
+        Self {
+            level,
+            destination: self.destination.clone(),
+        }
+    }
+
+    pub fn is_enabled(&self, level: log::Level) -> bool {
+        self.level >= level.to_level_filter()
     }
 
     pub fn error(&self, message: impl Display) {
-        let mut stderr = anstream::stderr().lock();
-        self.error_to(&mut stderr, message);
+        match &self.destination {
+            UserLogDestination::Stderr => {
+                let mut stderr = anstream::stderr().lock();
+                self.error_to(&mut stderr, message);
+            }
+            UserLogDestination::Capture(capture) if self.level >= LevelFilter::Error => capture
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(UserLogEntry {
+                    level: UserLogEntryLevel::Error,
+                    message: message.to_string(),
+                }),
+            UserLogDestination::Capture(_) => {}
+        }
     }
 
     pub fn warn(&self, message: impl Display) {
-        let mut stderr = anstream::stderr().lock();
-        self.warn_to(&mut stderr, message);
+        match &self.destination {
+            UserLogDestination::Stderr => {
+                let mut stderr = anstream::stderr().lock();
+                self.warn_to(&mut stderr, message);
+            }
+            UserLogDestination::Capture(capture) if self.level >= LevelFilter::Warn => capture
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(UserLogEntry {
+                    level: UserLogEntryLevel::Warning,
+                    message: message.to_string(),
+                }),
+            UserLogDestination::Capture(_) => {}
+        }
     }
 
     pub fn info(&self, message: impl Display) {
-        let mut stderr = anstream::stderr().lock();
-        self.info_to(&mut stderr, message);
+        match &self.destination {
+            UserLogDestination::Stderr => {
+                let mut stderr = anstream::stderr().lock();
+                self.info_to(&mut stderr, message);
+            }
+            UserLogDestination::Capture(capture) if self.level >= LevelFilter::Info => capture
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(UserLogEntry {
+                    level: UserLogEntryLevel::Info,
+                    message: message.to_string(),
+                }),
+            UserLogDestination::Capture(_) => {}
+        }
+    }
+
+    /// Emit a normal-verbosity informational status line.
+    ///
+    /// Some long-running operations historically showed progress at the
+    /// default verbosity even though the message is informational. Keep that
+    /// visibility without misclassifying the event as a warning.
+    pub fn status(&self, message: impl Display) {
+        match &self.destination {
+            UserLogDestination::Stderr => {
+                if self.level >= LevelFilter::Warn {
+                    let _ = writeln!(anstream::stderr().lock(), "{message}");
+                }
+            }
+            UserLogDestination::Capture(capture) if self.level >= LevelFilter::Warn => capture
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(UserLogEntry {
+                    level: UserLogEntryLevel::Info,
+                    message: message.to_string(),
+                }),
+            UserLogDestination::Capture(_) => {}
+        }
     }
 
     pub fn debug(&self, message: impl Display) {
-        let mut stderr = anstream::stderr().lock();
-        self.debug_to(&mut stderr, message);
+        match &self.destination {
+            UserLogDestination::Stderr => {
+                let mut stderr = anstream::stderr().lock();
+                self.debug_to(&mut stderr, message);
+            }
+            UserLogDestination::Capture(capture) if self.level >= LevelFilter::Debug => capture
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(UserLogEntry {
+                    level: UserLogEntryLevel::Debug,
+                    message: message.to_string(),
+                }),
+            UserLogDestination::Capture(_) => {}
+        }
     }
 
     fn error_to(&self, writer: &mut impl Write, message: impl Display) {
@@ -100,7 +238,42 @@ mod tests {
     use anstream::{AutoStream, ColorChoice};
     use log::LevelFilter;
 
-    use super::UserLog;
+    use super::{UserLog, UserLogEntryLevel};
+
+    #[test]
+    fn captured_log_preserves_filtered_levels_and_order() {
+        let (output, capture) = UserLog::captured(LevelFilter::Info);
+
+        output.info("starting");
+        output.warn("be careful");
+        output.debug("hidden");
+        output.error("failed");
+
+        let entries = capture.take();
+        assert_eq!(entries.len(), 3);
+        assert!(matches!(entries[0].level, UserLogEntryLevel::Info));
+        assert_eq!(entries[0].message, "starting");
+        assert!(matches!(entries[1].level, UserLogEntryLevel::Warning));
+        assert_eq!(entries[1].message, "be careful");
+        assert!(matches!(entries[2].level, UserLogEntryLevel::Error));
+        assert_eq!(entries[2].message, "failed");
+    }
+
+    #[test]
+    fn captured_status_is_info_visible_at_normal_verbosity() {
+        let (output, capture) = UserLog::captured(LevelFilter::Warn);
+
+        output.status("Downloading example/pkg@1.0.0");
+
+        let entries = capture.take();
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(entries[0].level, UserLogEntryLevel::Info));
+        assert_eq!(entries[0].message, "Downloading example/pkg@1.0.0");
+
+        let (quiet, capture) = UserLog::captured(LevelFilter::Error);
+        quiet.status("hidden");
+        assert!(capture.take().is_empty());
+    }
 
     #[test]
     fn error_level_renders_error_and_suppresses_other_messages() {

@@ -1,28 +1,26 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 #![warn(clippy::clone_on_ref_ptr)]
 
 mod binaries;
-pub mod build_options;
-pub mod build_script;
 pub mod cache;
-mod cli;
+pub mod child_process;
 pub mod cli_support;
 pub mod command_output;
 pub mod compiler_flags;
@@ -30,34 +28,33 @@ pub mod cond_expr;
 pub mod constants;
 pub mod demangle;
 pub mod dependency;
+pub mod diagnostic;
 mod dirs;
 pub mod error_code_docs;
 pub mod features;
 pub mod front_matter;
-pub mod fuzzy_match;
-pub mod git;
-pub mod glob;
-pub mod graph;
 pub mod locks;
 pub mod manifest;
 mod module;
+pub mod module_name;
 mod moon_dir;
-pub mod moon_mod_patch;
 pub mod moon_pkg;
-mod mooncakes;
 pub mod package;
 pub mod path;
+pub mod path_normalizer;
+pub mod policy_transport;
 pub mod project;
-pub mod registry;
-pub mod render;
 pub mod resolution;
+pub mod response_file;
+pub mod run_handoff;
 pub mod scripts;
 pub mod shlex;
 pub mod supported_targets;
 pub mod target;
-pub mod test_metadata;
-pub mod text;
 pub mod toolchain;
 pub mod user_log;
 pub mod version;
+pub mod wasm_source_map;
+
+pub use moon_dir::{MOON_HOME, MoonHomeLayout};
 pub mod workspace;

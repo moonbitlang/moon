@@ -1,39 +1,124 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use anyhow::bail;
-use mooncake::pkg::{
-    add::AddSubcommand, install::InstallSubcommand, remove::RemoveSubcommand,
-    sync::SyncOutputOptions, tree::TreeSubcommand,
+use anyhow::{Context, bail};
+use mooncake::{
+    pkg::{add::AddSubcommand, remove::RemoveSubcommand},
+    registry::{
+        RegistryClient,
+        path::{ModuleNotFound, parse_install_package_path, parse_module_path},
+    },
 };
 use moonutil::{
-    cli_support::AutoSyncFlags,
+    child_process::{ChildOutputMode, ManagedChildRunner},
+    command_output::CommandOutput,
+    constants::MOD_NAME_STDLIB,
+    locks::lock_directory,
+    manifest::read_module_desc_file_in_dir,
     project::{PackageDirs, ProjectContext},
-    registry::RegistryConfig,
-    resolution::ModuleName,
-    toolchain,
     user_log::UserLog,
 };
 use std::path::{Path, PathBuf};
 
-use super::UniversalFlags;
+use super::{UniversalFlags, registry_queries};
 
-fn require_selected_module(project: &ProjectContext, command: &str) -> anyhow::Result<PathBuf> {
+/// Explicitly run a legacy postadd script (temporary compatibility command)
+///
+/// Dependencies no longer run postadd automatically. This command runs only
+/// the selected module's script, every time it is invoked. It does not download
+/// or reinstall sources. Without MODULE, use the current module, including
+/// sources selected with `moon -C <directory> run-postadd`.
+///
+/// Postadd is being retired. If you still need it, please open an issue at
+/// https://github.com/moonbitlang/moon/issues describing your use case.
+#[derive(Debug, clap::Parser)]
+pub(super) struct RunPostaddSubcommand {
+    /// Installed dependency module name, without a version (defaults to the current module)
+    #[clap(value_name = "MODULE")]
+    pub module: Option<String>,
+}
+
+pub(super) fn run_postadd_cli(
+    cli: UniversalFlags,
+    cmd: RunPostaddSubcommand,
+    output: &CommandOutput,
+) -> anyhow::Result<i32> {
+    let selected = cmd.module.as_deref().map(parse_module_path).transpose()?;
+    if selected.as_ref().is_some_and(|path| path.version.is_some()) {
+        bail!("`moon run-postadd` expects an installed module name without a version");
+    }
+    let project = cli
+        .source_tgt_dir
+        .query(cli.workspace_env.clone())?
+        .select(output.user_log())?;
+    let (module_dir, _lock) = if let Some(path) = &selected {
+        let dirs = project.package_dirs()?;
+        let module_dir = dirs
+            .mooncakes_dir
+            .join(path.module.username.as_str())
+            .join(path.module.unqual.replace('/', "+"));
+        anyhow::ensure!(
+            module_dir.is_dir(),
+            "Module `{}` is not installed in this project's .mooncakes directory",
+            path.module
+        );
+        // Keep source synchronization from replacing the installation mid-script.
+        let lock = lock_directory(&dirs.mooncakes_dir, output.user_log())?;
+        (module_dir, Some(lock))
+    } else {
+        (
+            require_selected_module(project.context(), "run-postadd")?,
+            None,
+        )
+    };
+    let module = read_module_desc_file_in_dir(&module_dir)?;
+    if let Some(path) = selected {
+        anyhow::ensure!(
+            module.name == path.module.to_string(),
+            "Installed module does not match `{}`",
+            path.module
+        );
+    }
+    let postadd = module
+        .scripts
+        .as_ref()
+        .and_then(|scripts| scripts.get("postadd"))
+        .with_context(|| format!("Module `{}` does not declare a postadd script", module.name))?;
+    if cli.dry_run {
+        output.write_result(|writer| {
+            writeln!(
+                writer,
+                "cd {} && {postadd}",
+                shlex::try_quote(&module_dir.to_string_lossy())
+                    .expect("filesystem paths contain no NUL")
+            )
+        })?;
+    } else {
+        let runner = ManagedChildRunner::new(ChildOutputMode::Inherit, output.user_log());
+        mooncake::pkg::legacy_postadd::run(&module_dir, postadd, &runner)?;
+    }
+    Ok(0)
+}
+
+pub(super) fn require_selected_module(
+    project: &ProjectContext,
+    command: &str,
+) -> anyhow::Result<PathBuf> {
     project
         .selected_module()
         .map(|module| module.root.clone())
@@ -45,8 +130,8 @@ fn require_selected_module(project: &ProjectContext, command: &str) -> anyhow::R
         })
 }
 use super::install_binary::{
-    GitRef, install_binary, install_from_git, install_from_local, is_git_url, is_local_path,
-    parse_package_spec, strip_wildcard_suffix,
+    GitRef, install_binary, install_from_git, install_from_github_archive, install_from_local,
+    is_git_url, is_local_path, parse_github_permalink, strip_wildcard_suffix,
 };
 
 /// Returns the local filesystem path used for wildcard local install.
@@ -66,40 +151,79 @@ fn local_wildcard_path(source: &str) -> Option<PathBuf> {
     }
 }
 
-pub(crate) fn install_cli(
+/// Install a binary package globally
+#[derive(Debug, clap::Parser)]
+#[clap(
+    group = clap::ArgGroup::new("git_ref").multiple(false),
+    verbatim_doc_comment,
+    after_help = "Examples:
+  moon install user/module/pkg
+  moon install user/module/cmd/...
+  moon install ./cmd/tool
+  moon install ./cmd/...
+  moon install https://github.com/owner/repo/tree/0123456789abcdef0123456789abcdef01234567/cmd/tool
+  moon install https://github.com/owner/repo.git cmd/tool --branch main
+  moon install https://github.com/owner/repo.git cmd/... --tag v1.0.0
+
+Paste a public GitHub directory permalink containing a full 40-character
+commit SHA to install from its source archive. For branches or tags, use the
+repository URL, PATH_IN_REPO, and --branch or --tag instead."
+)]
+pub(super) struct InstallSubcommand {
+    #[clap(
+        value_name = "SOURCE",
+        required_unless_present = "path",
+        help = "Package path, local path, or git URL",
+        long_help = "Install source.\n\nInterpretation order:\n  1. local path (`./`, `../`, `/`, Windows drive)\n  2. git URL\n  3. registry package path (`user/module/pkg[@version]`)\n\nUse `/...` suffix to install all matching main packages."
+    )]
+    source: Option<String>,
+
+    #[clap(
+        value_name = "PATH_IN_REPO",
+        help = "Filesystem path inside git repo (git SOURCE only)",
+        long_help = "Filesystem path inside the repository source.\nUsed only when SOURCE is a git URL.\n\nUse `/...` suffix to install all matching main packages under this path prefix."
+    )]
+    path_in_repo: Option<String>,
+
+    /// Specify installation directory (default: ~/.moon/bin/)
+    #[clap(long, value_name = "DIR")]
+    bin: Option<PathBuf>,
+
+    /// Install from local path instead of registry
+    #[clap(
+        long,
+        conflicts_with = "source",
+        conflicts_with = "git_ref",
+        conflicts_with = "path_in_repo"
+    )]
+    path: Option<PathBuf>,
+
+    /// Git revision to checkout (commit hash, requires git URL)
+    #[clap(long, group = "git_ref", requires = "source")]
+    rev: Option<String>,
+
+    /// Git branch to checkout (requires git URL)
+    #[clap(long, group = "git_ref", requires = "source")]
+    branch: Option<String>,
+
+    /// Git tag to checkout (requires git URL)
+    #[clap(long, group = "git_ref", requires = "source")]
+    tag: Option<String>,
+}
+
+pub(super) fn install_cli(
     cli: UniversalFlags,
     cmd: InstallSubcommand,
-    user_log: &UserLog,
+    output: &CommandOutput,
 ) -> anyhow::Result<i32> {
-    // If no package path and no local path, use legacy behavior
-    if cmd.source.is_none() && cmd.path.is_none() {
-        user_log.warn(
-            "`moon install` without arguments is deprecated and will be removed in a future version. \
-             Use `moon install <package>` to install binaries globally, or use `moon build` to build your project.",
-        );
-        let dirs = cli
-            .source_tgt_dir
-            .query(cli.workspace_env.clone())?
-            .package_dirs()?;
-        mooncake::pkg::sync::auto_sync(
-            &dirs,
-            &AutoSyncFlags { frozen: false },
-            SyncOutputOptions::new(cli.quiet, true),
-            true,
-            cli.workspace_env.clone(),
-            true,
-        )?;
-        return Ok(0);
-    }
-
-    let install_dir = cmd.bin.unwrap_or_else(toolchain::user_bin);
+    let install_dir = cmd.bin.unwrap_or_else(|| moonutil::MOON_HOME.bin_dir());
     let has_git_ref = cmd.rev.is_some() || cmd.branch.is_some() || cmd.tag.is_some();
 
     // Explicit --path takes priority
     if let Some(local_path) = cmd.path {
         let local_path_str = local_path.to_string_lossy();
         if strip_wildcard_suffix(local_path_str.as_ref()).is_some() {
-            user_log.warn(format!(
+            output.user_log().warn(format!(
                 "`--path` does not support wildcard selectors like `{}`",
                 local_path_str
             ));
@@ -108,7 +232,7 @@ pub(crate) fn install_cli(
                 local_path_str
             );
         }
-        return install_from_local(&cli, &local_path, &install_dir, false, user_log);
+        return install_from_local(&cli, &local_path, &install_dir, false, output);
     }
 
     let source = cmd.source.ok_or_else(|| {
@@ -132,11 +256,38 @@ pub(crate) fn install_cli(
             Path::new(&local_path),
             &install_dir,
             install_all,
-            user_log,
+            output,
         );
     }
 
-    // Git URL install
+    // GitHub browser permalinks select archives; ordinary Git URLs retain the
+    // existing repository transport and revision flags.
+    if let Some(permalink) = parse_github_permalink(&source)? {
+        if has_git_ref {
+            anyhow::bail!(
+                "--rev, --branch, and --tag must not be used with a tree permalink; the URL already selects a commit"
+            );
+        }
+        if cmd.path_in_repo.is_some() && permalink.path_in_repo.is_some() {
+            anyhow::bail!(
+                "PATH_IN_REPO must not be used when SOURCE already contains a /tree/... path"
+            );
+        }
+        let path_in_repo = cmd
+            .path_in_repo
+            .as_deref()
+            .or(permalink.path_in_repo.as_deref());
+        let install_all = path_in_repo.is_some_and(|s| strip_wildcard_suffix(s).is_some());
+        return install_from_github_archive(
+            &cli,
+            &permalink.archive_url,
+            path_in_repo,
+            &install_dir,
+            install_all,
+            output,
+        );
+    }
+
     if is_git_url(&source) {
         let install_all = cmd
             .path_in_repo
@@ -158,7 +309,7 @@ pub(crate) fn install_cli(
             cmd.path_in_repo.as_deref(),
             &install_dir,
             install_all,
-            user_log,
+            output,
         );
     }
 
@@ -169,113 +320,70 @@ pub(crate) fn install_cli(
     if cmd.path_in_repo.is_some() {
         anyhow::bail!("Path in repo can only be used with git URLs");
     }
-    let spec = parse_package_spec(&source)?;
-    let install_all = spec.is_wildcard;
-    install_binary(&cli, &spec, &install_dir, install_all, user_log)
+    let (path, install_all) = parse_install_package_path(&source)
+        .with_context(|| format!("Invalid package path `{source}`"))?;
+    install_binary(&cli, &path, &install_dir, install_all, output)
 }
 
-pub(crate) fn remove_cli(cli: UniversalFlags, cmd: RemoveSubcommand) -> anyhow::Result<i32> {
-    let mut query = cli.source_tgt_dir.query(cli.workspace_env.clone())?;
-    let project = query.project()?;
-    let module_dir = require_selected_module(&project, "remove")?;
+pub(super) fn remove_cli(
+    cli: UniversalFlags,
+    cmd: RemoveSubcommand,
+    user_log: &UserLog,
+) -> anyhow::Result<i32> {
+    let project = cli
+        .source_tgt_dir
+        .query(cli.workspace_env.clone())?
+        .select(user_log)?;
+    let module_dir = require_selected_module(project.context(), "remove")?;
     let PackageDirs {
         project_manifest, ..
-    } = query.package_dirs()?;
-    let package_path = cmd.package_path;
-    let parts: Vec<&str> = package_path.splitn(2, '/').collect();
-    if parts.len() != 2 {
-        bail!("registry module name must be in the form of <author>/<module_name>");
+    } = project.package_dirs()?;
+    let path = parse_module_path(&cmd.package_path)?;
+    if path.version.is_some() {
+        bail!("`moon remove` expects a module name without a version");
     }
-    let username = parts[0];
-    let pkgname = parts[1];
-    mooncake::pkg::remove::remove(&module_dir, &project_manifest, username, pkgname)
+    mooncake::pkg::remove::remove(&module_dir, &project_manifest, &path.module, user_log)
 }
 
-pub(crate) fn add_cli(
+pub(super) fn add_cli(
     cli: UniversalFlags,
     cmd: AddSubcommand,
     user_log: &UserLog,
 ) -> anyhow::Result<i32> {
-    let mut query = cli.source_tgt_dir.query(cli.workspace_env.clone())?;
-    let project = query.project()?;
-    let module_dir = require_selected_module(&project, "add")?;
-    let dirs = query.package_dirs()?;
+    let project = cli
+        .source_tgt_dir
+        .query(cli.workspace_env.clone())?
+        .select(user_log)?;
+    let module_dir = require_selected_module(project.context(), "add")?;
+    let dirs = project.package_dirs()?;
 
-    // Update registry index by default (issue #963).
-    // - `--no-update` keeps the previous behavior.
-    // - If an index already exists, update failures are treated as warnings so users can proceed
-    //   with the existing local index.
-    let index_dir = moonutil::registry::index();
-    let mut index_updated = false;
-    if !cmd.no_update && (!cmd.upgrade || !cmd.package_path.contains('@')) {
-        let had_index = index_dir.exists();
-        let registry_config = RegistryConfig::load();
-        match mooncake::update::update(&index_dir, &registry_config) {
-            Ok(_) => index_updated = true,
-            Err(e) => {
-                if had_index {
-                    user_log.warn(format!(
-                        "failed to update registry index, continuing with existing index: {e}"
-                    ));
-                } else {
-                    return Err(e);
-                }
-            }
+    let path = parse_module_path(&cmd.package_path)?;
+    if path.module == MOD_NAME_STDLIB {
+        user_log.warn(format!("no need to add `{MOD_NAME_STDLIB}` as dependency"));
+        return Ok(0);
+    }
+
+    let registry = RegistryClient::configured(user_log);
+    let allow_remote = !cmd.no_update;
+    let module = registry_queries::resolve_module(
+        &registry,
+        path.module_request()?,
+        allow_remote,
+        user_log,
+    )
+    .map_err(|error| {
+        if !allow_remote && error.is::<ModuleNotFound>() {
+            let hint = if registry.uses_http_metadata() {
+                "No cached latest version; retry without `--no-update` to query the registry."
+            } else {
+                "Please consider running `moon update` to update the index."
+            };
+            error.context(hint)
+        } else {
+            error
         }
-    }
-
-    let package_path = cmd.package_path;
-
-    let parts: Vec<&str> = package_path.splitn(2, '@').collect();
-
-    let author_pkg: Vec<&str> = parts[0].splitn(2, '/').collect();
-    if author_pkg.len() != 2 {
-        bail!("registry module name must be in the form of <author>/<module_name>[@<version>]");
-    }
-    let username = author_pkg[0];
-    let pkgname = author_pkg[1];
-    let pkg_name = ModuleName {
-        username: username.into(),
-        unqual: pkgname.into(),
-    };
-
-    if cmd.upgrade && cmd.bin {
-        bail!("--bin cannot be used with --upgrade");
-    }
-
-    if parts.len() == 2 {
-        let version: &str = parts[1];
-        let version = version.parse()?;
-        mooncake::pkg::add::add(
-            &module_dir,
-            &dirs,
-            &pkg_name,
-            cmd.bin,
-            &version,
-            cli.quiet,
-            cmd.upgrade,
-        )
-    } else {
-        mooncake::pkg::add::add_latest(
-            &module_dir,
-            &dirs,
-            &pkg_name,
-            cmd.bin,
-            cli.quiet,
-            index_updated,
-            cmd.upgrade,
-        )
-    }
-}
-
-pub(crate) fn tree_cli(cli: UniversalFlags, _cmd: TreeSubcommand) -> anyhow::Result<i32> {
-    let mut query = cli.source_tgt_dir.query(cli.workspace_env.clone())?;
-    let project = query.project()?;
-    let module_dir = require_selected_module(&project, "tree")?;
-    let PackageDirs {
-        project_manifest, ..
-    } = query.package_dirs()?;
-    mooncake::pkg::tree::tree(&module_dir, &project_manifest)
+    })?;
+    mooncake::pkg::add::add(&module_dir, &dirs, &module, cmd.upgrade, user_log)
 }
 
 #[cfg(test)]

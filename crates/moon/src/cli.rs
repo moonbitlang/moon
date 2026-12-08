@@ -1,99 +1,186 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-pub(crate) mod bench;
-pub(crate) mod build;
-pub(crate) mod build_matrix;
-pub(crate) mod bundle;
-pub(crate) mod check;
-pub(crate) mod clean;
-pub(crate) mod coverage;
-pub(crate) mod cram;
-pub(crate) mod deps;
-pub(crate) mod doc;
-pub(crate) mod explain;
-pub(crate) mod external;
-pub(crate) mod fetch;
-pub(crate) mod fmt;
-pub(crate) mod generate_test_driver;
-pub(crate) mod info;
-pub(crate) mod install_binary;
-pub(crate) mod mooncake_adapter;
-pub(crate) mod moonx;
-pub(crate) mod new;
-pub(crate) mod process;
-pub(crate) mod profile;
-pub(crate) mod prove;
-pub(crate) mod registry_runner;
-pub(crate) mod run;
-pub(crate) mod runwasm;
-pub(crate) mod shell_completion;
-pub(crate) mod test;
-pub(crate) mod tool;
-pub(crate) mod update;
-pub(crate) mod upgrade;
-pub(crate) mod version;
-pub(crate) mod whoami;
+//! Command parsing, selection, and orchestration. Only `execute` is exposed to
+//! the rest of the binary; command definitions and planning adapters stay here.
+
+mod bench;
+mod build;
+mod build_flags;
+mod build_matrix;
+mod bundle;
+mod check;
+mod clean;
+mod coverage;
+mod cram;
+mod deps;
+mod diagnostic;
+mod doc;
+mod explain;
+mod external;
+mod fetch;
+mod fix;
+mod fmt;
+mod generate_test_driver;
+mod generated_mbti;
+mod info;
+mod install_binary;
+mod invocation;
+mod mooncake_adapter;
+mod moonx;
+mod new;
+mod process;
+mod profile;
+mod prove;
+#[cfg(test)]
+mod registry_output_tests;
+mod registry_queries;
+mod registry_runner;
+mod run;
+mod runtime;
+mod search;
+mod selection;
+mod shell_completion;
+mod target;
+mod test;
+mod testcli;
+#[cfg(test)]
+mod tests;
+mod tool;
+mod tree;
+mod update;
+mod upgrade;
+mod version;
+mod view;
+mod whoami;
 mod work;
-pub(crate) use crate::build_flags::BuildFlags;
-pub(crate) use bench::*;
-pub(crate) use build::*;
-pub(crate) use build_matrix::*;
-pub(crate) use bundle::*;
-pub(crate) use check::*;
-pub(crate) use clean::*;
-pub(crate) use coverage::*;
-pub(crate) use cram::*;
-pub(crate) use deps::*;
-pub(crate) use doc::*;
-pub(crate) use explain::*;
-pub(crate) use external::*;
-pub(crate) use fetch::*;
-pub(crate) use fmt::*;
-pub(crate) use generate_test_driver::*;
-pub(crate) use info::*;
-use moonbuild::upgrade::UpgradeSubcommand;
-use mooncake::pkg::{
-    add::AddSubcommand, install::InstallSubcommand, remove::RemoveSubcommand, tree::TreeSubcommand,
+use build_flags::BuildFlags;
+pub(crate) use runtime::execute;
+
+use bench::BenchSubcommand;
+use build::BuildSubcommand;
+use build_matrix::GenerateBuildMatrix;
+use bundle::BundleSubcommand;
+use check::CheckSubcommand;
+use clean::CleanSubcommand;
+use coverage::CoverageSubcommand;
+use cram::CramSubcommand;
+use deps::{InstallSubcommand, RunPostaddSubcommand};
+use doc::DocSubcommand;
+use explain::ExplainSubcommand;
+use fetch::FetchSubcommand;
+use fix::FixSubcommand;
+use fmt::FmtSubcommand;
+use generate_test_driver::GenerateTestDriverSubcommand;
+use info::InfoSubcommand;
+use mooncake::cli::{
+    DeprecateSubcommand, LoginSubcommand, PackageSubcommand, PublishSubcommand, RegisterSubcommand,
 };
-use moonutil::cli_support::{
-    LoginSubcommand, PackageSubcommand, PublishSubcommand, RegisterSubcommand, UniversalFlags,
-};
-pub(crate) use new::*;
-pub(crate) use prove::*;
-pub(crate) use run::*;
-pub(crate) use runwasm::*;
-pub(crate) use shell_completion::*;
-pub(crate) use test::*;
-pub(crate) use tool::*;
-pub(crate) use update::*;
-pub(crate) use upgrade::*;
-pub(crate) use version::*;
-pub(crate) use whoami::*;
-pub(crate) use work::{WorkSubcommand, work_cli};
+use mooncake::pkg::{add::AddSubcommand, remove::RemoveSubcommand};
+use new::NewSubcommand;
+use prove::ProveSubcommand;
+use run::RunSubcommand;
+use search::SearchSubcommand;
+use shell_completion::ShellCompSubCommand;
+use test::TestSubcommand;
+use tool::ToolSubcommand;
+use tree::TreeSubcommand;
+use update::UpdateSubcommand;
+use upgrade::UpgradeSubcommand;
+use version::VersionSubcommand;
+use view::ViewSubcommand;
+use whoami::WhoamiSubcommand;
+use work::WorkSubcommand;
+
+/// Shared JSON output for `moon run/test/bench --build-only`.
+#[derive(serde::Serialize, Clone)]
+struct TestArtifacts {
+    artifacts_path: Vec<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    test_filter_args: Vec<String>,
+}
+
+fn standalone_mbtx_path<'a>(
+    paths: &'a [std::path::PathBuf],
+    command: &str,
+) -> anyhow::Result<Option<&'a std::path::Path>> {
+    let Some(path) = paths.iter().find(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == "mbtx")
+            && path.is_file()
+    }) else {
+        return Ok(None);
+    };
+
+    anyhow::ensure!(
+        paths.len() == 1,
+        "standalone `.mbtx` `{command}` expects exactly one `PATH`"
+    );
+    Ok(Some(path))
+}
+
+#[derive(Debug, clap::Parser, serde::Serialize, Clone)]
+#[clap(next_help_heading = "Common Options")]
+struct UniversalFlags {
+    #[clap(flatten)]
+    source_tgt_dir: moonutil::project::SourceTargetDirs,
+
+    #[clap(skip)]
+    #[serde(skip)]
+    workspace_env: moonutil::project::WorkspaceEnv,
+
+    /// Suppress output
+    #[clap(long, short = 'q', global = true)]
+    quiet: bool,
+
+    /// Increase verbosity
+    #[clap(long, short = 'v', global = true)]
+    verbose: bool,
+
+    /// Trace the execution of the program
+    #[clap(long, global = true)]
+    trace: bool,
+
+    /// Do not actually run the command
+    #[clap(long, global = true)]
+    dry_run: bool,
+
+    /// Unstable flags to MoonBuild.
+    #[clap(long, short = 'Z', default_value = "", env = "MOON_UNSTABLE")]
+    unstable_feature: Box<moonutil::features::FeatureGate>,
+}
+
+impl UniversalFlags {
+    fn user_log_level(&self) -> log::LevelFilter {
+        moonutil::user_log::user_log_level(self.verbose, self.quiet)
+    }
+}
 
 #[derive(Debug, clap::Parser)]
+// Keep help formatting independent of other workspace crates enabling
+// clap's `wrap_help` feature (for example, the Cucumber test runner).
 #[clap(
     name = "moon",
     about = "The build system and package manager for MoonBit.",
-    override_usage = "moon [OPTIONS] <COMMAND>"
+    override_usage = "moon [OPTIONS] <COMMAND>",
+    term_width = 0
 )]
-pub(crate) struct MoonBuildCli {
+struct MoonBuildCli {
     #[clap(subcommand)]
     pub subcommand: Option<MoonBuildSubcommands>,
 
@@ -106,18 +193,36 @@ pub(crate) struct MoonBuildCli {
 }
 
 #[derive(Debug, clap::Parser)]
-pub(crate) enum MoonBuildSubcommands {
+enum MoonBuildSubcommands {
     New(NewSubcommand),
 
     // Build system
     Bundle(BundleSubcommand),
     Build(BuildSubcommand),
     Check(CheckSubcommand),
+    Fix(FixSubcommand),
     Prove(ProveSubcommand),
     Run(RunSubcommand),
-    #[clap(name = "runwasm")]
-    RunWasm(RunWasmSubcommand),
     Test(TestSubcommand),
+    /// Run CLI tests with the current toolchain's mooncram
+    ///
+    /// Executes `moonrun <toolchain>/bin/mooncram.wasm -- [ARGS]...` without
+    /// loading a MoonBit project. All arguments after `testcli`, including
+    /// `--help`, `--version`, and `--`, are forwarded unchanged.
+    ///
+    /// Uses the current toolchain, including MOON_TOOLCHAIN_ROOT and
+    /// MOONRUN_OVERRIDE. Moon options such as `-C` must appear before `testcli`;
+    /// `--trace` is not supported before this command.
+    // Invocation selection retains this opaque tail before Clap runs. The
+    // argument declaration supplies help and completion metadata only.
+    #[clap(
+        name = "testcli",
+        arg = clap::Arg::new("args")
+            .value_name("ARGS")
+            .num_args(0..)
+            .help("Arguments forwarded to mooncram")
+    )]
+    TestCli,
     #[clap(hide = true)]
     Cram(CramSubcommand),
     #[clap(hide = true)]
@@ -135,6 +240,9 @@ pub(crate) enum MoonBuildSubcommands {
     Install(InstallSubcommand),
     Tree(TreeSubcommand),
     Fetch(FetchSubcommand),
+    RunPostadd(RunPostaddSubcommand),
+    Search(SearchSubcommand),
+    View(ViewSubcommand),
     Work(WorkSubcommand),
 
     // Mooncake
@@ -143,6 +251,7 @@ pub(crate) enum MoonBuildSubcommands {
     Register(RegisterSubcommand),
     Publish(PublishSubcommand),
     Package(PackageSubcommand),
+    Deprecate(DeprecateSubcommand),
 
     Update(UpdateSubcommand),
 

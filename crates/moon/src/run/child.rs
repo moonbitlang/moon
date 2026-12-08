@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -22,10 +22,11 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::Instant;
 
 use anyhow::Context;
-use moonbuild::section_capture::{SectionCapture, handle_stdout_async};
 use tracing::debug;
 #[cfg(windows)]
 use tracing::warn;
+
+use super::section_capture::{SectionCapture, handle_output_async};
 
 #[cfg(target_os = "macos")]
 fn spawn_child(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
@@ -103,24 +104,15 @@ fn spawn_child(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::proc
     cmd.spawn()
 }
 
-/// Run a command under the governing of `moon run`.
-///
-/// If `capture` is set, the output will be captured and can be processed (like
-/// `moon test`). Otherwise, the output will be directly inherited from the
-/// parent process (like `moon run`).
-///
-/// `stdout` and `stderr` is always piped if `capture` is true, to prevent the
-/// subprocess changing the property of file descriptors (`node` is notorious
-/// for this, see [moon#852](https://github.com/moonbitlang/moon/issues/852)).
-///
-/// `captures` uses a list of [`SectionCapture`]s to capture part of the `stdout`
-/// output since the running process might not have any other method to interact
-/// with the host `moon` process.
-pub(crate) async fn run<'a>(
-    captures: &mut [&mut SectionCapture<'a>],
-    capture: bool,
+/// Pipe both streams when collecting sections so the child cannot change the
+/// parent's file descriptor flags (see moon#852). Otherwise inherit stdio.
+pub(crate) async fn run(
     cmd: Command,
+    stdout_sections: &mut [&mut SectionCapture<'_>],
+    stderr_sections: &mut [&mut SectionCapture<'_>],
+    stderr_output: impl tokio::io::AsyncWrite + Unpin,
 ) -> anyhow::Result<ExitStatus> {
+    let capture = !stdout_sections.is_empty() || !stderr_sections.is_empty();
     let mut cmd = tokio::process::Command::from(cmd);
     let shutdown = super::shutdown_token();
     if capture {
@@ -131,11 +123,6 @@ pub(crate) async fn run<'a>(
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
     } else {
-        assert!(
-            captures.is_empty(),
-            "Can't have section captures when not capturing stdout"
-        );
-        // We aren't capturing, so YOLO
         cmd.stdin(Stdio::inherit());
         cmd.stdout(Stdio::inherit());
         cmd.stderr(Stdio::inherit());
@@ -161,37 +148,14 @@ pub(crate) async fn run<'a>(
         warn!(?err, "Failed to assign child process to job object");
     }
 
-    // Task only exists when capturing
-    let stderr_pipe_task = child.stderr.take().map(|mut stderr| {
-        tokio::spawn(async move {
-            let mut proc_stderr = tokio::io::stderr();
-            tokio::io::copy(&mut stderr, &mut proc_stderr)
-                .await
-                .context("Failed to pipe stderr to child process")
-        })
-    });
-
-    // Since we cannot have scoped async tasks here, and we borrow the capture
-    // sections, we'll handle stdout in this main task
     if capture {
-        let child_stdout = child
-            .stdout
-            .take()
-            .expect("Child process should have stdout piped");
-
-        if !captures.is_empty() {
-            let buf_stdout = tokio::io::BufReader::new(child_stdout);
-            tokio::select! {
-                res = handle_stdout_async(buf_stdout, captures) => res?,
-                _ = shutdown.cancelled() => {}
-            }
-        } else {
-            let mut child_stdout = child_stdout;
-            let mut proc_stdout = tokio::io::stdout();
-            tokio::select! {
-                res = tokio::io::copy(&mut child_stdout, &mut proc_stdout) => { res?; }
-                _ = shutdown.cancelled() => {}
-            }
+        let stdout = tokio::io::BufReader::new(child.stdout.take().expect("piped stdout"));
+        let stderr = tokio::io::BufReader::new(child.stderr.take().expect("piped stderr"));
+        let drain_stdout = handle_output_async(stdout, stdout_sections, tokio::io::stdout());
+        let drain_stderr = handle_output_async(stderr, stderr_sections, stderr_output);
+        tokio::select! {
+            result = async { tokio::try_join!(drain_stdout, drain_stderr) } => { result?; }
+            _ = shutdown.cancelled() => {}
         }
     }
 
@@ -213,14 +177,7 @@ pub(crate) async fn run<'a>(
         post_stdout_wait_duration_ms = post_stdout_wait_start.elapsed().as_secs_f64() * 1000.0,
         "child_process_finished"
     );
-    let status = status.context("Failed to wait for child process")?;
-
-    if let Some(task) = stderr_pipe_task {
-        task.await
-            .expect("Failed to pipe stderr to child process")?;
-    }
-
-    Ok(status)
+    status.context("Failed to wait for child process")
 }
 
 #[cfg(windows)]

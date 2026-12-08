@@ -1,56 +1,79 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use fs4::fs_std::FileExt;
+use crate::{constants::MOON_LOCK, user_log::UserLog};
 
-use crate::constants::MOON_LOCK;
-
-pub struct FileLock {
-    _file: std::fs::File,
+/// Lock a directory through its stable `.moon-lock` file.
+///
+/// Reports contention through `user_log` only after one second of waiting.
+pub fn lock_directory(
+    path: &std::path::Path,
+    user_log: &UserLog,
+) -> std::io::Result<std::fs::File> {
+    acquire(&path.join(MOON_LOCK), user_log)
 }
 
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        fs4::fs_std::FileExt::unlock(&self._file).unwrap();
-    }
+/// Lock a file through an adjacent `<filename>.lock` file.
+///
+/// Reports contention through `user_log` only after one second of waiting.
+pub fn lock_file(path: &std::path::Path, user_log: &UserLog) -> std::io::Result<std::fs::File> {
+    let mut lock_path = path.as_os_str().to_os_string();
+    lock_path.push(".lock");
+    acquire(std::path::Path::new(&lock_path), user_log)
 }
 
-impl FileLock {
-    pub fn lock(path: &std::path::Path) -> std::io::Result<Self> {
-        Self::lock_with_verbosity(path, true)
-    }
-
-    pub fn lock_with_verbosity(path: &std::path::Path, verbose: bool) -> std::io::Result<Self> {
-        let file = std::fs::File::create(path.join(MOON_LOCK))?;
-        match file.try_lock_exclusive() {
-            Ok(_) => Ok(FileLock { _file: file }),
-            Err(_) => {
-                if verbose {
-                    #[cfg(not(test))]
-                    eprintln!(
-                        "Blocking waiting for file lock {} ...",
-                        path.join(MOON_LOCK).display()
-                    );
-                }
-                file.lock_exclusive()
-                    .map_err(|e| std::io::Error::new(e.kind(), "failed to lock target dir"))?;
-                Ok(FileLock { _file: file })
-            }
+/// Acquire an advisory lock and return its stable lock file as the guard.
+///
+/// Keep the returned file alive for the required lock lifetime. Lock files
+/// must remain on disk after unlocking: removing one can let waiters on the old
+/// file and newcomers on its replacement hold the same logical lock
+/// simultaneously.
+fn acquire(path: &std::path::Path, user_log: &UserLog) -> std::io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let (acquired, wait) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    if matches!(
+                        wait.recv_timeout(std::time::Duration::from_secs(1)),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        user_log.status(format!(
+                            "Blocking waiting for file lock {} ...",
+                            path.display()
+                        ));
+                    }
+                });
+                let result = file.lock().map_err(|error| {
+                    std::io::Error::new(error.kind(), "failed to acquire file lock")
+                });
+                let _ = acquired.send(());
+                result
+            })?;
+            Ok(file)
         }
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
     }
 }

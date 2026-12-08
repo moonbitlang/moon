@@ -1,25 +1,26 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! Moonrun-owned async wasm host state.
+//! Moonrun-owned async domain state.
 //!
-//! This module owns one V8 host instance's runtime state: the Handle table, host
-//! workers, guest memory helpers, and host poll instances.
+//! This module owns async resources and operations for one run: Handle-indexed
+//! resources, workers, jobs, and poll instances. Wasm runtime adapter concerns such
+//! as V8 callbacks and guest-memory access live in `async_api` and `v8`.
 //!
 //! Native async multiplexes pollable IO through epoll, kqueue, or IOCP, with
 //! thread-pool completions as one registered event
@@ -27,29 +28,36 @@
 //! scheduling and Rust owns the OS poller behind opaque poll handles.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
-#[cfg(unix)]
 use std::ffi::OsString;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(all(windows, test))]
+use std::os::windows::io::AsRawHandle;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use slotmap::{Key, KeyData};
+
+use crate::filesystem::HostFs;
+use crate::filesystem::RawFile as RawFd;
+use crate::guest_memory::{GuestMemory, GuestMemoryError};
+use crate::network::HostNetwork;
 #[cfg(windows)]
-use std::os::windows::io::{AsRawHandle, AsRawSocket, RawHandle};
-use std::sync::{Arc, Mutex, mpsc};
-
-use slotmap::{Key, KeyData, SecondaryMap, SlotMap, new_key_type};
-
-use crate::async_policy::{AsyncPolicy, RuntimePathBase};
+use crate::poll;
+use crate::poll::PollTable;
+use crate::process::{HostProcess, ProcessInputs};
+use crate::resource::{Resource, ResourceClass, ResourcePublication, ResourceRef};
+use crate::run_signal::SignalReceiver;
+use crate::run_termination::TerminationRequest;
+pub(crate) use crate::runtime::HostKey as HandleKey;
+use crate::runtime::{Env, Handles, HostKeys, HostResourceKind as HandleKind, Stdio, StdioStream};
 #[cfg(unix)]
-use crate::async_sys::internal::event_loop::ThreadPoolCompletionNotifier;
-use crate::async_sys::internal::event_loop::{
-    poll::{self, PollInstance},
-    thread_pool::{
-        self, HostHandle, HostWorkerHandle, HostWorkerJob, Job, JobPayload, OpenJobResource,
-        Resource, ResourceClass, ResourceRef, ResourceTable, WorkerCompletionId,
-    },
+use crate::thread_pool::ThreadPoolCompletionNotifier;
+use crate::thread_pool::{
+    self, HostHandle, InstanceWorkers, Job, JobPayload, WorkerCompletionDestination,
+    WorkerCompletionId, WorkerJob,
 };
-use crate::async_sys::internal::fd_util::stub::RawFd;
-use crate::async_sys::socket::RawSocket;
+use crate::tls::HostTls;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 compile_error!("moonrun async wasm host currently supports only Linux, macOS, and Windows hosts");
@@ -57,7 +65,13 @@ compile_error!("moonrun async wasm host currently supports only Linux, macOS, an
 #[cfg(not(target_endian = "little"))]
 compile_error!("moonrun async wasm host requires little-endian host memory");
 
-pub(crate) mod tls;
+pub(crate) mod buffers;
+use buffers::Buffers;
+
+#[cfg(windows)]
+mod windows_io;
+#[cfg(windows)]
+use windows_io::IoResultTable;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AsyncHostError {
@@ -70,54 +84,6 @@ pub(crate) enum AsyncHostError {
 }
 
 pub(crate) type AsyncHostResult<T> = Result<T, AsyncHostError>;
-pub(crate) const INVALID_HOST_HANDLE: u64 = 0;
-pub(crate) const CHECK_FD_LEAK_ENV: &str = "MOONBIT_ASYNC_CHECK_FD_LEAK";
-
-enum HostCBuffer {
-    Available(Box<[u8]>),
-    // A readdir Job temporarily owns the buffer. Keeping the slot reserved
-    // prevents guest calls from racing the worker without sharing the bytes.
-    Leased,
-}
-
-#[derive(Debug)]
-pub(crate) struct CBufferLease {
-    key: HandleKey,
-    buffer: Box<[u8]>,
-}
-
-impl CBufferLease {
-    fn new(key: HandleKey, buffer: Box<[u8]>) -> Self {
-        Self { key, buffer }
-    }
-
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
-        &mut self.buffer
-    }
-
-    fn into_parts(self) -> (HandleKey, Box<[u8]>) {
-        (self.key, self.buffer)
-    }
-}
-#[cfg(unix)]
-type HostProcessArgv = Vec<Option<OsString>>;
-#[cfg(unix)]
-type HostProcessEnv = Vec<Option<OsString>>;
-#[cfg(windows)]
-type HostProcessEnv = Vec<u16>;
-
-#[derive(Default)]
-struct ProcessPolicyState {
-    // PID authority and stable-handle provenance must change atomically.
-    inner: Mutex<ProcessPolicyStateInner>,
-}
-
-#[derive(Default)]
-struct ProcessPolicyStateInner {
-    owned_child_pids: HashSet<i32>,
-    process_handle_pids: HashMap<HostHandle, i32>,
-}
-
 #[cfg(unix)]
 mod native_errno {
     pub(crate) const BADF: i32 = libc::EBADF;
@@ -154,58 +120,28 @@ impl AsyncHostError {
     }
 }
 
-pub(crate) trait GuestMemory {
-    fn bytes(&self) -> &[u8];
-
-    fn bytes_mut(&mut self) -> &mut [u8];
-
-    fn read_exact(&self, offset: i32, len: i32) -> AsyncHostResult<&[u8]> {
-        let (offset, end) = guest_bounds(offset, len)?;
-        self.bytes().get(offset..end).ok_or(AsyncHostError::Fault)
+impl From<std::io::Error> for AsyncHostError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Native(error.raw_os_error().unwrap_or(native_errno::INVAL))
     }
+}
 
-    fn read_exact_mut(&mut self, offset: i32, len: i32) -> AsyncHostResult<&mut [u8]> {
-        let (offset, end) = guest_bounds(offset, len)?;
-        self.bytes_mut()
-            .get_mut(offset..end)
-            .ok_or(AsyncHostError::Fault)
-    }
-
-    fn write_exact(&mut self, offset: i32, data: &[u8]) -> AsyncHostResult<()> {
-        let len = i32::try_from(data.len()).map_err(|_| AsyncHostError::Fault)?;
-        let dst = self.read_exact_mut(offset, len)?;
-        dst.copy_from_slice(data);
-        Ok(())
-    }
-
-    fn write_with_capacity(
-        &mut self,
-        offset: i32,
-        capacity: i32,
-        data: &[u8],
-    ) -> AsyncHostResult<()> {
-        let data_len = i32::try_from(data.len()).map_err(|_| AsyncHostError::Fault)?;
-        if data_len > capacity {
-            return Err(AsyncHostError::Fault);
+impl From<crate::filesystem::FsError> for AsyncHostError {
+    fn from(error: crate::filesystem::FsError) -> Self {
+        match error {
+            crate::filesystem::FsError::Denied => Self::PermissionDenied,
+            crate::filesystem::FsError::Io(error) => error.into(),
         }
-        let dst = self.read_exact_mut(offset, capacity)?;
-        dst[..data.len()].copy_from_slice(data);
-        Ok(())
-    }
-
-    fn write_u64_le(&mut self, offset: i32, value: u64) -> AsyncHostResult<()> {
-        self.write_exact(offset, &value.to_le_bytes())
     }
 }
 
-fn guest_bounds(offset: i32, len: i32) -> AsyncHostResult<(usize, usize)> {
-    let offset = usize::try_from(offset).map_err(|_| AsyncHostError::Fault)?;
-    let len = usize::try_from(len).map_err(|_| AsyncHostError::Fault)?;
-    let end = offset.checked_add(len).ok_or(AsyncHostError::Fault)?;
-    Ok((offset, end))
+impl From<GuestMemoryError> for AsyncHostError {
+    fn from(_error: GuestMemoryError) -> Self {
+        Self::Fault
+    }
 }
 
-pub(crate) fn read_u16(memory: &[u8], offset: i32, len: i32) -> AsyncHostResult<Vec<u16>> {
+pub(crate) fn read_u16(memory: &[u8], offset: u32, len: u32) -> AsyncHostResult<Vec<u16>> {
     let len = usize::try_from(len).map_err(|_| AsyncHostError::Fault)?;
     let (offset, end) = u16_bounds(memory.len(), offset, len)?;
     Ok(memory[offset..end]
@@ -214,7 +150,7 @@ pub(crate) fn read_u16(memory: &[u8], offset: i32, len: i32) -> AsyncHostResult<
         .collect())
 }
 
-pub(crate) fn write_u16(memory: &mut [u8], offset: i32, data: &[u16]) -> AsyncHostResult<()> {
+pub(crate) fn write_u16(memory: &mut [u8], offset: u32, data: &[u16]) -> AsyncHostResult<()> {
     let (offset, end) = u16_bounds(memory.len(), offset, data.len())?;
     for (dst, value) in memory[offset..end]
         .chunks_exact_mut(std::mem::size_of::<u16>())
@@ -225,7 +161,7 @@ pub(crate) fn write_u16(memory: &mut [u8], offset: i32, data: &[u16]) -> AsyncHo
     Ok(())
 }
 
-fn u16_bounds(memory_len: usize, offset: i32, len: usize) -> AsyncHostResult<(usize, usize)> {
+fn u16_bounds(memory_len: usize, offset: u32, len: usize) -> AsyncHostResult<(usize, usize)> {
     let offset = usize::try_from(offset).map_err(|_| AsyncHostError::Fault)?;
     if len != 0 && offset % std::mem::align_of::<u16>() != 0 {
         return Err(AsyncHostError::Fault);
@@ -240,162 +176,59 @@ fn u16_bounds(memory_len: usize, offset: i32, len: usize) -> AsyncHostResult<(us
     Ok((offset, end))
 }
 
-impl GuestMemory for [u8] {
-    fn bytes(&self) -> &[u8] {
-        self
-    }
-
-    fn bytes_mut(&mut self) -> &mut [u8] {
-        self
-    }
-}
-
-impl<const N: usize> GuestMemory for [u8; N] {
-    fn bytes(&self) -> &[u8] {
-        self.as_slice()
-    }
-
-    fn bytes_mut(&mut self) -> &mut [u8] {
-        self.as_mut_slice()
-    }
-}
-
-new_key_type! {
-    pub(crate) struct HandleKey;
-}
-
-#[derive(Debug)]
-struct HostAddrInfo {
-    addr: Box<[u8]>,
-    next: Option<HostHandle>,
-}
-
 const STDIN_ID: i32 = 0;
 const STDOUT_ID: i32 = 1;
 const STDERR_ID: i32 = 2;
-
-#[cfg(windows)]
-const WINDOWS_STDIO_IDS: [u32; 3] = [
-    windows_sys::Win32::System::Console::STD_INPUT_HANDLE,
-    windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE,
-    windows_sys::Win32::System::Console::STD_ERROR_HANDLE,
-];
-
-#[cfg(unix)]
-const STDIO_IDS: [i32; 3] = [STDIN_ID, STDOUT_ID, STDERR_ID];
-
-#[repr(usize)]
-#[derive(Clone, Copy)]
-enum Stdio {
-    Stdin,
-    Stdout,
-    Stderr,
-}
 
 fn handle_from_key(key: HandleKey) -> HostHandle {
     key.data().as_ffi()
 }
 
-fn key_from_handle(handle: u64) -> HandleKey {
+/// Decode an untrusted Handle; the owning table validates the resulting key.
+fn key_from_handle(handle: HostHandle) -> HandleKey {
     KeyData::from_ffi(handle).into()
 }
 
-#[cfg(unix)]
-fn error_message_buffer(message: String) -> Box<[u8]> {
-    let mut bytes = message.into_bytes();
-    bytes.push(0);
-    bytes.into_boxed_slice()
-}
-
-#[cfg(windows)]
-fn error_message_buffer(message: String) -> Box<[u8]> {
-    let mut bytes = Vec::with_capacity((message.len() + 1) * std::mem::size_of::<u16>());
-    for unit in message.encode_utf16() {
-        bytes.extend_from_slice(&unit.to_le_bytes());
-    }
-    bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.into_boxed_slice()
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HandleKind {
-    Resource,
-    Job,
-    Poll,
-    Worker,
-    CBuffer,
-    #[cfg(unix)]
-    ProcessArgv,
-    ProcessEnv,
-    AddrInfo,
-    TlsConnection,
-    #[cfg(windows)]
-    IoResult,
-}
-
-struct HandleTable {
-    handles: SlotMap<HandleKey, HandleKind>,
-    resources: SecondaryMap<HandleKey, ResourceRef>,
+struct ResourceHandles {
+    resources: Handles<ResourceRef>,
     invalid_resource: HandleKey,
     stdio_resources: [HandleKey; 3],
 }
 
-impl Default for HandleTable {
-    fn default() -> Self {
-        let mut handles = SlotMap::with_key();
-        let mut resources = SecondaryMap::new();
+impl ResourceHandles {
+    fn new(keys: Rc<RefCell<HostKeys>>, stdio_raw_handles: [Option<RawFd>; 3]) -> Self {
+        let mut resources = Handles::new(keys, HandleKind::Resource);
+        let invalid_resource = resources.insert(Arc::new(Resource::invalid()));
 
-        let invalid_resource = handles.insert(HandleKind::Resource);
-        resources.insert(invalid_resource, Arc::new(Resource::invalid()));
-
-        #[cfg(unix)]
-        let stdio_resources = STDIO_IDS.map(|id| {
-            let key = handles.insert(HandleKind::Resource);
-            resources.insert(key, Arc::new(Resource::stdio_file(id)));
-            key
-        });
-
-        #[cfg(windows)]
-        let stdio_resources = {
-            use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-            use windows_sys::Win32::System::Console::GetStdHandle;
-
-            let mut keys = [invalid_resource; 3];
-            let mut raws = [0isize; 3];
-            for (index, id) in WINDOWS_STDIO_IDS.iter().enumerate() {
-                let handle = unsafe { GetStdHandle(*id) };
-                if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-                    continue;
-                }
-                let raw = handle as isize;
-                if let Some(prev) = (0..index).find(|prev| raws[*prev] == raw) {
-                    keys[index] = keys[prev];
-                    continue;
-                }
-                let key = handles.insert(HandleKind::Resource);
-                resources.insert(key, Arc::new(Resource::stdio_file(handle)));
-                keys[index] = key;
-                raws[index] = raw;
+        let mut stdio_resources = [invalid_resource; 3];
+        for (index, raw) in stdio_raw_handles.iter().enumerate() {
+            let Some(raw) = raw else {
+                continue;
+            };
+            if let Some(previous) = stdio_raw_handles[..index]
+                .iter()
+                .position(|previous| previous.as_ref() == Some(raw))
+            {
+                stdio_resources[index] = stdio_resources[previous];
+            } else {
+                let key = resources.insert(Arc::new(Resource::stdio_file(*raw)));
+                stdio_resources[index] = key;
             }
-            keys
-        };
+        }
 
         Self {
-            handles,
             resources,
             invalid_resource,
             stdio_resources,
         }
     }
-}
 
-impl HandleTable {
     fn invalid_fd(&self) -> HostHandle {
         handle_from_key(self.invalid_resource)
     }
 
     fn resource_ref(&self, handle: HostHandle) -> AsyncHostResult<&ResourceRef> {
-        let key = self.key(handle, HandleKind::Resource)?;
+        let key = key_from_handle(handle);
         let resource = self.resources.get(key).ok_or(AsyncHostError::Badf)?;
         if resource.is_invalid() {
             return Err(AsyncHostError::Badf);
@@ -414,14 +247,6 @@ impl HandleTable {
     ) -> AsyncHostResult<&Resource> {
         let resource = self.resource(handle)?;
         if resource.resource_class() != class {
-            return Err(AsyncHostError::Inval);
-        }
-        Ok(resource)
-    }
-
-    fn socket(&self, handle: HostHandle) -> AsyncHostResult<&Resource> {
-        let resource = self.resource(handle)?;
-        if !resource.resource_class().is_socket() {
             return Err(AsyncHostError::Inval);
         }
         Ok(resource)
@@ -452,112 +277,16 @@ impl HandleTable {
     }
 
     fn remove_resource(&mut self, handle: HostHandle) -> AsyncHostResult<ResourceRef> {
-        let key = self.key(handle, HandleKind::Resource)?;
+        let key = key_from_handle(handle);
         if key == self.invalid_resource || self.stdio_resources.contains(&key) {
             return Err(AsyncHostError::Badf);
         }
-        self.handles.remove(key).ok_or(AsyncHostError::Badf)?;
         self.resources.remove(key).ok_or(AsyncHostError::Badf)
     }
 
     fn insert_resource(&mut self, resource: Resource) -> HostHandle {
-        let key = self.handles.insert(HandleKind::Resource);
-        self.resources.insert(key, Arc::new(resource));
+        let key = self.resources.insert(Arc::new(resource));
         handle_from_key(key)
-    }
-
-    fn insert(&mut self, kind: HandleKind) -> HandleKey {
-        self.handles.insert(kind)
-    }
-
-    fn job(&self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.key(handle, HandleKind::Job)
-    }
-
-    fn remove_job_key(&mut self, key: HandleKey) {
-        let removed = self.handles.remove(key);
-        debug_assert!(
-            matches!(removed, Some(HandleKind::Job)),
-            "validated Job Handle must remain reserved until removal"
-        );
-    }
-
-    fn poll(&self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.key(handle, HandleKind::Poll)
-    }
-
-    fn remove_poll(&mut self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.remove(handle, HandleKind::Poll)
-    }
-
-    fn worker(&self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.key(handle, HandleKind::Worker)
-    }
-
-    fn remove_worker(&mut self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.remove(handle, HandleKind::Worker)
-    }
-
-    fn remove_worker_key(&mut self, worker_key: HandleKey) {
-        if self
-            .handles
-            .get(worker_key)
-            .is_some_and(|kind| *kind == HandleKind::Worker)
-        {
-            self.handles.remove(worker_key);
-        }
-    }
-
-    fn c_buffer(&self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.key(handle, HandleKind::CBuffer)
-    }
-
-    fn remove_c_buffer(&mut self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.remove(handle, HandleKind::CBuffer)
-    }
-
-    #[cfg(unix)]
-    fn process_argv(&self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.key(handle, HandleKind::ProcessArgv)
-    }
-
-    #[cfg(unix)]
-    fn remove_process_argv(&mut self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.remove(handle, HandleKind::ProcessArgv)
-    }
-
-    fn process_env(&self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.key(handle, HandleKind::ProcessEnv)
-    }
-
-    fn remove_process_env(&mut self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.remove(handle, HandleKind::ProcessEnv)
-    }
-
-    fn addrinfo(&self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.key(handle, HandleKind::AddrInfo)
-    }
-
-    fn remove_addrinfo(&mut self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.remove(handle, HandleKind::AddrInfo)
-    }
-
-    fn tls_connection(&self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.key(handle, HandleKind::TlsConnection)
-    }
-
-    fn remove_tls_connection(&mut self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.remove(handle, HandleKind::TlsConnection)
-    }
-
-    #[cfg(windows)]
-    fn io_result(&self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.key(handle, HandleKind::IoResult)
-    }
-
-    #[cfg(windows)]
-    fn remove_io_result(&mut self, handle: HostHandle) -> AsyncHostResult<HandleKey> {
-        self.remove(handle, HandleKind::IoResult)
     }
 
     fn resource_count_excluding_reserved(&self) -> usize {
@@ -571,42 +300,20 @@ impl HandleTable {
             .count()
     }
 
-    fn handle_count_excluding_reserved(&self) -> usize {
-        self.handles
-            .iter()
-            .filter(|(key, kind)| {
-                if *key == self.invalid_resource || self.stdio_resources.contains(key) {
-                    return false;
-                }
-                match kind {
-                    HandleKind::Resource => self
-                        .resources
-                        .get(*key)
-                        .is_some_and(|resource| !resource.is_invalid()),
-                    _ => true,
-                }
-            })
-            .count()
-    }
-
-    fn key(&self, handle: HostHandle, expected: HandleKind) -> AsyncHostResult<HandleKey> {
-        let key = key_from_handle(handle);
-        match self.handles.get(key) {
-            Some(kind) if *kind == expected => Ok(key),
-            _ => Err(AsyncHostError::Badf),
+    fn leak_summary(&self) -> Option<String> {
+        let mut leaks = Vec::new();
+        if !self
+            .resources
+            .get(self.invalid_resource)
+            .is_some_and(|resource| resource.is_invalid())
+        {
+            leaks.push("invalid_resource=invalid".to_string());
         }
-    }
-
-    fn remove(&mut self, handle: HostHandle, expected: HandleKind) -> AsyncHostResult<HandleKey> {
-        let key = self.key(handle, expected)?;
-        self.handles.remove(key).ok_or(AsyncHostError::Badf)?;
-        Ok(key)
-    }
-}
-
-impl ResourceTable for HandleTable {
-    fn insert_file(&mut self, file: RawFd) -> AsyncHostResult<u64> {
-        Ok(self.insert_resource(Resource::new(file)))
+        let resources = self.resource_count_excluding_reserved();
+        if resources != 0 {
+            leaks.push(format!("resources={resources}"));
+        }
+        (!leaks.is_empty()).then(|| leaks.join(", "))
     }
 }
 
@@ -620,20 +327,18 @@ enum HostJobState {
 }
 
 struct JobTable {
-    jobs: SecondaryMap<HandleKey, HostJobState>,
-}
-
-impl Default for JobTable {
-    fn default() -> Self {
-        Self {
-            jobs: SecondaryMap::new(),
-        }
-    }
+    jobs: Handles<HostJobState>,
 }
 
 impl JobTable {
-    fn insert_job(&mut self, key: HandleKey, job: Job) {
-        self.jobs.insert(key, HostJobState::Ready(job));
+    fn new(keys: Rc<RefCell<HostKeys>>) -> Self {
+        Self {
+            jobs: Handles::new(keys, HandleKind::Job),
+        }
+    }
+
+    fn insert_job(&mut self, job: Job) -> HandleKey {
+        self.jobs.insert(HostJobState::Ready(job))
     }
 
     fn visible_job(&self, key: HandleKey) -> AsyncHostResult<&Job> {
@@ -646,6 +351,13 @@ impl JobTable {
     fn visible_job_mut(&mut self, key: HandleKey) -> AsyncHostResult<&mut Job> {
         match self.jobs.get_mut(key) {
             Some(HostJobState::Ready(job) | HostJobState::ResultReady(job)) => Ok(job),
+            _ => Err(AsyncHostError::Badf),
+        }
+    }
+
+    fn ready_job_mut(&mut self, key: HandleKey) -> AsyncHostResult<&mut Job> {
+        match self.jobs.get_mut(key) {
+            Some(HostJobState::Ready(job)) => Ok(job),
             _ => Err(AsyncHostError::Badf),
         }
     }
@@ -692,578 +404,88 @@ impl JobTable {
     }
 }
 
-struct PollTable {
-    polls: SecondaryMap<HandleKey, HostPoll>,
-    current_event_poll: Option<HandleKey>,
-}
-
-impl Default for PollTable {
-    fn default() -> Self {
-        Self {
-            polls: SecondaryMap::new(),
-            current_event_poll: None,
-        }
-    }
-}
-
-#[derive(Default)]
-struct ThreadPoolCompletions {
-    #[cfg(unix)]
-    notifier: Option<Arc<ThreadPoolCompletionNotifier>>,
-    #[cfg(unix)]
-    source: Option<HostHandle>,
-    #[cfg(unix)]
-    old_signal_mask: Option<libc::sigset_t>,
-    #[cfg(windows)]
-    target: Option<ThreadPoolCompletionTarget>,
-}
-
-#[cfg(unix)]
-struct ThreadPoolSignalMaskGuard {
-    old: Option<libc::sigset_t>,
-}
-
-#[cfg(unix)]
-impl ThreadPoolSignalMaskGuard {
-    fn new(old: libc::sigset_t) -> Self {
-        Self { old: Some(old) }
-    }
-
-    fn commit(mut self) -> libc::sigset_t {
-        self.old.take().unwrap()
-    }
-}
-
-#[cfg(unix)]
-impl Drop for ThreadPoolSignalMaskGuard {
-    fn drop(&mut self) {
-        if let Some(old) = self.old.take() {
-            let _ = crate::async_sys::signal::restore_thread_pool_signal_mask(&old);
-        }
-    }
-}
-
-#[cfg(windows)]
-struct IoResultTable {
-    io_results: SecondaryMap<HandleKey, Box<HostIoResult>>,
-    io_results_by_overlapped: HashMap<OverlappedAddr, HostHandle>,
-}
-
-#[cfg(windows)]
-impl Default for IoResultTable {
-    fn default() -> Self {
-        Self {
-            io_results: SecondaryMap::new(),
-            io_results_by_overlapped: HashMap::new(),
-        }
-    }
-}
-
-#[cfg(windows)]
-impl IoResultTable {
-    fn has_pending_io_for_resource(&self, file: &Resource) -> bool {
-        self.io_results
-            .values()
-            .any(|result| result.protects_pending_resource(file))
-    }
-}
-
-#[cfg(windows)]
-#[derive(Debug, Clone)]
-struct ThreadPoolCompletionTarget {
+// One registration binds the owning Poll and platform completion state.
+// Unix signal-mask ownership lasts until this registration is removed.
+struct ThreadPoolRegistration {
     poll: HandleKey,
+    #[cfg(unix)]
+    notifier: Arc<ThreadPoolCompletionNotifier>,
+    #[cfg(unix)]
+    source: HostHandle,
+    #[cfg(unix)]
+    signal_mask: thread_pool::SignalMask,
+    #[cfg(windows)]
     port: poll::CompletionPort,
-}
-
-#[cfg(windows)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct OverlappedAddr(usize);
-
-#[cfg(windows)]
-impl OverlappedAddr {
-    fn from_ptr(ptr: *mut windows_sys::Win32::System::IO::OVERLAPPED) -> Self {
-        Self(ptr as usize)
-    }
-}
-
-#[derive(Debug)]
-struct HostPoll {
-    instance: PollInstance,
-    #[cfg(unix)]
-    registered_fds: HashSet<RawFd>,
-    #[cfg(unix)]
-    completion_notifier: Option<Arc<ThreadPoolCompletionNotifier>>,
-}
-
-#[cfg(windows)]
-const IO_RESULT_READ_EVENT: i32 = 1;
-
-#[cfg(windows)]
-const IO_RESULT_WRITE_EVENT: i32 = 2;
-
-#[cfg(windows)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HostIoKind {
-    File,
-    Socket,
-    SocketWithAddr,
-    Connect,
-    Accept,
-}
-
-#[cfg(windows)]
-impl HostIoKind {
-    fn resource_ref(
-        self,
-        handles: &HandleTable,
-        handle: HostHandle,
-    ) -> AsyncHostResult<&ResourceRef> {
-        let resource = handles.resource_ref(handle)?;
-        let class = resource.resource_class();
-        match self {
-            Self::File if class == ResourceClass::File => Ok(resource),
-            Self::Socket if class.is_socket() => Ok(resource),
-            Self::SocketWithAddr if class == ResourceClass::UdpSocket => Ok(resource),
-            _ => Err(AsyncHostError::Inval),
-        }
-    }
-}
-
-#[cfg(windows)]
-struct HostIoResult {
-    overlapped: windows_sys::Win32::System::IO::OVERLAPPED,
-    kind: HostIoKind,
-    event: i32,
-    // Native async retains MoonBit objects until free_io_result. The wasm host
-    // cannot retain guest pointers, so IOResults keep only host-owned buffers:
-    // read constructors allocate output capacity, and write constructors copy
-    // the input payload before any overlapped operation can outlive the import.
-    buffer: Vec<u8>,
-    socket_flags: u32,
-    addr_buffer: Vec<u8>,
-    // WSARecvFrom may complete asynchronously and write through lpFromlen later.
-    // Keep that storage with the overlapped result, not on the submitter stack.
-    addr_len: i32,
-    accept_buffer: Vec<u8>,
-    accept_bytes_received: u32,
-    pending_resource: Option<ResourceRef>,
-    // AcceptEx submits one overlapped operation with both the listening socket
-    // and a pre-created accepted socket. Cancel/status use pending_resource, but
-    // close protection must cover the accepted socket as well until completion.
-    extra_pending_close_resource: Option<ResourceRef>,
-}
-
-#[cfg(windows)]
-impl HostIoResult {
-    fn zeroed_overlapped() -> windows_sys::Win32::System::IO::OVERLAPPED {
-        let overlapped =
-            std::mem::MaybeUninit::<windows_sys::Win32::System::IO::OVERLAPPED>::zeroed();
-        unsafe { overlapped.assume_init() }
-    }
-
-    fn for_file_read(len: i32, position: i64) -> AsyncHostResult<Self> {
-        let buffer = vec![0; usize::try_from(len).map_err(|_| AsyncHostError::Fault)?];
-        Ok(Self::for_file(IO_RESULT_READ_EVENT, buffer, position))
-    }
-
-    fn for_file_write(buffer: Vec<u8>, position: i64) -> Self {
-        Self::for_file(IO_RESULT_WRITE_EVENT, buffer, position)
-    }
-
-    fn for_file(event: i32, buffer: Vec<u8>, position: i64) -> Self {
-        let mut overlapped = Self::zeroed_overlapped();
-        overlapped.Anonymous.Anonymous.Offset = position as u32;
-        overlapped.Anonymous.Anonymous.OffsetHigh = (position >> 32) as u32;
-        Self {
-            overlapped,
-            kind: HostIoKind::File,
-            event,
-            buffer,
-            socket_flags: 0,
-            addr_buffer: Vec::new(),
-            addr_len: 0,
-            accept_buffer: Vec::new(),
-            accept_bytes_received: 0,
-            pending_resource: None,
-            extra_pending_close_resource: None,
-        }
-    }
-
-    fn for_socket_read(len: i32, flags: i32) -> AsyncHostResult<Self> {
-        let buffer = vec![0; usize::try_from(len).map_err(|_| AsyncHostError::Fault)?];
-        Ok(Self::for_socket(IO_RESULT_READ_EVENT, buffer, flags))
-    }
-
-    fn for_socket_write(buffer: Vec<u8>, flags: i32) -> Self {
-        Self::for_socket(IO_RESULT_WRITE_EVENT, buffer, flags)
-    }
-
-    fn for_socket(event: i32, buffer: Vec<u8>, flags: i32) -> Self {
-        Self {
-            overlapped: Self::zeroed_overlapped(),
-            kind: HostIoKind::Socket,
-            event,
-            buffer,
-            socket_flags: flags as u32,
-            addr_buffer: Vec::new(),
-            addr_len: 0,
-            accept_buffer: Vec::new(),
-            accept_bytes_received: 0,
-            pending_resource: None,
-            extra_pending_close_resource: None,
-        }
-    }
-
-    fn for_socket_with_addr_read(
-        len: i32,
-        flags: i32,
-        addr_buffer: Vec<u8>,
-    ) -> AsyncHostResult<Self> {
-        let buffer = vec![0; usize::try_from(len).map_err(|_| AsyncHostError::Fault)?];
-        Self::for_socket_with_addr(IO_RESULT_READ_EVENT, buffer, flags, addr_buffer)
-    }
-
-    fn for_socket_with_addr_write(
-        buffer: Vec<u8>,
-        flags: i32,
-        addr_buffer: Vec<u8>,
-    ) -> AsyncHostResult<Self> {
-        Self::for_socket_with_addr(IO_RESULT_WRITE_EVENT, buffer, flags, addr_buffer)
-    }
-
-    fn for_socket_with_addr(
-        event: i32,
-        buffer: Vec<u8>,
-        flags: i32,
-        addr_buffer: Vec<u8>,
-    ) -> AsyncHostResult<Self> {
-        let addr_len = i32::try_from(addr_buffer.len()).map_err(|_| AsyncHostError::Fault)?;
-        Ok(Self {
-            overlapped: Self::zeroed_overlapped(),
-            kind: HostIoKind::SocketWithAddr,
-            event,
-            buffer,
-            socket_flags: flags as u32,
-            addr_buffer,
-            addr_len,
-            accept_buffer: Vec::new(),
-            accept_bytes_received: 0,
-            pending_resource: None,
-            extra_pending_close_resource: None,
-        })
-    }
-
-    fn for_connect(addr_buffer: Vec<u8>) -> Self {
-        Self {
-            overlapped: Self::zeroed_overlapped(),
-            kind: HostIoKind::Connect,
-            event: IO_RESULT_WRITE_EVENT,
-            buffer: Vec::new(),
-            socket_flags: 0,
-            addr_buffer,
-            addr_len: 0,
-            accept_buffer: Vec::new(),
-            accept_bytes_received: 0,
-            pending_resource: None,
-            extra_pending_close_resource: None,
-        }
-    }
-
-    fn for_accept(addr_len: i32) -> AsyncHostResult<Self> {
-        let addr_len_usize = usize::try_from(addr_len).map_err(|_| AsyncHostError::Fault)?;
-        let accept_addr_len = addr_len_usize
-            .checked_add(16)
-            .ok_or(AsyncHostError::Fault)?;
-        let accept_buffer_len = accept_addr_len
-            .checked_mul(2)
-            .ok_or(AsyncHostError::Fault)?;
-        Ok(Self {
-            overlapped: Self::zeroed_overlapped(),
-            kind: HostIoKind::Accept,
-            event: IO_RESULT_READ_EVENT,
-            buffer: Vec::new(),
-            socket_flags: 0,
-            addr_buffer: Vec::new(),
-            addr_len,
-            accept_buffer: vec![0; accept_buffer_len],
-            accept_bytes_received: 0,
-            pending_resource: None,
-            extra_pending_close_resource: None,
-        })
-    }
-
-    fn overlapped_ptr(&mut self) -> *mut windows_sys::Win32::System::IO::OVERLAPPED {
-        &mut self.overlapped
-    }
-
-    fn overlapped_addr(&mut self) -> OverlappedAddr {
-        OverlappedAddr::from_ptr(self.overlapped_ptr())
-    }
-
-    fn validate_completed_read(&self) -> AsyncHostResult<()> {
-        if self.event != IO_RESULT_READ_EVENT {
-            return Err(AsyncHostError::Inval);
-        }
-        if self.is_pending() {
-            return Err(AsyncHostError::Inval);
-        }
-        Ok(())
-    }
-
-    fn copy_read_payload(
-        &self,
-        memory: &mut (impl GuestMemory + ?Sized),
-        dst: i32,
-        offset: i32,
-        len: i32,
-    ) -> AsyncHostResult<()> {
-        let dst_offset = dst.checked_add(offset).ok_or(AsyncHostError::Fault)?;
-        let bytes_transferred = usize::try_from(len).map_err(|_| AsyncHostError::Fault)?;
-        let data = self
-            .buffer
-            .get(..bytes_transferred)
-            .ok_or(AsyncHostError::Fault)?;
-        memory.write_exact(dst_offset, data)?;
-        Ok(())
-    }
-
-    fn copy_read_result(
-        &self,
-        memory: &mut (impl GuestMemory + ?Sized),
-        dst: i32,
-        offset: i32,
-        len: i32,
-    ) -> AsyncHostResult<()> {
-        self.validate_completed_read()?;
-        if self.kind == HostIoKind::SocketWithAddr {
-            return Err(AsyncHostError::Inval);
-        }
-        self.copy_read_payload(memory, dst, offset, len)
-    }
-
-    fn copy_read_result_with_addr(
-        &self,
-        memory: &mut (impl GuestMemory + ?Sized),
-        dst: i32,
-        offset: i32,
-        len: i32,
-        addr: i32,
-        addr_len: i32,
-    ) -> AsyncHostResult<()> {
-        self.validate_completed_read()?;
-        if self.kind != HostIoKind::SocketWithAddr {
-            return Err(AsyncHostError::Inval);
-        }
-        self.copy_read_payload(memory, dst, offset, len)?;
-        let actual_addr_len = usize::try_from(self.addr_len).map_err(|_| AsyncHostError::Fault)?;
-        let addr_data = self
-            .addr_buffer
-            .get(..actual_addr_len)
-            .ok_or(AsyncHostError::Fault)?;
-        memory.write_with_capacity(addr, addr_len, addr_data)
-    }
-
-    #[cfg(test)]
-    fn pending_resource_identity(&self) -> Option<isize> {
-        self.pending_resource
-            .as_ref()
-            .map(|file| file.raw_identity())
-    }
-
-    fn is_pending(&self) -> bool {
-        self.pending_resource.is_some() || self.extra_pending_close_resource.is_some()
-    }
-
-    fn protects_pending_resource(&self, file: &Resource) -> bool {
-        self.pending_resource
-            .as_ref()
-            .is_some_and(|pending| std::ptr::eq(pending.as_ref(), file))
-            || self
-                .extra_pending_close_resource
-                .as_ref()
-                .is_some_and(|pending| std::ptr::eq(pending.as_ref(), file))
-    }
-
-    fn mark_pending(&mut self, file: ResourceRef) -> AsyncHostResult<()> {
-        if self.is_pending() {
-            return Err(AsyncHostError::Inval);
-        }
-        self.pending_resource = Some(file);
-        Ok(())
-    }
-
-    fn mark_pending_with_close_guard(
-        &mut self,
-        file: ResourceRef,
-        close_guard: ResourceRef,
-    ) -> AsyncHostResult<()> {
-        self.mark_pending(file)?;
-        self.extra_pending_close_resource = Some(close_guard);
-        Ok(())
-    }
-
-    fn clear_pending(&mut self) {
-        self.pending_resource = None;
-        self.extra_pending_close_resource = None;
-    }
-
-    fn validate_pending_resource(&self, file: &Resource) -> AsyncHostResult<()> {
-        // The import boundary may receive malformed/stale fd handles. Validate
-        // before asserting the internal "pending operation uses submitter fd"
-        // invariant so debug builds do not panic on bad guest input.
-        if let Some(pending_resource) = &self.pending_resource
-            && !std::ptr::eq(pending_resource.as_ref(), file)
-        {
-            return Err(AsyncHostError::Badf);
-        }
-        debug_assert!(
-            match &self.pending_resource {
-                Some(pending_resource) => std::ptr::eq(pending_resource.as_ref(), file),
-                None => true,
-            },
-            "pending IO operation must use the submitting handle"
-        );
-        Ok(())
-    }
-
-    fn cancel_pending(&mut self) -> AsyncHostResult<i32> {
-        use windows_sys::Win32::Foundation::{ERROR_IO_INCOMPLETE, ERROR_NOT_FOUND};
-        use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult};
-
-        let Some(file) = &self.pending_resource else {
-            return Ok(0);
-        };
-        let raw_handle = raw_overlapped_handle(file)?;
-        let overlapped = self.overlapped_ptr();
-        if unsafe { CancelIoEx(raw_handle, overlapped) } == 0 {
-            let errno = last_errno();
-            if errno != ERROR_NOT_FOUND as i32 {
-                return Err(AsyncHostError::Native(errno));
-            }
-        }
-
-        let mut bytes_transferred = 0;
-        if unsafe { GetOverlappedResult(raw_handle, overlapped, &mut bytes_transferred, 0) } != 0 {
-            self.clear_pending();
-            return Ok(0);
-        }
-        let errno = last_errno();
-        if errno == ERROR_IO_INCOMPLETE as i32 {
-            // Native leaves the result pending here so MoonBit waits for the
-            // completion packet before freeing the IO result.
-            Ok(1)
-        } else {
-            self.clear_pending();
-            Ok(0)
-        }
-    }
-
-    fn cancel_and_drain_pending(&mut self) -> AsyncHostResult<()> {
-        use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
-        use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult};
-
-        let Some(file) = &self.pending_resource else {
-            return Ok(());
-        };
-        let raw_handle = raw_overlapped_handle(file)?;
-        let overlapped = self.overlapped_ptr();
-        if unsafe { CancelIoEx(raw_handle, overlapped) } == 0 {
-            let errno = last_errno();
-            if errno != ERROR_NOT_FOUND as i32 {
-                return Err(AsyncHostError::Native(errno));
-            }
-        }
-
-        let mut bytes_transferred = 0;
-        // With bWait=TRUE the operation has reached a final status when this
-        // returns, even if the final status is an error such as EOF or broken
-        // pipe. At that point the host no longer treats the result as pending.
-        let _ = unsafe { GetOverlappedResult(raw_handle, overlapped, &mut bytes_transferred, 1) };
-        self.clear_pending();
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
-impl Drop for HostIoResult {
-    fn drop(&mut self) {
-        let _ = self.cancel_and_drain_pending();
-    }
 }
 
 pub(crate) struct AsyncHost {
     // V8 enters this host synchronously on one thread. Cell and RefCell encode
     // that ownership; worker threads own their Jobs and return them through the
     // completion channel instead of sharing the host's tables.
-    policy: Arc<AsyncPolicy>,
+    filesystem: Arc<HostFs>,
+    network: HostNetwork,
     errno: Cell<i32>,
-    addr_infos: RefCell<SecondaryMap<HandleKey, HostAddrInfo>>,
-    c_buffers: RefCell<SecondaryMap<HandleKey, HostCBuffer>>,
+    buffers: Buffers,
+    process_inputs: ProcessInputs,
+    process: HostProcess,
     #[cfg(unix)]
-    process_argvs: RefCell<SecondaryMap<HandleKey, HostProcessArgv>>,
-    process_envs: RefCell<SecondaryMap<HandleKey, HostProcessEnv>>,
-    // The unrestricted path leaves this absent, avoiding registry allocation and locking.
-    process_policy_state: Option<Arc<ProcessPolicyState>>,
+    child_signal_mask: libc::sigset_t,
     #[cfg(windows)]
     io_results: RefCell<IoResultTable>,
     jobs: RefCell<JobTable>,
-    completed_job_sender: mpsc::Sender<thread_pool::HostWorkerJobResult>,
-    completed_job_receiver: mpsc::Receiver<thread_pool::HostWorkerJobResult>,
+    workers: InstanceWorkers,
     polls: RefCell<PollTable>,
-    thread_pool_completions: RefCell<ThreadPoolCompletions>,
-    handles: RefCell<HandleTable>,
-    tls_connections: RefCell<SecondaryMap<HandleKey, tls::TlsHandle>>,
-    tls_error: RefCell<Option<String>>,
-    workers: RefCell<SecondaryMap<HandleKey, HostWorkerHandle>>,
-}
-
-impl Default for AsyncHost {
-    fn default() -> Self {
-        Self::new(Arc::new(AsyncPolicy::allow_all()))
-    }
+    thread_pool_registration: RefCell<Option<ThreadPoolRegistration>>,
+    signals: SignalReceiver,
+    resources: RefCell<ResourceHandles>,
+    tls: HostTls,
 }
 
 impl AsyncHost {
-    pub(crate) fn new(policy: Arc<AsyncPolicy>) -> Self {
-        let process_policy_state = policy
-            .has_process_policy()
-            .then(|| Arc::new(ProcessPolicyState::default()));
-        let (completed_job_sender, completed_job_receiver) = mpsc::channel();
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        environment: Arc<Env>,
+        stdio: &Stdio,
+        filesystem: Arc<HostFs>,
+        network: HostNetwork,
+        process: HostProcess,
+        keys: Rc<RefCell<HostKeys>>,
+        signals: SignalReceiver,
+        #[cfg(unix)] child_signal_mask: libc::sigset_t,
+    ) -> Self {
         Self {
-            policy,
+            tls: HostTls::new(Arc::clone(&filesystem), keys.clone()),
+            filesystem,
+            network,
             errno: Cell::new(0),
-            addr_infos: RefCell::new(SecondaryMap::new()),
-            c_buffers: RefCell::new(SecondaryMap::new()),
+            buffers: Buffers::new(keys.clone()),
+            process_inputs: ProcessInputs::new(environment, keys.clone()),
+            process,
             #[cfg(unix)]
-            process_argvs: RefCell::new(SecondaryMap::new()),
-            process_envs: RefCell::new(SecondaryMap::new()),
-            process_policy_state,
+            child_signal_mask,
             #[cfg(windows)]
-            io_results: RefCell::new(IoResultTable::default()),
-            jobs: RefCell::new(JobTable::default()),
-            completed_job_sender,
-            completed_job_receiver,
-            polls: RefCell::new(PollTable::default()),
-            thread_pool_completions: RefCell::new(ThreadPoolCompletions::default()),
-            handles: RefCell::new(HandleTable::default()),
-            tls_connections: RefCell::new(SecondaryMap::new()),
-            tls_error: RefCell::new(None),
-            workers: RefCell::new(SecondaryMap::new()),
+            io_results: RefCell::new(IoResultTable::new(keys.clone())),
+            jobs: RefCell::new(JobTable::new(keys.clone())),
+            workers: InstanceWorkers::new(keys.clone()),
+            polls: RefCell::new(PollTable::new(keys.clone())),
+            thread_pool_registration: RefCell::new(None),
+            signals,
+            resources: RefCell::new(ResourceHandles::new(keys, stdio.raw_handles())),
         }
     }
 
     pub(crate) fn invalid_fd(&self) -> HostHandle {
-        self.handles.borrow().invalid_fd()
+        self.resources.borrow().invalid_fd()
     }
 
     pub(crate) fn std_handle(&self, id: i32) -> AsyncHostResult<HostHandle> {
         let stdio = match id {
-            STDIN_ID => Stdio::Stdin,
-            STDOUT_ID => Stdio::Stdout,
-            STDERR_ID => Stdio::Stderr,
+            STDIN_ID => StdioStream::Stdin,
+            STDOUT_ID => StdioStream::Stdout,
+            STDERR_ID => StdioStream::Stderr,
             _ => return Err(AsyncHostError::Inval),
         };
-        let handles = self.handles.borrow();
+        let handles = self.resources.borrow();
         let handle = handle_from_key(handles.stdio_resources[stdio as usize]);
         handles.resource(handle)?;
         Ok(handle)
@@ -1287,7 +509,7 @@ impl AsyncHost {
         self.restore_c_buffer_lease(&mut job);
         let result = self.jobs.borrow_mut().restore_job(key, job);
         if let Some(job) = result {
-            Self::revoke_unclaimed_spawn(self.process_policy_state.as_deref(), &job);
+            Self::revoke_unclaimed_spawn(&self.process, &job);
             Err(AsyncHostError::Badf)
         } else {
             Ok(())
@@ -1298,12 +520,12 @@ impl AsyncHost {
         &self,
         completion_id: WorkerCompletionId,
         key: HandleKey,
-    ) -> AsyncHostResult<HostWorkerJob> {
+    ) -> AsyncHostResult<WorkerJob> {
         let job = self.jobs.borrow_mut().take_ready_job(key)?;
-        Ok(HostWorkerJob::new(completion_id, key, job))
+        Ok(WorkerJob::new(completion_id, key, job))
     }
 
-    fn restore_unrun_worker_job(&self, worker_job: HostWorkerJob) {
+    fn restore_unrun_worker_job(&self, worker_job: WorkerJob) {
         let discarded = self
             .jobs
             .borrow_mut()
@@ -1314,109 +536,54 @@ impl AsyncHost {
     }
 
     fn restore_completed_worker_jobs(&self) {
-        while let Ok(worker_job) = self.completed_job_receiver.try_recv() {
+        while let Ok(worker_job) = self.workers.try_recv_completed() {
             let _ = self.restore_job(worker_job.job_key, worker_job.job);
         }
     }
 
     fn restore_c_buffer_lease(&self, job: &mut Job) {
-        let JobPayload::Readdir { buffer, .. } = job.payload_mut() else {
+        let Ok(job) = job.filesystem_mut() else {
             return;
         };
-        let Some(buffer) = buffer.take() else {
+        let Some(buffer) = job.take_c_buffer_lease() else {
             return;
         };
-        let (key, buffer) = buffer.into_parts();
-        if let Some(entry) = self.c_buffers.borrow_mut().get_mut(key)
-            && matches!(entry, HostCBuffer::Leased)
-        {
-            *entry = HostCBuffer::Available(buffer);
-        }
+        self.buffers().restore(buffer);
     }
 
-    fn revoke_unclaimed_spawn(process_policy_state: Option<&ProcessPolicyState>, job: &Job) {
-        let Some(state) = process_policy_state else {
-            return;
-        };
-        if job.err() != 0 || job.ret() < 0 {
-            return;
-        }
-        let unclaimed = match job.payload() {
-            #[cfg(unix)]
-            JobPayload::SpawnUnix { result, .. } => {
-                !matches!(result, Some(OpenJobResource::Published(_)))
-            }
-            #[cfg(windows)]
-            JobPayload::SpawnWindows { result, .. } => {
-                !matches!(result, Some(OpenJobResource::Published(_)))
-            }
-            _ => false,
-        };
-        if unclaimed {
-            let pid = job.ret() as i32;
-            let mut state = state.inner.lock().unwrap();
-            if !state
-                .process_handle_pids
-                .values()
-                .any(|tracked_pid| *tracked_pid == pid)
-            {
-                state.owned_child_pids.remove(&pid);
-            }
+    fn revoke_unclaimed_spawn(process: &HostProcess, job: &Job) {
+        if let Ok(process_job) = job.process() {
+            process.revoke_unclaimed_spawn(process_job, job.ret(), job.err());
         }
     }
 
     fn publish_open_job_result(&self, key: HandleKey) -> AsyncHostResult<HostHandle> {
         let mut jobs = self.jobs.borrow_mut();
-        let placeholder = OpenJobResource::Published(self.invalid_fd());
-        let file = {
-            let job = jobs.visible_job_mut(key)?;
-            let result = thread_pool::open_job_result_mut(job)?;
-            match std::mem::replace(&mut result.resource, placeholder) {
-                OpenJobResource::Published(fd) => {
-                    result.resource = OpenJobResource::Published(fd);
-                    return Ok(fd);
-                }
-                OpenJobResource::Unpublished(file) => file,
+        let placeholder = ResourcePublication::Published(self.invalid_fd());
+        let job = jobs.visible_job_mut(key)?;
+        let result = job.filesystem_mut()?.open_result_mut()?;
+        let fd = match std::mem::replace(&mut result.resource, placeholder) {
+            ResourcePublication::Published(fd) => fd,
+            ResourcePublication::Unpublished(file) => {
+                self.resources.borrow_mut().insert_resource(file)
             }
         };
-
-        let fd = self.handles.borrow_mut().insert_resource(file);
-        let job = jobs.visible_job_mut(key)?;
-        let result = thread_pool::open_job_result_mut(job)?;
-        result.resource = OpenJobResource::Published(fd);
-        thread_pool::open_job_get_fd(result)
+        result.resource = ResourcePublication::Published(fd);
+        Ok(fd)
     }
 
-    pub(crate) fn assert_no_leaked_handles_if_enabled(&self) {
-        if std::thread::panicking() || std::env::var_os(CHECK_FD_LEAK_ENV).is_none() {
-            return;
-        }
-        let summary = {
+    /// Describe live async payloads without inspecting another domain's keys.
+    pub(crate) fn leak_summary(&self) -> Option<String> {
+        {
             let mut leaks = Vec::new();
 
-            {
-                let c_buffers = self.c_buffers.borrow();
-                if !c_buffers.is_empty() {
-                    leaks.push(format!("c_buffers={}", c_buffers.len()));
-                }
-            }
-            {
-                let addr_infos = self.addr_infos.borrow();
-                if !addr_infos.is_empty() {
-                    leaks.push(format!("addr_infos={}", addr_infos.len()));
-                }
-            }
+            self.buffers.append_leaks(&mut leaks);
+            self.network.append_leaks(&mut leaks);
             #[cfg(windows)]
             {
                 let io_results = self.io_results.borrow();
-                if !io_results.io_results.is_empty() {
-                    leaks.push(format!("io_results={}", io_results.io_results.len()));
-                }
-                if !io_results.io_results_by_overlapped.is_empty() {
-                    leaks.push(format!(
-                        "io_results_by_overlapped={}",
-                        io_results.io_results_by_overlapped.len()
-                    ));
+                if let Some(summary) = io_results.leak_summary() {
+                    leaks.push(summary);
                 }
             }
             {
@@ -1425,328 +592,242 @@ impl AsyncHost {
                     leaks.push(format!("jobs={}", jobs.jobs.len()));
                 }
             }
-            {
-                let polls = self.polls.borrow();
-                if !polls.polls.is_empty() {
-                    leaks.push(format!("polls={}", polls.polls.len()));
-                }
+            if let Some(summary) = self.polls.borrow().leak_summary() {
+                leaks.push(summary);
+            }
+            if let Some(summary) = self.process_inputs.leak_summary() {
+                leaks.push(summary);
             }
             {
-                let completions = self.thread_pool_completions.borrow();
+                let completions = self.thread_pool_registration.borrow();
                 #[cfg(unix)]
                 {
-                    if completions.notifier.is_some() {
+                    if completions.is_some() {
                         leaks.push("completion_notifier=1".to_string());
-                    }
-                    if completions.source.is_some() {
                         leaks.push("completion_source=1".to_string());
                     }
                 }
                 #[cfg(windows)]
                 {
-                    if completions.target.is_some() {
+                    if completions.is_some() {
                         leaks.push("completion_port=1".to_string());
                     }
                 }
             }
-            {
-                let tls_connections = self.tls_connections.borrow();
-                if !tls_connections.is_empty() {
-                    leaks.push(format!("tls_connections={}", tls_connections.len()));
-                }
+            if let Some(summary) = self.tls.leak_summary() {
+                leaks.push(summary);
             }
-            {
-                let handles = self.handles.borrow();
-                let leaked_resources = handles.resource_count_excluding_reserved();
-                let leaked_handles = handles.handle_count_excluding_reserved();
-                let invalid_resource_is_valid = handles
-                    .handles
-                    .get(handles.invalid_resource)
-                    .is_some_and(|kind| *kind == HandleKind::Resource)
-                    && handles
-                        .resources
-                        .get(handles.invalid_resource)
-                        .is_some_and(|resource| resource.is_invalid());
-                if !invalid_resource_is_valid {
-                    leaks.push("invalid_resource=invalid".to_string());
-                }
-                if leaked_handles != 0 {
-                    leaks.push(format!("handles={leaked_handles}"));
-                }
-                if leaked_resources != 0 {
-                    leaks.push(format!("resources={leaked_resources}"));
-                }
+            if let Some(resources) = self.resources.borrow().leak_summary() {
+                leaks.push(resources);
             }
-            {
-                let workers = self.workers.borrow();
-                if !workers.is_empty() {
-                    leaks.push(format!("workers={}", workers.len()));
-                }
+            if self.workers.len() != 0 {
+                leaks.push(format!("workers={}", self.workers.len()));
             }
-
             (!leaks.is_empty()).then(|| leaks.join(", "))
-        };
-
-        if let Some(summary) = summary {
-            panic!("moonrun async host leaked handles: {summary}");
         }
     }
 
     pub(crate) fn poll_create(&self) -> AsyncHostResult<u64> {
-        let instance = poll::poll_create()?;
-        let key = self.handles.borrow_mut().insert(HandleKind::Poll);
-        self.polls.borrow_mut().polls.insert(
-            key,
-            HostPoll {
-                instance,
-                #[cfg(unix)]
-                registered_fds: HashSet::new(),
-                #[cfg(unix)]
-                completion_notifier: None,
-            },
-        );
-        Ok(handle_from_key(key))
+        self.polls.borrow_mut().create()
     }
 
     pub(crate) fn poll_destroy(&self, handle: u64) -> AsyncHostResult<()> {
-        let poll_key = self.handles.borrow_mut().remove_poll(handle)?;
-        let poll = {
-            let mut polls = self.polls.borrow_mut();
-            polls.polls.remove(poll_key).ok_or(AsyncHostError::Badf)?
-        };
-
-        {
-            let mut polls = self.polls.borrow_mut();
-            if polls.current_event_poll == Some(poll_key) {
-                polls.current_event_poll = None;
-            }
+        let poll = self.polls.borrow_mut().remove(handle)?;
+        let registration = self
+            .thread_pool_registration
+            .borrow_mut()
+            .take_if(|registration| registration.poll == key_from_handle(handle));
+        if let Some(registration) = registration {
+            self.unregister_thread_pool(registration);
         }
-
-        #[cfg(unix)]
-        let (completion_source, old_signal_mask) = {
-            let mut completions = self.thread_pool_completions.borrow_mut();
-            if let Some(notifier) = &poll.completion_notifier
-                && completions
-                    .notifier
-                    .as_ref()
-                    .is_some_and(|active| Arc::ptr_eq(active, notifier))
-            {
-                completions.notifier = None;
-                (
-                    completions.source.take(),
-                    completions.old_signal_mask.take(),
-                )
-            } else {
-                (None, None)
-            }
-        };
-        #[cfg(unix)]
-        {
-            if let Some(source) = completion_source {
-                let _ = self.handles.borrow_mut().remove_resource(source);
-            }
-            if let Some(old_signal_mask) = old_signal_mask {
-                let _ = crate::async_sys::signal::restore_thread_pool_signal_mask(&old_signal_mask);
-            }
-        }
-        #[cfg(windows)]
-        {
-            let mut completions = self.thread_pool_completions.borrow_mut();
-            if completions
-                .target
-                .as_ref()
-                .is_some_and(|target| target.poll == poll_key)
-            {
-                let _ = crate::async_sys::signal::set_console_control_handler(false, None);
-                completions.target = None;
-            }
-        }
-        poll::poll_destroy(poll.instance);
+        poll.destroy();
         Ok(())
     }
 
+    // Native's tri-state contract distinguishes a registered resource (1),
+    // an unsupported-but-valid resource (0), and an error (-1 at the ABI).
     pub(crate) fn poll_register(
         &self,
         poll_handle: u64,
         fd_handle: HostHandle,
         read_only: bool,
-    ) -> AsyncHostResult<()> {
-        let handles = self.handles.borrow();
-        let resource = handles.resource(fd_handle)?;
-        #[cfg(unix)]
-        let raw_fd = resource.as_file()?.as_raw_fd();
-        let poll_key = handles.poll(poll_handle)?;
-        let mut polls = self.polls.borrow_mut();
-        let poll = polls.polls.get_mut(poll_key).ok_or(AsyncHostError::Badf)?;
-        #[cfg(unix)]
-        poll::poll_register(&poll.instance, raw_fd, read_only, fd_handle)?;
+    ) -> AsyncHostResult<i32> {
+        let handles = self.resources.borrow();
+        let resource = handles.resource_ref(fd_handle)?;
         #[cfg(windows)]
-        if resource.resource_class().is_socket() {
-            poll::poll_register_socket(
-                &poll.instance,
-                resource.as_socket()?,
-                read_only,
-                fd_handle,
-            )?;
-        } else {
-            poll::poll_register_file(
-                &poll.instance,
-                resource.as_file()?.as_raw_handle(),
-                read_only,
-                fd_handle,
-            )?;
+        if self
+            .io_results
+            .borrow()
+            .has_pending_io_for_resource(resource)
+        {
+            return Err(AsyncHostError::Inval);
         }
         #[cfg(unix)]
-        poll.registered_fds.insert(raw_fd);
-        Ok(())
+        let raw_fd = resource.as_file()?.as_raw_fd();
+        let mut polls = self.polls.borrow_mut();
+        let poll = polls.get_mut(poll_handle)?;
+        #[cfg(unix)]
+        let registered = poll.register(raw_fd, fd_handle, read_only)?;
+        #[cfg(windows)]
+        let registered = poll.register(resource, fd_handle, read_only)?;
+        #[cfg(windows)]
+        self.io_results
+            .borrow_mut()
+            .register(resource, poll.completion_port());
+        Ok(registered)
+    }
+
+    pub(crate) fn poll_register_legacy(
+        &self,
+        poll_handle: u64,
+        fd_handle: HostHandle,
+        read_only: bool,
+    ) -> AsyncHostResult<()> {
+        // Preserve the old syscall behavior as well as its 0/-1 ABI result.
+        #[cfg(unix)]
+        {
+            let handles = self.resources.borrow();
+            let resource = handles.resource_ref(fd_handle)?;
+            let raw_fd = resource.as_file()?.as_raw_fd();
+            self.polls
+                .borrow_mut()
+                .get_mut(poll_handle)?
+                .register_legacy(raw_fd, fd_handle, read_only)
+        }
+        #[cfg(windows)]
+        self.poll_register(poll_handle, fd_handle, read_only)
+            .map(|_| ())
     }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn poll_register_pid(&self, poll_handle: u64, pid: i32) -> AsyncHostResult<i32> {
-        self.with_owned_child_pid(pid, || {
-            let poll_key = self.handles.borrow().poll(poll_handle)?;
-            let polls = self.polls.borrow();
-            let poll = polls.polls.get(poll_key).ok_or(AsyncHostError::Badf)?;
-            poll::poll_register_pid(&poll.instance, pid)
-        })
+        self.polls
+            .borrow_mut()
+            .register_pid(poll_handle, pid, &self.process)
     }
 
-    pub(crate) fn poll_wait(&self, poll_handle: u64, timeout_ms: i32) -> AsyncHostResult<i32> {
-        let poll_key = self.handles.borrow().poll(poll_handle)?;
-        let mut polls = self.polls.borrow_mut();
-        let result = {
-            let poll = polls.polls.get_mut(poll_key).ok_or(AsyncHostError::Badf)?;
-            poll::poll_wait(&mut poll.instance, timeout_ms)?
-        };
-        polls.current_event_poll = Some(poll_key);
-        drop(polls);
-        self.restore_completed_worker_jobs();
-        Ok(result)
-    }
-
-    pub(crate) fn poll_get_event(&self, poll_handle: u64, index: i32) -> AsyncHostResult<u64> {
-        let poll_key = self.handles.borrow().poll(poll_handle)?;
-        let polls = self.polls.borrow();
-        if polls.current_event_poll != Some(poll_key) {
-            return Err(AsyncHostError::Badf);
-        }
-        let poll = polls.polls.get(poll_key).ok_or(AsyncHostError::Badf)?;
-        poll::event_list_get(&poll.instance, index)?;
-        u64::try_from(index).map_err(|_| AsyncHostError::Fault)
-    }
-
-    fn with_event<T>(
+    pub(crate) fn poll_wait(
         &self,
-        event_handle: u64,
-        f: impl FnOnce(&poll::PollEvent) -> AsyncHostResult<T>,
-    ) -> AsyncHostResult<T> {
-        let index = event_index(event_handle)?;
-        let polls = self.polls.borrow();
-        let poll_key = polls.current_event_poll.ok_or(AsyncHostError::Badf)?;
-        let poll = polls.polls.get(poll_key).ok_or(AsyncHostError::Badf)?;
-        let poll_event = poll::event_list_get(&poll.instance, index)?;
-        f(poll_event)
+        poll_handle: u64,
+        timeout_ms: i32,
+        termination: &TerminationRequest,
+    ) -> AsyncHostResult<i32> {
+        let result = self.polls.borrow_mut().wait(
+            poll_handle,
+            timeout_ms,
+            termination,
+            #[cfg(windows)]
+            |overlapped| self.io_results.borrow_mut().complete(overlapped),
+        )?;
+        let Some(count) = result else { return Ok(0) };
+        self.restore_completed_worker_jobs();
+        Ok(count)
+    }
+
+    pub(crate) fn poll_get_event(&self, poll_handle: u64, index: u32) -> AsyncHostResult<u64> {
+        self.polls.borrow().get_event(poll_handle, index)
     }
 
     pub(crate) fn poll_event_fd(&self, event_handle: u64) -> AsyncHostResult<HostHandle> {
-        self.with_event(event_handle, |event| Ok(poll::event_get_fd(event)))
+        self.polls.borrow().event_fd(event_handle)
     }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn poll_event_pid(&self, event_handle: u64) -> AsyncHostResult<i32> {
-        self.with_event(event_handle, |event| Ok(poll::event_get_pid(event)))
+        self.polls.borrow().event_pid(event_handle)
     }
 
     #[cfg(unix)]
     pub(crate) fn poll_event_events(&self, event_handle: u64) -> AsyncHostResult<i32> {
-        self.with_event(event_handle, |event| Ok(poll::event_get_events(event)))
+        self.polls.borrow().event_events(event_handle)
     }
 
     #[cfg(windows)]
     pub(crate) fn poll_event_io_result(&self, event_handle: u64) -> AsyncHostResult<u64> {
-        let overlapped = self.with_event(event_handle, |event| {
-            Ok(OverlappedAddr::from_ptr(poll::event_get_io_result(event)))
-        })?;
-        let handle = {
-            let io_results = self.io_results.borrow();
-            io_results
-                .io_results_by_overlapped
-                .get(&overlapped)
-                .copied()
-                .ok_or(AsyncHostError::Badf)?
-        };
-        let key = self.handles.borrow().io_result(handle)?;
-        let mut io_results = self.io_results.borrow_mut();
-        let result = io_results
-            .io_results
-            .get_mut(key)
-            .ok_or(AsyncHostError::Badf)?;
-        result.clear_pending();
-        Ok(handle)
+        let key = self.polls.borrow().event_io_result(event_handle)?;
+        self.io_results.borrow().event_result(key)
     }
 
     #[cfg(windows)]
-    pub(crate) fn poll_event_bytes_transferred(&self, event_handle: u64) -> AsyncHostResult<i32> {
-        self.with_event(event_handle, |event| {
-            Ok(poll::event_get_bytes_transferred(event))
-        })
+    pub(crate) fn poll_event_bytes_transferred(&self, event_handle: u64) -> AsyncHostResult<u32> {
+        self.polls.borrow().event_bytes_transferred(event_handle)
+    }
+
+    pub(crate) fn set_cancellation_signals(
+        &self,
+        all_signals: &[i32],
+        signals: &[i32],
+    ) -> AsyncHostResult<()> {
+        self.signals.configure(all_signals, signals);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn start_signal_handler(&self) -> AsyncHostResult<()> {
+        self.signals
+            .start_signal_handler(self.thread_pool_notifier()?)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn terminate_signal_handler(&self) {
+        self.signals.terminate_signal_handler();
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn make_sigwait_job(&self, signals: Vec<i32>) -> AsyncHostResult<HostHandle> {
+        let notifier = self.thread_pool_notifier()?;
+        let job = self.signals.make_sigwait_job(&signals, notifier)?;
+        self.insert_job(job)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_signal_delivery_enabled(&self, enabled: bool) -> AsyncHostResult<i32> {
+        let completion_target = if enabled {
+            Some(self.thread_pool_completion_target()?)
+        } else {
+            None
+        };
+        self.signals
+            .set_console_control_handler(enabled, completion_target)
     }
 
     pub(crate) fn init_thread_pool(&self, poll_handle: u64) -> AsyncHostResult<HostHandle> {
-        let poll_key = self.handles.borrow().poll(poll_handle)?;
-        #[cfg(unix)]
-        if self.thread_pool_completions.borrow().source.is_some() {
-            return Err(AsyncHostError::Inval);
-        }
-        #[cfg(windows)]
-        if self.thread_pool_completions.borrow().target.is_some() {
+        let poll_key = key_from_handle(poll_handle);
+        let mut polls = self.polls.borrow_mut();
+        let poll = polls.get_mut(poll_handle)?;
+        let mut registration = self.thread_pool_registration.borrow_mut();
+        if registration.is_some() {
             return Err(AsyncHostError::Inval);
         }
         #[cfg(unix)]
         {
-            let old_signal_mask = crate::async_sys::signal::init_thread_pool_signal_mask()?;
-            let signal_mask_guard = ThreadPoolSignalMaskGuard::new(old_signal_mask);
-            let mut polls = self.polls.borrow_mut();
-            let poll = polls.polls.get_mut(poll_key).ok_or(AsyncHostError::Badf)?;
+            let signal_mask = thread_pool::SignalMask::for_thread_pool()?;
             let (completion_notifier, event_fd) = ThreadPoolCompletionNotifier::new()?;
             let completion_notifier = Arc::new(completion_notifier);
             let source = self
-                .handles
+                .resources
                 .borrow_mut()
                 .insert_resource(Resource::new(event_fd));
-            if let Err(error) = poll::poll_register(&poll.instance, event_fd, true, source) {
-                let _ = self.handles.borrow_mut().remove_resource(source);
+            let signal_fd = completion_notifier.signal_fd();
+            // Both sources use the same guest handle. fetch_completion merges
+            // pending Run signals with worker IDs without a forwarding thread.
+            if let Err(error) = poll.register_completion_sources([event_fd, signal_fd], source) {
+                let _ = self.resources.borrow_mut().remove_resource(source);
                 return Err(error);
             }
-            let source = {
-                let mut completions = self.thread_pool_completions.borrow_mut();
-                if completions.source.is_some() {
-                    drop(completions);
-                    let _ = poll::poll_unregister(&poll.instance, event_fd);
-                    let _ = self.handles.borrow_mut().remove_resource(source);
-                    return Err(AsyncHostError::Inval);
-                }
-                // Publish the poll-side mapping before exposing the notifier:
-                // workers can notify as soon as completions.notifier is visible.
-                poll.registered_fds.insert(event_fd);
-                poll.completion_notifier = Some(Arc::clone(&completion_notifier));
-                completions.notifier = Some(completion_notifier);
-                completions.source = Some(source);
-                completions.old_signal_mask = Some(signal_mask_guard.commit());
-                source
-            };
+            // Publish the complete registration after both poll sources exist.
+            *registration = Some(ThreadPoolRegistration {
+                poll: poll_key,
+                notifier: completion_notifier,
+                source,
+                signal_mask,
+            });
             Ok(source)
         }
         #[cfg(windows)]
         {
-            let polls = self.polls.borrow();
-            let poll = polls.polls.get(poll_key).ok_or(AsyncHostError::Badf)?;
-            let completion_port = poll::CompletionPort::from_poll(&poll.instance);
-            let mut completions = self.thread_pool_completions.borrow_mut();
-            if completions.target.is_some() {
-                return Err(AsyncHostError::Inval);
-            }
-            completions.target = Some(ThreadPoolCompletionTarget {
+            let completion_port = poll.completion_port();
+            *registration = Some(ThreadPoolRegistration {
                 poll: poll_key,
                 port: completion_port,
             });
@@ -1755,521 +836,189 @@ impl AsyncHost {
     }
 
     pub(crate) fn destroy_thread_pool(&self) {
-        let worker_keys = self
-            .workers
-            .borrow()
-            .iter()
-            .map(|(key, _)| key)
-            .collect::<Vec<_>>();
-        let workers = worker_keys
-            .into_iter()
-            .filter_map(|key| {
-                self.handles.borrow_mut().remove_worker_key(key);
-                self.workers.borrow_mut().remove(key)
-            })
-            .collect::<Vec<_>>();
-        for worker in &workers {
-            let _ = self.cancel_host_worker(worker);
-        }
-        for worker in workers {
-            if let Some(replaced_job) = thread_pool::free_worker(worker) {
-                self.restore_unrun_worker_job(replaced_job);
-            }
+        #[cfg(unix)]
+        self.terminate_signal_handler();
+        for unrun_job in self.workers.destroy() {
+            self.restore_unrun_worker_job(unrun_job);
         }
         self.restore_completed_worker_jobs();
+        let registration = self.thread_pool_registration.borrow_mut().take();
+        if let Some(registration) = registration {
+            self.unregister_thread_pool(registration);
+        }
+    }
+
+    fn unregister_thread_pool(&self, registration: ThreadPoolRegistration) {
         #[cfg(unix)]
         {
-            let (completion_source, old_signal_mask) = {
-                let mut completions = self.thread_pool_completions.borrow_mut();
-                let completion_source = completions.source.take();
-                completions.notifier = None;
-                (completion_source, completions.old_signal_mask.take())
-            };
+            let ThreadPoolRegistration {
+                notifier,
+                source,
+                signal_mask,
+                ..
+            } = registration;
+            self.terminate_signal_handler();
+            // The source may already have been removed by close_fd. Retain a
+            // surviving resource until every poll has released its descriptor.
+            let source = self.resources.borrow_mut().remove_resource(source).ok();
+            let source_fd = source
+                .as_ref()
+                .and_then(|source| source.as_fd().ok())
+                .map(|source| source.as_raw_fd());
+            let signal_fd = notifier.signal_fd();
             let mut polls = self.polls.borrow_mut();
-            if let Some(source) = completion_source
-                && let Ok(file) = self.handles.borrow_mut().remove_resource(source)
-                && let Ok(file) = file.as_fd()
-            {
-                let raw_fd = file.as_raw_fd();
-                for poll in polls.polls.values_mut() {
-                    if poll.registered_fds.contains(&raw_fd) {
-                        let _ = poll::poll_unregister(&poll.instance, raw_fd);
-                    }
-                    poll.registered_fds.remove(&raw_fd);
-                }
+            for fd in [source_fd, Some(signal_fd)].into_iter().flatten() {
+                polls.unregister_fd(fd);
             }
-            for poll in polls.polls.values_mut() {
-                poll.completion_notifier = None;
-            }
-            if let Some(old_signal_mask) = old_signal_mask {
-                let _ = crate::async_sys::signal::restore_thread_pool_signal_mask(&old_signal_mask);
-            }
+            drop(signal_mask);
         }
         #[cfg(windows)]
         {
-            let _ = crate::async_sys::signal::set_console_control_handler(false, None);
-            self.thread_pool_completions.borrow_mut().target = None;
+            let _ = self.set_signal_delivery_enabled(false);
+            drop(registration);
         }
     }
 
-    pub(crate) fn insert_c_buffer(&self, buffer: Box<[u8]>) -> u64 {
-        let key = self.handles.borrow_mut().insert(HandleKind::CBuffer);
-        self.c_buffers
-            .borrow_mut()
-            .insert(key, HostCBuffer::Available(buffer));
-        handle_from_key(key)
+    pub(crate) fn buffers(&self) -> &Buffers {
+        &self.buffers
     }
 
-    pub(crate) fn free_c_buffer(&self, handle: u64) -> AsyncHostResult<()> {
-        if handle == INVALID_HOST_HANDLE {
-            return Ok(());
-        }
-        let key = self.handles.borrow_mut().remove_c_buffer(handle)?;
-        self.c_buffers
-            .borrow_mut()
-            .remove(key)
-            .map(|_| ())
-            .ok_or(AsyncHostError::Badf)
-    }
-
-    pub(crate) fn with_c_buffer<T>(
-        &self,
-        handle: u64,
-        f: impl FnOnce(&[u8]) -> AsyncHostResult<T>,
-    ) -> AsyncHostResult<T> {
-        // A c_buffer handle always names a whole host-owned buffer entry.
-        // Callers that need a subrange must pass explicit offset/length
-        // arguments; never reinterpret raw or interior pointers as handles.
-        let key = self.handles.borrow().c_buffer(handle)?;
-        let buffers = self.c_buffers.borrow();
-        match buffers.get(key).ok_or(AsyncHostError::Badf)? {
-            HostCBuffer::Available(buffer) => f(buffer),
-            HostCBuffer::Leased => Err(AsyncHostError::Badf),
-        }
-    }
-
-    pub(crate) fn with_c_buffer_mut<T>(
-        &self,
-        handle: u64,
-        f: impl FnOnce(&mut [u8]) -> AsyncHostResult<T>,
-    ) -> AsyncHostResult<T> {
-        let key = self.handles.borrow().c_buffer(handle)?;
-        let mut buffers = self.c_buffers.borrow_mut();
-        match buffers.get_mut(key).ok_or(AsyncHostError::Badf)? {
-            HostCBuffer::Available(buffer) => f(buffer),
-            HostCBuffer::Leased => Err(AsyncHostError::Badf),
-        }
-    }
-
-    pub(crate) fn lease_c_buffer(&self, handle: u64) -> AsyncHostResult<CBufferLease> {
-        if handle == INVALID_HOST_HANDLE {
-            return Err(AsyncHostError::Badf);
-        }
-        let key = self.handles.borrow().c_buffer(handle)?;
-        let mut buffers = self.c_buffers.borrow_mut();
-        let entry = buffers.get_mut(key).ok_or(AsyncHostError::Badf)?;
-        match std::mem::replace(entry, HostCBuffer::Leased) {
-            HostCBuffer::Available(buffer) => Ok(CBufferLease::new(key, buffer)),
-            HostCBuffer::Leased => {
-                *entry = HostCBuffer::Leased;
-                Err(AsyncHostError::Badf)
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn insert_process_argv(&self, len: i32) -> AsyncHostResult<u64> {
-        let len = usize::try_from(len).map_err(|_| AsyncHostError::Fault)?;
-        let key = self.handles.borrow_mut().insert(HandleKind::ProcessArgv);
-        self.process_argvs.borrow_mut().insert(key, vec![None; len]);
+    pub(crate) fn insert_job(&self, job: impl Into<Job>) -> AsyncHostResult<u64> {
+        let key = self.jobs.borrow_mut().insert_job(job.into());
         Ok(handle_from_key(key))
     }
 
-    #[cfg(unix)]
-    pub(crate) fn process_argv_add_entry(
+    /// Domain adapters inspect their own payloads; the Async Host retains Job
+    /// identity and rejects access while a worker owns the payload.
+    /// Collect completed results first, including when a supplied pipe was
+    /// read without polling or fetching the default completion source.
+    pub(crate) fn with_job<T>(&self, handle: u64, f: impl FnOnce(&Job) -> T) -> AsyncHostResult<T> {
+        self.restore_completed_worker_jobs();
+        let key = key_from_handle(handle);
+        let jobs = self.jobs.borrow();
+        Ok(f(jobs.visible_job(key)?))
+    }
+
+    pub(crate) fn with_job_mut<T>(
         &self,
         handle: u64,
-        index: i32,
-        value: OsString,
-    ) -> AsyncHostResult<()> {
-        let index = usize::try_from(index).map_err(|_| AsyncHostError::Fault)?;
-        let key = self.process_argv(handle)?;
-        let mut process_argvs = self.process_argvs.borrow_mut();
-        let argv = process_argvs.get_mut(key).ok_or(AsyncHostError::Badf)?;
-        let slot = argv.get_mut(index).ok_or(AsyncHostError::Fault)?;
-        *slot = Some(value);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn take_process_spawn_buffers(
-        &self,
-        argv_handle: u64,
-        env_handle: u64,
-    ) -> AsyncHostResult<(Vec<OsString>, Vec<OsString>)> {
-        if argv_handle == INVALID_HOST_HANDLE || env_handle == INVALID_HOST_HANDLE {
-            return Err(AsyncHostError::Badf);
-        }
-
-        // Validate both buffers before consuming either handle. A malformed
-        // spawn request must not partially transfer ownership.
-        let mut handles = self.handles.borrow_mut();
-        let argv_key = handles.process_argv(argv_handle)?;
-        let env_key = handles.process_env(env_handle)?;
-        let mut process_argvs = self.process_argvs.borrow_mut();
-        let argv = process_argvs.get(argv_key).ok_or(AsyncHostError::Badf)?;
-        let mut process_envs = self.process_envs.borrow_mut();
-        let env = process_envs.get(env_key).ok_or(AsyncHostError::Badf)?;
-        if argv.iter().any(Option::is_none) || env.iter().any(Option::is_none) {
-            return Err(AsyncHostError::Inval);
-        }
-
-        handles.remove_process_argv(argv_handle)?;
-        handles.remove_process_env(env_handle)?;
-        let argv = process_argvs
-            .remove(argv_key)
-            .ok_or(AsyncHostError::Badf)?
-            .into_iter()
-            .map(Option::unwrap)
-            .collect();
-        let env = process_envs
-            .remove(env_key)
-            .ok_or(AsyncHostError::Badf)?
-            .into_iter()
-            .map(Option::unwrap)
-            .collect();
-        Ok((argv, env))
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn insert_process_env(&self, entries: Vec<Option<OsString>>) -> u64 {
-        let key = self.handles.borrow_mut().insert(HandleKind::ProcessEnv);
-        self.process_envs.borrow_mut().insert(key, entries);
-        handle_from_key(key)
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn insert_process_env(&self, env: Vec<u16>) -> u64 {
-        let key = self.handles.borrow_mut().insert(HandleKind::ProcessEnv);
-        self.process_envs.borrow_mut().insert(key, env);
-        handle_from_key(key)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn process_env_length(&self, handle: u64) -> AsyncHostResult<i32> {
-        let key = self.process_env(handle)?;
-        let process_envs = self.process_envs.borrow();
-        let env = process_envs.get(key).ok_or(AsyncHostError::Badf)?;
-        i32::try_from(env.len()).map_err(|_| AsyncHostError::Fault)
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn process_env_length(&self, handle: u64) -> AsyncHostResult<i32> {
-        let key = self.process_env(handle)?;
-        let process_envs = self.process_envs.borrow();
-        let env = process_envs.get(key).ok_or(AsyncHostError::Badf)?;
-        let len = env.len().checked_sub(1).ok_or(AsyncHostError::Fault)?;
-        i32::try_from(len).map_err(|_| AsyncHostError::Fault)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn transfer_process_env_block(
-        &self,
-        dst_handle: u64,
-        src_handle: u64,
-    ) -> AsyncHostResult<()> {
-        if dst_handle == src_handle {
-            return Err(AsyncHostError::Inval);
-        }
-        let dst_key = self.process_env(dst_handle)?;
-        if self.process_envs.borrow().get(dst_key).is_none() {
-            return Err(AsyncHostError::Badf);
-        }
-        let src = self.take_process_env_buffer(src_handle)?;
-        // The source is the temporary snapshot returned by get_curr_env.
-        // Consume it here so its lifetime does not depend on deprecated free_env.
-        let mut process_envs = self.process_envs.borrow_mut();
-        let dst = process_envs.get_mut(dst_key).ok_or(AsyncHostError::Badf)?;
-        if dst.len() < src.len() {
-            return Err(AsyncHostError::Fault);
-        }
-        for (index, entry) in src.into_iter().enumerate() {
-            dst[index] = entry;
-        }
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn transfer_process_env_block(
-        &self,
-        dst_handle: u64,
-        src_handle: u64,
-    ) -> AsyncHostResult<()> {
-        if dst_handle == src_handle {
-            return Err(AsyncHostError::Inval);
-        }
-        let dst_key = self.process_env(dst_handle)?;
-        if self.process_envs.borrow().get(dst_key).is_none() {
-            return Err(AsyncHostError::Badf);
-        }
-        let src = self.take_process_env_buffer(src_handle)?;
-        // The source is the temporary snapshot returned by get_curr_env.
-        // Consume it here so its lifetime does not depend on deprecated free_env.
-        let mut process_envs = self.process_envs.borrow_mut();
-        let dst = process_envs.get_mut(dst_key).ok_or(AsyncHostError::Badf)?;
-        let src_len = src.len().checked_sub(1).ok_or(AsyncHostError::Fault)?;
-        if dst.len() <= src_len {
-            return Err(AsyncHostError::Fault);
-        }
-        dst[..src_len].copy_from_slice(&src[..src_len]);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn process_env_add_entry(
-        &self,
-        handle: u64,
-        index: i32,
-        entry: OsString,
-    ) -> AsyncHostResult<()> {
-        let index = usize::try_from(index).map_err(|_| AsyncHostError::Fault)?;
-        let key = self.process_env(handle)?;
-        let mut process_envs = self.process_envs.borrow_mut();
-        let env = process_envs.get_mut(key).ok_or(AsyncHostError::Badf)?;
-        let slot = env.get_mut(index).ok_or(AsyncHostError::Fault)?;
-        *slot = Some(entry);
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn process_env_add_entry(
-        &self,
-        handle: u64,
-        offset: i32,
-        key: &[u16],
-        value: &[u16],
-    ) -> AsyncHostResult<()> {
-        let offset = usize::try_from(offset).map_err(|_| AsyncHostError::Fault)?;
-        let handle = self.process_env(handle)?;
-        let mut process_envs = self.process_envs.borrow_mut();
-        let env = process_envs.get_mut(handle).ok_or(AsyncHostError::Badf)?;
-        let value_start = offset
-            .checked_add(key.len())
-            .and_then(|index| index.checked_add(1))
-            .ok_or(AsyncHostError::Fault)?;
-        let end = value_start
-            .checked_add(value.len())
-            .and_then(|index| index.checked_add(1))
-            .ok_or(AsyncHostError::Fault)?;
-        if end > env.len() {
-            return Err(AsyncHostError::Fault);
-        }
-        env[offset..offset + key.len()].copy_from_slice(key);
-        env[offset + key.len()] = b'=' as u16;
-        env[value_start..value_start + value.len()].copy_from_slice(value);
-        env[value_start + value.len()] = 0;
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn take_process_env(&self, handle: u64) -> AsyncHostResult<Vec<u16>> {
-        self.take_process_env_buffer(handle)
-    }
-
-    fn take_process_env_buffer(&self, handle: u64) -> AsyncHostResult<HostProcessEnv> {
-        if handle == INVALID_HOST_HANDLE {
-            return Err(AsyncHostError::Badf);
-        }
-        let key = self.handles.borrow_mut().remove_process_env(handle)?;
-        self.process_envs
-            .borrow_mut()
-            .remove(key)
-            .ok_or(AsyncHostError::Badf)
-    }
-
-    #[cfg(unix)]
-    fn process_argv(&self, handle: u64) -> AsyncHostResult<HandleKey> {
-        if handle == INVALID_HOST_HANDLE {
-            return Err(AsyncHostError::Badf);
-        }
-        self.handles.borrow().process_argv(handle)
-    }
-
-    fn process_env(&self, handle: u64) -> AsyncHostResult<HandleKey> {
-        if handle == INVALID_HOST_HANDLE {
-            return Err(AsyncHostError::Badf);
-        }
-        self.handles.borrow().process_env(handle)
-    }
-
-    pub(crate) fn insert_job(&self, job: Job) -> AsyncHostResult<u64> {
-        let key = self.handles.borrow_mut().insert(HandleKind::Job);
-        self.jobs.borrow_mut().insert_job(key, job);
-        Ok(handle_from_key(key))
+        f: impl FnOnce(&mut Job) -> T,
+    ) -> AsyncHostResult<T> {
+        self.restore_completed_worker_jobs();
+        let key = key_from_handle(handle);
+        let mut jobs = self.jobs.borrow_mut();
+        Ok(f(jobs.visible_job_mut(key)?))
     }
 
     pub(crate) fn free_job(&self, handle: u64) -> AsyncHostResult<()> {
-        let mut handles = self.handles.borrow_mut();
-        let key = handles.job(handle)?;
-        let job = self.jobs.borrow_mut().take_for_free(key)?;
-        handles.remove_job_key(key);
-        drop(handles);
+        let job = self
+            .jobs
+            .borrow_mut()
+            .take_for_free(key_from_handle(handle))?;
         let Some(mut job) = job else {
             return Ok(());
         };
         self.restore_c_buffer_lease(&mut job);
-        Self::revoke_unclaimed_spawn(self.process_policy_state.as_deref(), &job);
+        Self::revoke_unclaimed_spawn(&self.process, &job);
 
         // Native realpath frees its resolved path from the job finalizer.
         // After get_realpath_result exposes that path as a host c_buffer,
         // freeing the job must also release the c_buffer slot.
-        if let thread_pool::JobPayload::Realpath {
-            result: Some(thread_pool::RealpathJobResult::Published(buffer_handle)),
-            ..
-        } = job.payload()
+        if let Ok(job) = job.filesystem()
+            && let Some(buffer_handle) = job.published_realpath_handle()
         {
-            let _ = self.free_c_buffer(*buffer_handle);
+            let _ = self.buffers().free(buffer_handle);
         }
         Ok(())
     }
 
-    pub(crate) fn job_get_ret(&self, handle: u64) -> AsyncHostResult<i64> {
-        let key = self.handles.borrow().job(handle)?;
-        let jobs = self.jobs.borrow();
-        let job = jobs.visible_job(key)?;
-        Ok(crate::async_sys::internal::event_loop::thread_pool::job_get_ret(job))
-    }
-
-    pub(crate) fn job_get_err(&self, handle: u64) -> AsyncHostResult<i32> {
-        let key = self.handles.borrow().job(handle)?;
-        let jobs = self.jobs.borrow();
-        let job = jobs.visible_job(key)?;
-        Ok(crate::async_sys::internal::event_loop::thread_pool::job_get_err(job))
-    }
-
     pub(crate) fn open_job_get_fd(&self, handle: u64) -> AsyncHostResult<HostHandle> {
-        let key = self.handles.borrow().job(handle)?;
+        let key = key_from_handle(handle);
         self.publish_open_job_result(key)
     }
 
     pub(crate) fn open_job_get_kind(&self, handle: u64) -> AsyncHostResult<i32> {
-        let key = self.handles.borrow().job(handle)?;
+        let key = key_from_handle(handle);
         let jobs = self.jobs.borrow();
         let job = jobs.visible_job(key)?;
-        let result = thread_pool::open_job_result(job)?;
-        Ok(thread_pool::open_job_get_kind(result))
+        job.filesystem()?.open_result()?.file_kind()
     }
 
     pub(crate) fn open_job_get_dev_id(&self, handle: u64) -> AsyncHostResult<u64> {
-        let key = self.handles.borrow().job(handle)?;
+        let key = key_from_handle(handle);
         let jobs = self.jobs.borrow();
         let job = jobs.visible_job(key)?;
-        let result = thread_pool::open_job_result(job)?;
-        Ok(thread_pool::open_job_get_dev_id(result))
+        job.filesystem()?.open_result()?.device_id()
     }
 
     pub(crate) fn open_job_get_file_id(&self, handle: u64) -> AsyncHostResult<u64> {
-        let key = self.handles.borrow().job(handle)?;
+        let key = key_from_handle(handle);
         let jobs = self.jobs.borrow();
         let job = jobs.visible_job(key)?;
-        let result = thread_pool::open_job_result(job)?;
-        Ok(thread_pool::open_job_get_file_id(result))
+        job.filesystem()?.open_result()?.file_id()
     }
 
     pub(crate) fn get_file_size_result(&self, handle: u64) -> AsyncHostResult<i64> {
-        let key = self.handles.borrow().job(handle)?;
+        let key = key_from_handle(handle);
         let jobs = self.jobs.borrow();
         let job = jobs.visible_job(key)?;
-        crate::async_sys::internal::event_loop::thread_pool::get_file_size_result(job)
+        job.filesystem()?.file_size_result()
     }
 
     pub(crate) fn get_getaddrinfo_result(&self, handle: u64) -> AsyncHostResult<u64> {
-        let (host, addrs) = {
-            let key = self.handles.borrow().job(handle)?;
-            let jobs = self.jobs.borrow();
-            let job = jobs.visible_job(key)?;
-            let (host, addrs) = thread_pool::getaddrinfo_job_result(job)?;
-            (host.to_os_string(), addrs.to_vec())
+        let key = key_from_handle(handle);
+        let jobs = self.jobs.borrow();
+        let job = jobs.visible_job(key)?;
+        let JobPayload::Network(job) = job.payload() else {
+            return Err(AsyncHostError::Badf);
         };
-        self.policy.register_dns_result(&host, &addrs)?;
-        let (entries, next) = {
-            let mut handles = self.handles.borrow_mut();
-            let mut entries = Vec::new();
-            let mut next = None;
-            for addr in addrs.into_iter().rev() {
-                let key = handles.insert(HandleKind::AddrInfo);
-                let handle = handle_from_key(key);
-                entries.push((key, HostAddrInfo { addr, next }));
-                next = Some(handle);
-            }
-            (entries, next)
-        };
-        let mut addr_infos = self.addr_infos.borrow_mut();
-        for (key, addrinfo) in entries {
-            addr_infos.insert(key, addrinfo);
-        }
-        Ok(next.unwrap_or(INVALID_HOST_HANDLE))
+        self.network.publish_getaddrinfo_result(job)
     }
 
     pub(crate) fn get_spawn_job_result_handle(&self, handle: u64) -> AsyncHostResult<HostHandle> {
-        let key = self.handles.borrow().job(handle)?;
+        let key = key_from_handle(handle);
         let mut jobs = self.jobs.borrow_mut();
         let job = jobs.visible_job_mut(key)?;
-        let Some(result) = thread_pool::take_spawn_job_result(job)? else {
+        let Some(result) = job.process_mut()?.take_spawn_result()? else {
             let fd = self.invalid_fd();
-            thread_pool::set_spawn_job_result(job, OpenJobResource::Published(fd))?;
+            job.process_mut()?
+                .set_spawn_result(ResourcePublication::Published(fd))?;
             return Ok(fd);
         };
         let resource = match result {
-            OpenJobResource::Published(fd) => {
-                thread_pool::set_spawn_job_result(job, OpenJobResource::Published(fd))?;
+            ResourcePublication::Published(fd) => {
+                job.process_mut()?
+                    .set_spawn_result(ResourcePublication::Published(fd))?;
                 return Ok(fd);
             }
-            OpenJobResource::Unpublished(resource) => resource,
+            ResourcePublication::Unpublished(resource) => resource,
         };
-        let process_pid = self.process_policy_state.as_ref().map(|_| job.ret() as i32);
-        let fd = self.handles.borrow_mut().insert_resource(resource);
-        if let Some(pid) = process_pid {
-            self.track_process_handle(fd, pid);
-        }
-        thread_pool::set_spawn_job_result(job, OpenJobResource::Published(fd))?;
-        thread_pool::get_spawn_job_result_handle(job)
+        let process_pid = job.ret() as i32;
+        let fd = self.resources.borrow_mut().insert_resource(resource);
+        self.process.track_process_handle(fd, process_pid);
+        job.process_mut()?
+            .set_spawn_result(ResourcePublication::Published(fd))?;
+        Ok(fd)
     }
 
-    pub(crate) fn addrinfo_next(&self, handle: u64) -> AsyncHostResult<u64> {
-        if handle == INVALID_HOST_HANDLE {
-            return Ok(INVALID_HOST_HANDLE);
-        }
-        let key = self.handles.borrow().addrinfo(handle)?;
-        let addr_infos = self.addr_infos.borrow();
-        let addrinfo = addr_infos.get(key).ok_or(AsyncHostError::Badf)?;
-        Ok(addrinfo.next.unwrap_or(INVALID_HOST_HANDLE))
+    pub(crate) fn spawn_job_set_cwd(&self, handle: u64, cwd: OsString) -> AsyncHostResult<()> {
+        let key = key_from_handle(handle);
+        let mut jobs = self.jobs.borrow_mut();
+        let job = jobs.ready_job_mut(key)?;
+        job.process_mut()?.set_cwd(cwd)
     }
 
-    pub(crate) fn addrinfo_addr(&self, handle: u64) -> AsyncHostResult<Box<[u8]>> {
-        let key = self.handles.borrow().addrinfo(handle)?;
-        let addr_infos = self.addr_infos.borrow();
-        let addrinfo = addr_infos.get(key).ok_or(AsyncHostError::Badf)?;
-        Ok(addrinfo.addr.clone())
-    }
-
-    pub(crate) fn free_addrinfo(&self, handle: u64) -> AsyncHostResult<()> {
-        if handle == INVALID_HOST_HANDLE {
-            return Ok(());
-        }
-        let mut current = Some(handle);
-        while let Some(handle) = current {
-            let key = self.handles.borrow_mut().remove_addrinfo(handle)?;
-            let mut addr_infos = self.addr_infos.borrow_mut();
-            let addrinfo = addr_infos.remove(key).ok_or(AsyncHostError::Badf)?;
-            current = addrinfo.next;
-        }
-        Ok(())
+    #[cfg(windows)]
+    pub(crate) fn spawn_job_set_no_console_window(&self, handle: u64) -> AsyncHostResult<()> {
+        let key = key_from_handle(handle);
+        let mut jobs = self.jobs.borrow_mut();
+        let job = jobs.ready_job_mut(key)?;
+        job.process_mut()?.set_no_console_window()
     }
 
     pub(crate) fn close_fd(&self, handle: HostHandle) -> AsyncHostResult<()> {
         let file = {
-            let mut handles = self.handles.borrow_mut();
+            let mut handles = self.resources.borrow_mut();
             #[cfg(windows)]
             {
                 let file = handles.resource(handle)?;
@@ -2285,129 +1034,194 @@ impl AsyncHost {
         #[cfg(unix)]
         {
             let raw_fd = file.as_fd()?.as_raw_fd();
-            let mut polls = self.polls.borrow_mut();
-            for poll in polls.polls.values_mut() {
-                if poll.registered_fds.remove(&raw_fd) {
-                    let _ = poll::poll_unregister(&poll.instance, raw_fd);
-                }
-            }
-            let (completion_source_closed, old_signal_mask) = {
-                let mut completions = self.thread_pool_completions.borrow_mut();
-                if completions.source == Some(handle) {
-                    completions.source = None;
-                    completions.notifier = None;
-                    (true, completions.old_signal_mask.take())
-                } else {
-                    (false, None)
-                }
-            };
-            if completion_source_closed {
-                for poll in polls.polls.values_mut() {
-                    poll.completion_notifier = None;
-                }
-                if let Some(old_signal_mask) = old_signal_mask {
-                    let _ =
-                        crate::async_sys::signal::restore_thread_pool_signal_mask(&old_signal_mask);
-                }
+            self.polls.borrow_mut().unregister_fd(raw_fd);
+            let registration = self
+                .thread_pool_registration
+                .borrow_mut()
+                .take_if(|registration| registration.source == handle);
+            if let Some(registration) = registration {
+                self.unregister_thread_pool(registration);
             }
         }
         Ok(())
     }
 
-    pub(crate) fn insert_socket_resource(
+    pub(crate) fn make_tcp_socket(&self, family: i32) -> AsyncHostResult<HostHandle> {
+        let socket = self.network.make_tcp_socket(family)?;
+        Ok(self.resources.borrow_mut().insert_resource(socket))
+    }
+
+    pub(crate) fn make_udp_socket(
         &self,
-        raw_socket: RawSocket,
-        class: ResourceClass,
         family: i32,
-    ) -> HostHandle {
-        let file = Resource::new_socket(raw_socket, class, family);
-        self.handles.borrow_mut().insert_resource(file)
+        multicast: bool,
+    ) -> AsyncHostResult<HostHandle> {
+        let socket = self.network.make_udp_socket(family, multicast)?;
+        Ok(self.resources.borrow_mut().insert_resource(socket))
     }
 
-    pub(crate) fn insert_failed_job(&self, error: AsyncHostError) -> AsyncHostResult<u64> {
-        self.insert_job(thread_pool::make_failed_job(error.errno()))
+    pub(crate) fn bind(&self, handle: HostHandle, addr: &[u8]) -> AsyncHostResult<()> {
+        self.with_resource(handle, |socket| self.network.bind(socket, addr))
     }
 
-    pub(crate) fn policy(&self) -> &AsyncPolicy {
-        &self.policy
+    pub(crate) fn listen(&self, handle: HostHandle) -> AsyncHostResult<()> {
+        self.with_resource(handle, |socket| self.network.listen(socket))
+    }
+
+    pub(crate) fn connect_udp(&self, handle: HostHandle, addr: &[u8]) -> AsyncHostResult<()> {
+        self.with_resource(handle, |socket| self.network.connect_udp(socket, addr))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn connect_tcp(&self, handle: HostHandle, addr: &[u8]) -> AsyncHostResult<()> {
+        self.with_resource(handle, |socket| self.network.connect_tcp(socket, addr))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn recv_from(
+        &self,
+        handle: HostHandle,
+        data: &mut [u8],
+        addr: &mut [u8],
+    ) -> AsyncHostResult<usize> {
+        self.with_resource(handle, |socket| self.network.recv_from(socket, data, addr))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn send_to(
+        &self,
+        handle: HostHandle,
+        data: &[u8],
+        addr: &[u8],
+    ) -> AsyncHostResult<usize> {
+        self.with_resource(handle, |socket| self.network.send_to(socket, data, addr))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn accept(
+        &self,
+        handle: HostHandle,
+        addr: &mut [u8],
+    ) -> AsyncHostResult<HostHandle> {
+        let socket = self.with_resource(handle, |socket| self.network.accept(socket, addr))?;
+        Ok(self.resources.borrow_mut().insert_resource(socket))
+    }
+
+    pub(crate) fn make_bind_job(&self, socket: ResourceRef, addr: Vec<u8>) -> AsyncHostResult<u64> {
+        let job = self
+            .network
+            .make_bind_job(socket, addr)
+            .map(thread_pool::Job::from)
+            .unwrap_or_else(|error| thread_pool::make_failed_job(error.errno()));
+        self.insert_job(job)
+    }
+
+    pub(crate) fn make_getaddrinfo_job(&self, host: OsString) -> AsyncHostResult<u64> {
+        let job = self
+            .network
+            .make_getaddrinfo_job(host)
+            .map(thread_pool::Job::from)
+            .unwrap_or_else(|error| thread_pool::make_failed_job(error.errno()));
+        self.insert_job(job)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn insert_file_resource(&self, raw_fd: RawFd) -> HostHandle {
+        self.resources
+            .borrow_mut()
+            .insert_resource(Resource::new(raw_fd))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn kqueue_watcher_add_file(
+        &self,
+        kqueue_handle: HostHandle,
+        file_handle: HostHandle,
+    ) -> AsyncHostResult<()> {
+        let kqueue = self.acquire_resource(kqueue_handle)?;
+        let file = self.acquire_resource(file_handle)?;
+        crate::filesystem::watch::add_file(&self.filesystem, &kqueue, &file, file_handle)
+    }
+
+    pub(crate) fn tls(&self) -> &HostTls {
+        &self.tls
+    }
+
+    pub(crate) fn network(&self) -> &HostNetwork {
+        &self.network
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn filesystem(&self) -> &HostFs {
+        &self.filesystem
+    }
+
+    pub(crate) fn process(&self) -> &HostProcess {
+        &self.process
+    }
+
+    pub(crate) fn process_inputs(&self) -> &ProcessInputs {
+        &self.process_inputs
     }
 
     #[cfg(test)]
     pub(crate) fn check_owned_child_pid(&self, pid: i32) -> AsyncHostResult<()> {
-        Self::check_owned_child_pid_in(self.process_policy_state.as_deref(), pid)
+        self.process.check_owned_child_pid(pid)
     }
 
-    pub(crate) fn with_owned_child_pid<T>(
-        &self,
-        pid: i32,
-        f: impl FnOnce() -> AsyncHostResult<T>,
-    ) -> AsyncHostResult<T> {
-        let Some(state) = self.process_policy_state.as_deref() else {
-            return f();
-        };
-        let state = state.inner.lock().unwrap();
-        if !state.owned_child_pids.contains(&pid) {
-            return Err(AsyncHostError::PermissionDenied);
+    fn process_handle_pid(&self, handle: HostHandle) -> AsyncHostResult<Option<i32>> {
+        if handle == self.invalid_fd() {
+            return Ok(None);
         }
-        f()
+        self.process.process_handle_pid(handle)
     }
 
-    #[cfg(unix)]
-    pub(crate) fn finish_owned_child<T>(
-        &self,
-        pid: i32,
-        handle: Option<HostHandle>,
-        f: impl FnOnce() -> AsyncHostResult<T>,
-    ) -> AsyncHostResult<T> {
-        let Some(state) = self.process_policy_state.as_deref() else {
-            return f();
-        };
-        let mut state = state.inner.lock().unwrap();
-        if !state.owned_child_pids.contains(&pid)
-            || handle.is_some_and(|handle| state.process_handle_pids.get(&handle) != Some(&pid))
-        {
-            return Err(AsyncHostError::PermissionDenied);
+    pub(crate) fn open_process_handle(&self, pid: i32) -> AsyncHostResult<HostHandle> {
+        match self.process.open_handle(pid)? {
+            Some(resource) => {
+                let handle = self.resources.borrow_mut().insert_resource(resource);
+                self.process.track_process_handle(handle, pid);
+                Ok(handle)
+            }
+            None => {
+                // A PID-only target is a successful fallback, not an error.
+                self.set_errno(0);
+                Ok(self.invalid_fd())
+            }
         }
-        let result = f()?;
-        state.owned_child_pids.remove(&pid);
-        Ok(result)
     }
 
-    #[cfg(windows)]
-    pub(crate) fn finish_process_handle<T>(
+    pub(crate) fn read_process_exit(
         &self,
-        pid: i32,
         handle: HostHandle,
-        f: impl FnOnce() -> AsyncHostResult<T>,
-    ) -> AsyncHostResult<T> {
-        let Some(state) = self.process_policy_state.as_deref() else {
-            return f();
+        pid: i32,
+        accept: impl FnOnce(i32) -> AsyncHostResult<()>,
+    ) -> AsyncHostResult<()> {
+        let resource = if handle == self.invalid_fd() {
+            None
+        } else {
+            Some(self.acquire_resource(handle)?)
         };
-        let mut state = state.inner.lock().unwrap();
-        if state.process_handle_pids.get(&handle) != Some(&pid) {
-            return Err(AsyncHostError::PermissionDenied);
-        }
-        let result = f()?;
-        state.owned_child_pids.remove(&pid);
-        Ok(result)
+        self.process.read_exit(
+            pid,
+            resource.as_deref().map(|resource| (handle, resource)),
+            accept,
+        )
     }
 
-    pub(crate) fn process_handle_pid(&self, handle: HostHandle) -> AsyncHostResult<Option<i32>> {
-        let Some(state) = self.process_policy_state.as_deref() else {
-            return Ok(None);
+    pub(crate) fn make_wait_for_process_job(
+        &self,
+        handle: HostHandle,
+        pid: i32,
+    ) -> AsyncHostResult<HostHandle> {
+        let tracked_pid = self.process_handle_pid(handle)?;
+        let resource = if handle == self.invalid_fd() {
+            None
+        } else {
+            Some(self.acquire_resource(handle)?)
         };
-        if handle == INVALID_HOST_HANDLE || handle == self.invalid_fd() {
-            return Ok(None);
-        }
-        state
-            .inner
-            .lock()
-            .unwrap()
-            .process_handle_pids
-            .get(&handle)
-            .copied()
-            .map(Some)
-            .ok_or(AsyncHostError::PermissionDenied)
+        let job = self.process.wait_job(resource, tracked_pid, pid)?;
+        self.insert_job(job)
     }
 
     #[cfg(test)]
@@ -2416,79 +1230,11 @@ impl AsyncHost {
         handle: HostHandle,
         pid: i32,
     ) -> AsyncHostResult<()> {
-        let Some(state) = self.process_policy_state.as_deref() else {
-            return Ok(());
-        };
-        if state.inner.lock().unwrap().process_handle_pids.get(&handle) == Some(&pid) {
-            Ok(())
-        } else {
-            Err(AsyncHostError::PermissionDenied)
-        }
-    }
-
-    fn track_process_handle(&self, handle: HostHandle, pid: i32) {
-        if let Some(state) = self.process_policy_state.as_deref() {
-            state
-                .inner
-                .lock()
-                .unwrap()
-                .process_handle_pids
-                .insert(handle, pid);
-        }
+        self.process.check_process_handle_pid(handle, pid)
     }
 
     fn untrack_process_handle(&self, handle: HostHandle) {
-        if let Some(state) = self.process_policy_state.as_deref() {
-            let mut state = state.inner.lock().unwrap();
-            if let Some(pid) = state.process_handle_pids.remove(&handle)
-                && !state
-                    .process_handle_pids
-                    .values()
-                    .any(|tracked_pid| *tracked_pid == pid)
-            {
-                state.owned_child_pids.remove(&pid);
-            }
-        }
-    }
-
-    pub(crate) fn with_raw_resource_class<T>(
-        &self,
-        handle: HostHandle,
-        class: ResourceClass,
-        f: impl FnOnce(RawSocket) -> AsyncHostResult<T>,
-    ) -> AsyncHostResult<T> {
-        debug_assert!(class.is_socket());
-        self.with_resource_of_class(handle, class, |file| {
-            #[cfg(unix)]
-            let socket = file.as_fd()?.as_raw_fd();
-            #[cfg(windows)]
-            let socket = file.as_socket()?.as_raw_socket();
-            f(socket)
-        })
-    }
-
-    pub(crate) fn with_raw_socket<T>(
-        &self,
-        handle: HostHandle,
-        f: impl FnOnce(RawSocket) -> AsyncHostResult<T>,
-    ) -> AsyncHostResult<T> {
-        let handles = self.handles.borrow();
-        let file = handles.socket(handle)?;
-        #[cfg(unix)]
-        let socket = file.as_fd()?.as_raw_fd();
-        #[cfg(windows)]
-        let socket = file.as_socket()?.as_raw_socket();
-        f(socket)
-    }
-
-    #[cfg(any(windows, target_os = "linux"))]
-    pub(crate) fn insert_host_process_handle(&self, raw_fd: RawFd, pid: i32) -> HostHandle {
-        let handle = self
-            .handles
-            .borrow_mut()
-            .insert_resource(Resource::new(raw_fd));
-        self.track_process_handle(handle, pid);
-        handle
+        self.process.untrack_process_handle(handle);
     }
 
     pub(crate) fn with_resource<T>(
@@ -2496,7 +1242,7 @@ impl AsyncHost {
         handle: HostHandle,
         f: impl FnOnce(&Resource) -> AsyncHostResult<T>,
     ) -> AsyncHostResult<T> {
-        let handles = self.handles.borrow();
+        let handles = self.resources.borrow();
         f(handles.resource(handle)?)
     }
 
@@ -2506,12 +1252,12 @@ impl AsyncHost {
         class: ResourceClass,
         f: impl FnOnce(&Resource) -> AsyncHostResult<T>,
     ) -> AsyncHostResult<T> {
-        let handles = self.handles.borrow();
+        let handles = self.resources.borrow();
         f(handles.resource_of_class(handle, class)?)
     }
 
     pub(crate) fn acquire_resource(&self, handle: HostHandle) -> AsyncHostResult<ResourceRef> {
-        self.handles.borrow().acquire_resource(handle)
+        self.resources.borrow().acquire_resource(handle)
     }
 
     pub(crate) fn acquire_resource_of_class(
@@ -2519,7 +1265,7 @@ impl AsyncHost {
         handle: HostHandle,
         class: ResourceClass,
     ) -> AsyncHostResult<ResourceRef> {
-        self.handles
+        self.resources
             .borrow()
             .acquire_resource_of_class(handle, class)
     }
@@ -2528,7 +1274,7 @@ impl AsyncHost {
         &self,
         handle: HostHandle,
     ) -> AsyncHostResult<ResourceRef> {
-        self.handles.borrow().acquire_socket(handle)
+        self.resources.borrow().acquire_socket(handle)
     }
 
     pub(crate) fn pipe(
@@ -2536,36 +1282,33 @@ impl AsyncHost {
         read_end_is_async: bool,
         write_end_is_async: bool,
     ) -> AsyncHostResult<[HostHandle; 2]> {
-        let mut handles = self.handles.borrow_mut();
-        crate::async_sys::internal::fd_util::stub::pipe_resources(
-            &mut *handles,
-            read_end_is_async,
-            write_end_is_async,
-        )
+        let [read, write] = crate::filesystem::pipe(read_end_is_async, write_end_is_async)?;
+        let read = Resource::from_file(read, crate::filesystem::FileGrant::UNTRACKED);
+        let write = if write_end_is_async {
+            Resource::async_pipe_writer(write)
+        } else {
+            Resource::from_file(write, crate::filesystem::FileGrant::UNTRACKED)
+        };
+        let mut resources = self.resources.borrow_mut();
+        Ok([
+            resources.insert_resource(read),
+            resources.insert_resource(write),
+        ])
+    }
+
+    pub(crate) fn stdio_kind(&self, handle: HostHandle) -> AsyncHostResult<i32> {
+        self.with_resource(handle, |file| self.filesystem.resource_stdio_kind(file))
     }
 
     pub(crate) fn kind_of_fd(&self, handle: HostHandle) -> AsyncHostResult<i32> {
-        self.with_resource(handle, |file| {
-            #[cfg(unix)]
-            {
-                crate::async_sys::internal::fd_util::stub::kind_of_file(file.as_file()?)
-            }
-            #[cfg(windows)]
-            {
-                if file.resource_class().is_socket() {
-                    crate::async_sys::internal::fd_util::stub::kind_of_socket(file.as_socket()?)
-                } else {
-                    crate::async_sys::internal::fd_util::stub::kind_of_file(file.as_file()?)
-                }
-            }
-        })
+        self.with_resource(handle, |file| self.filesystem.resource_kind(file))
     }
 
     pub(crate) fn set_cloexec(&self, handle: HostHandle) -> AsyncHostResult<()> {
         self.with_resource(handle, |file| {
             #[cfg(unix)]
             {
-                crate::async_sys::internal::fd_util::stub::set_cloexec(file.as_file()?.as_raw_fd())
+                Ok(crate::filesystem::set_cloexec(file.as_file()?.as_raw_fd())?)
             }
             #[cfg(windows)]
             {
@@ -2580,14 +1323,15 @@ impl AsyncHost {
         &self,
         memory: &mut (impl GuestMemory + ?Sized),
         handle: HostHandle,
-        dst: i32,
-        offset: i32,
-        len: i32,
+        dst: u32,
+        offset: u32,
+        len: u32,
     ) -> AsyncHostResult<i32> {
-        let offset_dst = dst.checked_add(offset).ok_or(AsyncHostError::Fault)?;
-        let dst = memory.read_exact_mut(offset_dst, len)?;
+        let dst = dst.checked_add(offset).ok_or(AsyncHostError::Fault)?;
+        let dst = memory.read_exact_mut(dst, len)?;
         self.with_resource(handle, |file| {
-            crate::async_sys::internal::event_loop::io::read(file.as_file()?.as_raw_fd(), dst)
+            self.filesystem
+                .read(file, dst)
                 .and_then(|ret| i32::try_from(ret).map_err(|_| AsyncHostError::Fault))
         })
     }
@@ -2597,908 +1341,89 @@ impl AsyncHost {
         &self,
         memory: &mut (impl GuestMemory + ?Sized),
         handle: HostHandle,
-        src: i32,
-        offset: i32,
-        len: i32,
+        src: u32,
+        offset: u32,
+        len: u32,
     ) -> AsyncHostResult<i32> {
-        let offset_src = src.checked_add(offset).ok_or(AsyncHostError::Fault)?;
-        let src = memory.read_exact(offset_src, len)?;
+        let src = src.checked_add(offset).ok_or(AsyncHostError::Fault)?;
+        let src = memory.read_exact(src, len)?;
         self.with_resource(handle, |file| {
-            crate::async_sys::internal::event_loop::io::write(file.as_file()?.as_raw_fd(), src)
+            self.filesystem
+                .write(file, src)
                 .and_then(|ret| i32::try_from(ret).map_err(|_| AsyncHostError::Fault))
         })
     }
 
-    #[cfg(windows)]
-    fn read_guest_slice(
-        memory: &mut (impl GuestMemory + ?Sized),
-        ptr: i32,
-        offset: i32,
-        len: i32,
-    ) -> AsyncHostResult<Vec<u8>> {
-        let start = ptr.checked_add(offset).ok_or(AsyncHostError::Fault)?;
-        Ok(memory.read_exact(start, len)?.to_vec())
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn make_file_read_io_result(&self, len: i32, position: i64) -> AsyncHostResult<u64> {
-        self.insert_io_result(HostIoResult::for_file_read(len, position)?)
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn make_file_write_io_result(
-        &self,
-        memory: &mut (impl GuestMemory + ?Sized),
-        src: i32,
-        offset: i32,
-        len: i32,
-        position: i64,
-    ) -> AsyncHostResult<u64> {
-        let buffer = Self::read_guest_slice(memory, src, offset, len)?;
-        self.insert_io_result(HostIoResult::for_file_write(buffer, position))
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn make_socket_read_io_result(&self, len: i32, flags: i32) -> AsyncHostResult<u64> {
-        self.insert_io_result(HostIoResult::for_socket_read(len, flags)?)
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn make_socket_write_io_result(
-        &self,
-        memory: &mut (impl GuestMemory + ?Sized),
-        src: i32,
-        offset: i32,
-        len: i32,
-        flags: i32,
-    ) -> AsyncHostResult<u64> {
-        let buffer = Self::read_guest_slice(memory, src, offset, len)?;
-        self.insert_io_result(HostIoResult::for_socket_write(buffer, flags))
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn make_socket_with_addr_read_io_result(
-        &self,
-        memory: &mut (impl GuestMemory + ?Sized),
-        len: i32,
-        flags: i32,
-        addr: i32,
-        addr_len: i32,
-    ) -> AsyncHostResult<u64> {
-        let addr_buffer = memory.read_exact(addr, addr_len)?.to_vec();
-        self.insert_io_result(HostIoResult::for_socket_with_addr_read(
-            len,
-            flags,
-            addr_buffer,
-        )?)
-    }
-
-    #[cfg(windows)]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn make_socket_with_addr_write_io_result(
-        &self,
-        memory: &mut (impl GuestMemory + ?Sized),
-        src: i32,
-        offset: i32,
-        len: i32,
-        flags: i32,
-        addr: i32,
-        addr_len: i32,
-    ) -> AsyncHostResult<u64> {
-        let buffer = Self::read_guest_slice(memory, src, offset, len)?;
-        let addr_buffer = memory.read_exact(addr, addr_len)?.to_vec();
-        self.insert_io_result(HostIoResult::for_socket_with_addr_write(
-            buffer,
-            flags,
-            addr_buffer,
-        )?)
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn make_connect_io_result(
-        &self,
-        memory: &mut (impl GuestMemory + ?Sized),
-        addr: i32,
-        addr_len: i32,
-    ) -> AsyncHostResult<u64> {
-        let addr_buffer = memory.read_exact(addr, addr_len)?.to_vec();
-        self.insert_io_result(HostIoResult::for_connect(addr_buffer))
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn make_accept_io_result(&self, addr_len: i32) -> AsyncHostResult<u64> {
-        self.insert_io_result(HostIoResult::for_accept(addr_len)?)
-    }
-
-    #[cfg(windows)]
-    fn insert_io_result(&self, result: HostIoResult) -> AsyncHostResult<u64> {
-        let key = self.handles.borrow_mut().insert(HandleKind::IoResult);
-        let handle = handle_from_key(key);
-        let overlapped = {
-            let mut io_results = self.io_results.borrow_mut();
-            io_results.io_results.insert(key, Box::new(result));
-            io_results
-                .io_results
-                .get_mut(key)
-                .ok_or(AsyncHostError::Badf)?
-                .overlapped_addr()
-        };
-        self.io_results
-            .borrow_mut()
-            .io_results_by_overlapped
-            .insert(overlapped, handle);
-        Ok(handle)
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn free_io_result(&self, handle: u64) -> AsyncHostResult<()> {
-        let mut handles = self.handles.borrow_mut();
-        let key = handles.io_result(handle)?;
-        let mut io_results = self.io_results.borrow_mut();
-        let result = io_results
-            .io_results
-            .get_mut(key)
-            .ok_or(AsyncHostError::Badf)?;
-        if result.is_pending() {
-            return Err(AsyncHostError::Inval);
-        }
-        let mut result = io_results
-            .io_results
-            .remove(key)
-            .ok_or(AsyncHostError::Badf)?;
-        handles.remove_io_result(handle)?;
-        let overlapped = result.overlapped_addr();
-        io_results.io_results_by_overlapped.remove(&overlapped);
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn io_result_get_event(&self, handle: u64) -> AsyncHostResult<i32> {
-        let key = self.handles.borrow().io_result(handle)?;
-        let io_results = self.io_results.borrow();
-        let result = io_results.io_results.get(key).ok_or(AsyncHostError::Badf)?;
-        Ok(result.event)
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn cancel_io_result(
-        &self,
-        result_handle: u64,
-        fd_handle: HostHandle,
-    ) -> AsyncHostResult<i32> {
-        let handles = self.handles.borrow();
-        let file = handles.resource(fd_handle)?;
-        let result_key = handles.io_result(result_handle)?;
-        let mut io_results = self.io_results.borrow_mut();
-        let result = io_results
-            .io_results
-            .get_mut(result_key)
-            .ok_or(AsyncHostError::Badf)?;
-        result.validate_pending_resource(file)?;
-        result.cancel_pending()
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn io_result_get_status(
-        &self,
-        result_handle: u64,
-        fd_handle: HostHandle,
-    ) -> AsyncHostResult<i32> {
-        use windows_sys::Win32::System::IO::GetOverlappedResult;
-
-        let handles = self.handles.borrow();
-        let file = handles.resource(fd_handle)?;
-        let raw_handle = raw_overlapped_handle(file)?;
-        let result_key = handles.io_result(result_handle)?;
-        let mut io_results = self.io_results.borrow_mut();
-        let result = io_results
-            .io_results
-            .get_mut(result_key)
-            .ok_or(AsyncHostError::Badf)?;
-        result.validate_pending_resource(file)?;
-        let mut bytes_transferred = 0;
-        if unsafe {
-            GetOverlappedResult(
-                raw_handle,
-                result.overlapped_ptr(),
-                &mut bytes_transferred,
-                0,
-            )
-        } == 0
-        {
-            let error = last_native_error();
-            if !matches!(
-                error,
-                AsyncHostError::Native(errno)
-                    if errno == windows_sys::Win32::Foundation::ERROR_IO_INCOMPLETE as i32
-            ) {
-                result.clear_pending();
-            }
-            return Err(error);
-        }
-        result.clear_pending();
-        i32::try_from(bytes_transferred).map_err(|_| AsyncHostError::Fault)
-    }
-
-    #[cfg(windows)]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn io_result_copy_read(
-        &self,
-        memory: &mut (impl GuestMemory + ?Sized),
-        result_handle: u64,
-        dst: i32,
-        offset: i32,
-        len: i32,
-    ) -> AsyncHostResult<()> {
-        let key = self.handles.borrow().io_result(result_handle)?;
-        let io_results = self.io_results.borrow();
-        let result = io_results.io_results.get(key).ok_or(AsyncHostError::Badf)?;
-        result.copy_read_result(memory, dst, offset, len)
-    }
-
-    #[cfg(windows)]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn io_result_copy_read_with_addr(
-        &self,
-        memory: &mut (impl GuestMemory + ?Sized),
-        result_handle: u64,
-        dst: i32,
-        offset: i32,
-        len: i32,
-        addr: i32,
-        addr_len: i32,
-    ) -> AsyncHostResult<()> {
-        let key = self.handles.borrow().io_result(result_handle)?;
-        let io_results = self.io_results.borrow();
-        let result = io_results.io_results.get(key).ok_or(AsyncHostError::Badf)?;
-        result.copy_read_result_with_addr(memory, dst, offset, len, addr, addr_len)
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn read_io_result(
-        &self,
-        fd_handle: HostHandle,
-        result_handle: u64,
-    ) -> AsyncHostResult<i32> {
-        use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, ERROR_IO_PENDING};
-        use windows_sys::Win32::Networking::WinSock as ws;
-        use windows_sys::Win32::Storage::FileSystem::ReadFile;
-
-        // The accepted resource class depends on the IO result kind, so resolve
-        // both while their tables are borrowed.
-        let handles = self.handles.borrow();
-        let result_key = handles.io_result(result_handle)?;
-        let mut io_results = self.io_results.borrow_mut();
-        let result = io_results
-            .io_results
-            .get_mut(result_key)
-            .ok_or(AsyncHostError::Badf)?;
-        if result.is_pending() || result.event != IO_RESULT_READ_EVENT {
-            return Err(AsyncHostError::Inval);
-        }
-        let file = result.kind.resource_ref(&handles, fd_handle)?;
-        let mut bytes_transferred = 0;
-        let success = match result.kind {
-            HostIoKind::File => {
-                let len = u32::try_from(result.buffer.len()).map_err(|_| AsyncHostError::Fault)?;
-                unsafe {
-                    ReadFile(
-                        file.as_file()?.as_raw_handle(),
-                        result.buffer.as_mut_ptr().cast(),
-                        len,
-                        &mut bytes_transferred,
-                        result.overlapped_ptr(),
-                    )
-                }
-            }
-            HostIoKind::Socket => {
-                let buffer = socket_buffer(&mut result.buffer)?;
-                unsafe {
-                    i32::from(
-                        ws::WSARecv(
-                            file.as_socket()?.as_raw_socket() as usize,
-                            &buffer,
-                            1,
-                            &mut bytes_transferred,
-                            &mut result.socket_flags,
-                            result.overlapped_ptr(),
-                            None,
-                        ) == 0,
-                    )
-                }
-            }
-            HostIoKind::SocketWithAddr => {
-                let buffer = socket_buffer(&mut result.buffer)?;
-                result.addr_len =
-                    i32::try_from(result.addr_buffer.len()).map_err(|_| AsyncHostError::Fault)?;
-                let addr_len = std::ptr::addr_of_mut!(result.addr_len);
-                let flags = std::ptr::addr_of_mut!(result.socket_flags);
-                let addr = result.addr_buffer.as_mut_ptr().cast::<ws::SOCKADDR>();
-                let overlapped = result.overlapped_ptr();
-                unsafe {
-                    i32::from(
-                        ws::WSARecvFrom(
-                            file.as_socket()?.as_raw_socket() as usize,
-                            &buffer,
-                            1,
-                            &mut bytes_transferred,
-                            flags,
-                            addr,
-                            addr_len,
-                            overlapped,
-                            None,
-                        ) == 0,
-                    )
-                }
-            }
-            HostIoKind::Connect | HostIoKind::Accept => return Err(AsyncHostError::Inval),
-        };
-        if success != 0 {
-            return i32::try_from(bytes_transferred).map_err(|_| AsyncHostError::Fault);
-        }
-        let errno = match result.kind {
-            HostIoKind::Socket | HostIoKind::SocketWithAddr => last_wsa_errno(),
-            _ => last_errno(),
-        };
-        if errno == ERROR_HANDLE_EOF as i32 {
-            Ok(0)
-        } else if errno == ERROR_IO_PENDING as i32 {
-            result.mark_pending(Arc::clone(file))?;
-            Err(AsyncHostError::Native(errno))
-        } else {
-            Err(AsyncHostError::Native(errno))
-        }
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn write_io_result(
-        &self,
-        fd_handle: HostHandle,
-        result_handle: u64,
-    ) -> AsyncHostResult<i32> {
-        use windows_sys::Win32::Foundation::ERROR_IO_PENDING;
-        use windows_sys::Win32::Networking::WinSock as ws;
-        use windows_sys::Win32::Storage::FileSystem::WriteFile;
-
-        // The accepted resource class depends on the IO result kind, so resolve
-        // both while their tables are borrowed.
-        let handles = self.handles.borrow();
-        let result_key = handles.io_result(result_handle)?;
-        let mut io_results = self.io_results.borrow_mut();
-        let result = io_results
-            .io_results
-            .get_mut(result_key)
-            .ok_or(AsyncHostError::Badf)?;
-        if result.is_pending() || result.event != IO_RESULT_WRITE_EVENT {
-            return Err(AsyncHostError::Inval);
-        }
-        let file = result.kind.resource_ref(&handles, fd_handle)?;
-        if result.kind == HostIoKind::SocketWithAddr {
-            self.policy.connect_socket(&result.addr_buffer)?;
-        }
-        let mut bytes_transferred = 0;
-        let success = match result.kind {
-            HostIoKind::File => {
-                let len = u32::try_from(result.buffer.len()).map_err(|_| AsyncHostError::Fault)?;
-                unsafe {
-                    WriteFile(
-                        file.as_file()?.as_raw_handle(),
-                        result.buffer.as_ptr().cast(),
-                        len,
-                        &mut bytes_transferred,
-                        result.overlapped_ptr(),
-                    )
-                }
-            }
-            HostIoKind::Socket => {
-                let buffer = socket_buffer(&mut result.buffer)?;
-                unsafe {
-                    i32::from(
-                        ws::WSASend(
-                            file.as_socket()?.as_raw_socket() as usize,
-                            &buffer,
-                            1,
-                            &mut bytes_transferred,
-                            result.socket_flags,
-                            result.overlapped_ptr(),
-                            None,
-                        ) == 0,
-                    )
-                }
-            }
-            HostIoKind::SocketWithAddr => {
-                let buffer = socket_buffer(&mut result.buffer)?;
-                unsafe {
-                    i32::from(
-                        ws::WSASendTo(
-                            file.as_socket()?.as_raw_socket() as usize,
-                            &buffer,
-                            1,
-                            &mut bytes_transferred,
-                            result.socket_flags,
-                            result.addr_buffer.as_ptr().cast::<ws::SOCKADDR>(),
-                            result.addr_len,
-                            result.overlapped_ptr(),
-                            None,
-                        ) == 0,
-                    )
-                }
-            }
-            HostIoKind::Connect | HostIoKind::Accept => return Err(AsyncHostError::Inval),
-        };
-        if success != 0 {
-            i32::try_from(bytes_transferred).map_err(|_| AsyncHostError::Fault)
-        } else {
-            let errno = match result.kind {
-                HostIoKind::Socket | HostIoKind::SocketWithAddr => last_wsa_errno(),
-                _ => last_errno(),
-            };
-            let error = AsyncHostError::Native(errno);
-            if matches!(error, AsyncHostError::Native(errno) if errno == ERROR_IO_PENDING as i32) {
-                result.mark_pending(Arc::clone(file))?;
-            }
-            Err(error)
-        }
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn connect_io_result(
-        &self,
-        fd_handle: HostHandle,
-        result_handle: u64,
-    ) -> AsyncHostResult<i32> {
-        use windows_sys::Win32::Networking::WinSock as ws;
-
-        let handles = self.handles.borrow();
-        let file = handles.resource_of_class(fd_handle, ResourceClass::TcpSocket)?;
-        let raw_socket = file.as_socket()?.as_raw_socket();
-        let result_key = handles.io_result(result_handle)?;
-        let mut io_results = self.io_results.borrow_mut();
-        let result = io_results
-            .io_results
-            .get_mut(result_key)
-            .ok_or(AsyncHostError::Badf)?;
-        if result.kind != HostIoKind::Connect || result.is_pending() {
-            return Err(AsyncHostError::Inval);
-        }
-        self.policy.connect_socket(&result.addr_buffer)?;
-
-        bind_any_for_connect(raw_socket, &result.addr_buffer)?;
-        let connect_ex = get_wsa_extension::<ws::LPFN_CONNECTEX>(raw_socket, &ws::WSAID_CONNECTEX)?
-            .ok_or(AsyncHostError::Inval)?;
-        let addr_len = socket_addr_len(&result.addr_buffer)?;
-        let success = unsafe {
-            connect_ex(
-                raw_socket as usize,
-                result.addr_buffer.as_ptr().cast::<ws::SOCKADDR>(),
-                addr_len,
-                std::ptr::null(),
-                0,
-                std::ptr::null_mut(),
-                result.overlapped_ptr(),
-            )
-        };
-        if success != 0 {
-            Ok(1)
-        } else {
-            let errno = last_wsa_errno();
-            if errno == windows_sys::Win32::Foundation::ERROR_IO_PENDING as i32 {
-                result.mark_pending(
-                    handles.acquire_resource_of_class(fd_handle, ResourceClass::TcpSocket)?,
-                )?;
-            }
-            Err(AsyncHostError::Native(errno))
-        }
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn setup_connected_socket(&self, fd_handle: HostHandle) -> AsyncHostResult<()> {
-        use windows_sys::Win32::Networking::WinSock as ws;
-
-        self.with_resource_of_class(fd_handle, ResourceClass::TcpSocket, |file| {
-            let yes: u32 = 1;
-            if unsafe {
-                ws::setsockopt(
-                    file.as_socket()?.as_raw_socket() as usize,
-                    ws::SOL_SOCKET,
-                    ws::SO_UPDATE_CONNECT_CONTEXT,
-                    (&yes as *const u32).cast(),
-                    std::mem::size_of_val(&yes) as i32,
-                )
-            } == ws::SOCKET_ERROR
-            {
-                Err(AsyncHostError::Native(last_wsa_errno()))
-            } else {
-                Ok(())
-            }
-        })
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn accept_io_result(
-        &self,
-        server_fd_handle: HostHandle,
-        conn_fd_handle: HostHandle,
-        result_handle: u64,
-    ) -> AsyncHostResult<i32> {
-        use windows_sys::Win32::Networking::WinSock as ws;
-
-        let handles = self.handles.borrow();
-        let server_file = handles.resource_of_class(server_fd_handle, ResourceClass::TcpSocket)?;
-        let conn_file = handles.resource_of_class(conn_fd_handle, ResourceClass::TcpSocket)?;
-        let server_socket = server_file.as_socket()?.as_raw_socket();
-        let conn_socket = conn_file.as_socket()?.as_raw_socket();
-        let result_key = handles.io_result(result_handle)?;
-        let mut io_results = self.io_results.borrow_mut();
-        let result = io_results
-            .io_results
-            .get_mut(result_key)
-            .ok_or(AsyncHostError::Badf)?;
-        if result.kind != HostIoKind::Accept || result.is_pending() {
-            return Err(AsyncHostError::Inval);
-        }
-
-        let accept_ex = get_wsa_extension::<ws::LPFN_ACCEPTEX>(server_socket, &ws::WSAID_ACCEPTEX)?
-            .ok_or(AsyncHostError::Inval)?;
-        let addr_len = u32::try_from(result.addr_len).map_err(|_| AsyncHostError::Fault)?;
-        let accept_addr_len = addr_len.checked_add(16).ok_or(AsyncHostError::Fault)?;
-        let success = unsafe {
-            accept_ex(
-                server_socket as usize,
-                conn_socket as usize,
-                result.accept_buffer.as_mut_ptr().cast(),
-                0,
-                accept_addr_len,
-                accept_addr_len,
-                &mut result.accept_bytes_received,
-                result.overlapped_ptr(),
-            )
-        };
-        if success != 0 {
-            Ok(1)
-        } else {
-            let errno = last_wsa_errno();
-            if errno == windows_sys::Win32::Foundation::ERROR_IO_PENDING as i32 {
-                result.mark_pending_with_close_guard(
-                    handles
-                        .acquire_resource_of_class(server_fd_handle, ResourceClass::TcpSocket)?,
-                    handles.acquire_resource_of_class(conn_fd_handle, ResourceClass::TcpSocket)?,
-                )?;
-            }
-            Err(AsyncHostError::Native(errno))
-        }
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn get_accept_peer_addr(
-        &self,
-        memory: &mut (impl GuestMemory + ?Sized),
-        result_handle: u64,
-        dst: i32,
-        dst_len: i32,
-    ) -> AsyncHostResult<()> {
-        let key = self.handles.borrow().io_result(result_handle)?;
-        let io_results = self.io_results.borrow();
-        let result = io_results.io_results.get(key).ok_or(AsyncHostError::Badf)?;
-        if result.kind != HostIoKind::Accept || result.is_pending() {
-            return Err(AsyncHostError::Inval);
-        }
-        let addr_len = usize::try_from(result.addr_len).map_err(|_| AsyncHostError::Fault)?;
-        let offset = addr_len.checked_add(16).ok_or(AsyncHostError::Fault)?;
-        let end = offset.checked_add(addr_len).ok_or(AsyncHostError::Fault)?;
-        let addr = result
-            .accept_buffer
-            .get(offset..end)
-            .ok_or(AsyncHostError::Fault)?;
-        memory.write_with_capacity(dst, dst_len, addr)
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn setup_accepted_socket(
-        &self,
-        listen_fd_handle: HostHandle,
-        accept_fd_handle: HostHandle,
-    ) -> AsyncHostResult<()> {
-        use windows_sys::Win32::Networking::WinSock as ws;
-
-        let handles = self.handles.borrow();
-        let listen_file = handles.resource_of_class(listen_fd_handle, ResourceClass::TcpSocket)?;
-        let accept_file = handles.resource_of_class(accept_fd_handle, ResourceClass::TcpSocket)?;
-        let listen_socket = listen_file.as_socket()?.as_raw_socket() as usize;
-        if unsafe {
-            ws::setsockopt(
-                accept_file.as_socket()?.as_raw_socket() as usize,
-                ws::SOL_SOCKET,
-                ws::SO_UPDATE_ACCEPT_CONTEXT,
-                (&listen_socket as *const usize).cast(),
-                std::mem::size_of_val(&listen_socket) as i32,
-            )
-        } == ws::SOCKET_ERROR
-        {
-            Err(AsyncHostError::Native(last_wsa_errno()))
-        } else {
-            Ok(())
-        }
-    }
-
     pub(crate) fn try_lock_file(&self, handle: HostHandle, exclusive: bool) -> AsyncHostResult<()> {
         self.with_resource_of_class(handle, ResourceClass::File, |file| {
-            Self::check_file_lock_policy(&self.policy, Some(file), exclusive)?;
-            crate::async_sys::fs::stub::try_lock_acquired_file(file, exclusive)
+            self.filesystem.try_lock_resource(file, exclusive)
         })
     }
 
     pub(crate) fn unlock_file(&self, handle: HostHandle) -> AsyncHostResult<()> {
         self.with_resource_of_class(handle, ResourceClass::File, |file| {
-            crate::async_sys::fs::stub::unlock_acquired_file(file)
+            self.filesystem.unlock_resource(file)
         })
     }
 
     pub(crate) fn run_job(&self, handle: u64) -> AsyncHostResult<()> {
-        let key = self.handles.borrow().job(handle)?;
+        let key = key_from_handle(handle);
         let mut job = self.jobs.borrow_mut().take_ready_job(key)?;
-        Self::run_policy_checked_job(&self.policy, self.process_policy_state.as_deref(), &mut job);
+        Self::run_policy_checked_job(&self.filesystem, &self.process, &mut job);
         self.restore_job(key, job)
     }
 
-    fn run_policy_checked_job(
-        policy: &AsyncPolicy,
-        process_policy_state: Option<&ProcessPolicyState>,
-        job: &mut Job,
-    ) {
-        if let Err(error) = Self::check_job_policy(policy, process_policy_state, job) {
+    fn run_policy_checked_job(filesystem: &HostFs, process: &HostProcess, job: &mut Job) {
+        let preparation = match job.payload_mut() {
+            JobPayload::Process(process_job) => process.prepare_job(process_job),
+            _ => Ok(()),
+        };
+        if let Err(error) = preparation {
             job.set_err(error.errno());
             return;
         }
-        thread_pool::run_host_job(job);
-        if let Err(error) = Self::update_owned_child_pids(process_policy_state, job) {
+        thread_pool::run_host_job(job, filesystem);
+        if let Err(error) = Self::finish_process_job(process, job) {
             job.set_err(error.errno());
         }
     }
 
-    fn check_job_policy(
-        policy: &AsyncPolicy,
-        process_policy_state: Option<&ProcessPolicyState>,
-        job: &Job,
-    ) -> AsyncHostResult<()> {
-        match job.payload() {
-            JobPayload::Open {
-                filename,
-                access,
-                create_mode,
-                append,
-                ..
-            } => policy.open_path(
-                RuntimePathBase::CurrentDirectory,
-                filename,
-                *access,
-                *create_mode,
-                *append,
-            ),
-            JobPayload::FileKindByPath {
-                parent,
-                path,
-                follow_symlink,
-            } => Self::check_path_metadata_policy(
-                policy,
-                Self::resource_path_base(parent.as_deref()),
-                path,
-                *follow_symlink,
-            ),
-            JobPayload::FileSize { file, .. } | JobPayload::FileTime { file, .. } => {
-                Self::check_file_metadata_policy(policy, file.as_deref())
-            }
-            JobPayload::FileTimeByPath {
-                path,
-                follow_symlink,
-                ..
-            } => Self::check_path_metadata_policy(
-                policy,
-                RuntimePathBase::CurrentDirectory,
-                path,
-                *follow_symlink,
-            ),
-            JobPayload::Realpath { path, .. } => {
-                policy.stat_path(RuntimePathBase::CurrentDirectory, path)
-            }
-            JobPayload::Access { path, access } => policy.access_path(path, *access),
-            JobPayload::Chmod { path, .. } => policy.chmod_path(path),
-            JobPayload::Flock { file, exclusive } => {
-                Self::check_file_lock_policy(policy, file.as_deref(), *exclusive)
-            }
-            JobPayload::Remove { path } => policy.remove_path(path),
-            JobPayload::Rename {
-                old_path, new_path, ..
-            } => policy.rename_path(old_path, new_path),
-            JobPayload::Symlink { path, .. } => policy.symlink_path(path),
-            JobPayload::Mkdir { path, .. } => policy.mkdir_path(path),
-            JobPayload::Rmdir { path } => policy.rmdir_path(path),
-            #[cfg(unix)]
-            JobPayload::SpawnUnix { .. } => policy.spawn_process(),
-            #[cfg(windows)]
-            JobPayload::SpawnWindows { .. } => policy.spawn_process(),
-            JobPayload::WaitForProcess {
-                handle,
-                tracked_pid,
-                pid,
-                ..
-            } => {
-                let Some(state) = process_policy_state else {
-                    return Ok(());
-                };
-                Self::check_owned_child_pid_in(Some(state), *pid)?;
-                match (handle.is_some(), *tracked_pid) {
-                    (false, None) => Ok(()),
-                    (true, Some(tracked_pid)) if tracked_pid == *pid => Ok(()),
-                    _ => Err(AsyncHostError::PermissionDenied),
-                }
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn check_owned_child_pid_in(
-        process_policy_state: Option<&ProcessPolicyState>,
-        pid: i32,
-    ) -> AsyncHostResult<()> {
-        let Some(state) = process_policy_state else {
-            return Ok(());
-        };
-        if state.inner.lock().unwrap().owned_child_pids.contains(&pid) {
-            Ok(())
-        } else {
-            Err(AsyncHostError::PermissionDenied)
-        }
-    }
-
-    fn update_owned_child_pids(
-        process_policy_state: Option<&ProcessPolicyState>,
-        job: &Job,
-    ) -> AsyncHostResult<()> {
-        if job.err() != 0 {
-            return Ok(());
-        }
-        match job.payload() {
-            #[cfg(unix)]
-            JobPayload::SpawnUnix { .. } => {
-                if job.ret() >= 0
-                    && let Some(state) = process_policy_state
-                {
-                    state
-                        .inner
-                        .lock()
-                        .unwrap()
-                        .owned_child_pids
-                        .insert(job.ret() as i32);
-                }
-            }
-            #[cfg(windows)]
-            JobPayload::SpawnWindows { .. } => {
-                if job.ret() >= 0
-                    && let Some(state) = process_policy_state
-                {
-                    state
-                        .inner
-                        .lock()
-                        .unwrap()
-                        .owned_child_pids
-                        .insert(job.ret() as i32);
-                }
-            }
-            JobPayload::WaitForProcess {
-                pid,
-                #[cfg(unix)]
-                defer_reap,
-                ..
-            } => {
-                if let Some(state) = process_policy_state {
-                    let mut state = state.inner.lock().unwrap();
-                    #[cfg(unix)]
-                    if *defer_reap {
-                        crate::async_sys::process::reap_process(*pid)?;
-                    }
-                    state.owned_child_pids.remove(pid);
-                } else {
-                    #[cfg(unix)]
-                    if *defer_reap {
-                        crate::async_sys::process::reap_process(*pid)?;
-                    }
-                }
-            }
-            _ => {}
+    fn finish_process_job(process: &HostProcess, job: &Job) -> AsyncHostResult<()> {
+        if let Ok(process_job) = job.process() {
+            process.finish_job(process_job, job.ret(), job.err())?;
         }
         Ok(())
     }
 
-    fn check_file_metadata_policy(
-        policy: &AsyncPolicy,
-        file: Option<&Resource>,
-    ) -> AsyncHostResult<()> {
-        let file = file.ok_or(AsyncHostError::Badf)?;
-        match file.policy_path() {
-            Some(path) => policy.stat_path(RuntimePathBase::CurrentDirectory, path.as_os_str()),
-            None => policy.stat_path(RuntimePathBase::Untracked, std::ffi::OsStr::new("")),
-        }
-    }
-
-    fn check_path_metadata_policy(
-        policy: &AsyncPolicy,
-        base: RuntimePathBase<'_>,
-        path: &std::ffi::OsStr,
-        follow_symlink: bool,
-    ) -> AsyncHostResult<()> {
-        if follow_symlink {
-            policy.stat_path(base, path)
-        } else {
-            policy.stat_entry_path(base, path)
-        }
-    }
-
-    fn check_file_lock_policy(
-        policy: &AsyncPolicy,
-        file: Option<&Resource>,
-        exclusive: bool,
-    ) -> AsyncHostResult<()> {
-        let file = file.ok_or(AsyncHostError::Badf)?;
-        match file.policy_path() {
-            Some(path) => policy.lock_path(
-                RuntimePathBase::CurrentDirectory,
-                path.as_os_str(),
-                exclusive,
-            ),
-            None => policy.lock_path(
-                RuntimePathBase::Untracked,
-                std::ffi::OsStr::new(""),
-                exclusive,
-            ),
-        }
-    }
-
-    fn resource_path_base(parent: Option<&Resource>) -> RuntimePathBase<'_> {
-        match parent {
-            None => RuntimePathBase::CurrentDirectory,
-            Some(parent) => parent
-                .policy_path()
-                .map(RuntimePathBase::PolicyPath)
-                .unwrap_or(RuntimePathBase::Untracked),
-        }
-    }
-
     pub(crate) fn spawn_worker(&self, completion_id: i32, job_handle: u64) -> AsyncHostResult<u64> {
         let completion_id = WorkerCompletionId::from_abi(completion_id);
-        let job_key = self.handles.borrow().job(job_handle)?;
+        let job_key = key_from_handle(job_handle);
         #[cfg(unix)]
-        let worker = {
-            let completion_notifier = self
-                .thread_pool_completions
-                .borrow()
-                .notifier
-                .clone()
-                .ok_or(AsyncHostError::Badf)?;
-            let init_job = self.take_worker_job(completion_id, job_key)?;
-            self.spawn_worker_thread(init_job, move |completion_id| {
-                let _ = completion_notifier.notify(completion_id.as_i32());
-            })
-        };
+        let completion_notifier = self.thread_pool_notifier()?;
         #[cfg(windows)]
-        let worker = {
-            let completion_target = self
-                .thread_pool_completions
-                .borrow()
-                .target
-                .clone()
-                .ok_or(AsyncHostError::Badf)?;
-            let init_job = self.take_worker_job(completion_id, job_key)?;
-            self.spawn_worker_thread(init_job, move |completion_id| {
-                let _ = poll::post_thread_pool_completion(
-                    &completion_target.port,
-                    completion_id.as_i32(),
-                );
-            })
-        };
-        let key = self.handles.borrow_mut().insert(HandleKind::Worker);
-        self.workers.borrow_mut().insert(key, worker);
-        Ok(handle_from_key(key))
+        let completion_port = self.thread_pool_completion_target()?;
+
+        let first_job = self.take_worker_job(completion_id, job_key)?;
+        #[cfg(unix)]
+        let completion = WorkerCompletionDestination::Pool(completion_notifier);
+        #[cfg(windows)]
+        let completion = WorkerCompletionDestination::Pool(completion_port);
+        Ok(self.spawn_worker_thread(first_job, completion))
+    }
+
+    pub(crate) fn spawn_worker_with_pipe(
+        &self,
+        completion_id: i32,
+        job_handle: u64,
+        writer_handle: u64,
+    ) -> AsyncHostResult<u64> {
+        let job_key = key_from_handle(job_handle);
+        // Validate and acquire the writer before consuming the one-shot Job.
+        let notifier =
+            crate::thread_pool::PipeCompletionNotifier::new(self.acquire_resource(writer_handle)?)?;
+        let first_job =
+            self.take_worker_job(WorkerCompletionId::from_abi(completion_id), job_key)?;
+        Ok(self.spawn_worker_thread(first_job, WorkerCompletionDestination::Pipe(notifier)))
     }
 
     pub(crate) fn wake_worker(
@@ -3508,87 +1433,67 @@ impl AsyncHost {
         job_handle: u64,
     ) -> AsyncHostResult<()> {
         let completion_id = WorkerCompletionId::from_abi(completion_id);
-        let (worker_key, job_key) = {
-            let handles = self.handles.borrow();
-            (handles.worker(worker_handle)?, handles.job(job_handle)?)
-        };
-        let replaced_job = {
-            let workers = self.workers.borrow();
-            let Some(worker) = workers.get(worker_key) else {
-                return Err(AsyncHostError::Badf);
-            };
-            let job = self.take_worker_job(completion_id, job_key)?;
-            thread_pool::wake_worker(worker, job)
-        };
-        if let Some(replaced_job) = replaced_job {
-            self.restore_unrun_worker_job(replaced_job);
+        let worker_key = key_from_handle(worker_handle);
+        let job_key = key_from_handle(job_handle);
+        let unrun_job = self
+            .workers
+            .wake(worker_key, || self.take_worker_job(completion_id, job_key))?;
+        if let Some(unrun_job) = unrun_job {
+            self.restore_unrun_worker_job(unrun_job);
         }
         Ok(())
     }
 
     pub(crate) fn worker_enter_idle(&self, worker_handle: u64) -> AsyncHostResult<()> {
-        let worker_key = self.handles.borrow().worker(worker_handle)?;
-        let replaced_job = {
-            let workers = self.workers.borrow();
-            let worker = workers.get(worker_key).ok_or(AsyncHostError::Badf)?;
-            thread_pool::worker_enter_idle(worker)
-        };
-        if let Some(replaced_job) = replaced_job {
-            self.restore_unrun_worker_job(replaced_job);
+        let worker_key = key_from_handle(worker_handle);
+        let unrun_job = self.workers.take_pending(worker_key)?;
+        if let Some(unrun_job) = unrun_job {
+            self.restore_unrun_worker_job(unrun_job);
         }
         Ok(())
     }
 
     pub(crate) fn free_worker(&self, worker_handle: u64) -> AsyncHostResult<()> {
-        let worker_key = self.handles.borrow().worker(worker_handle)?;
-        let worker = self
-            .workers
-            .borrow_mut()
-            .remove(worker_key)
-            .ok_or(AsyncHostError::Badf)?;
-        self.handles.borrow_mut().remove_worker(worker_handle)?;
-        let _ = self.cancel_host_worker(&worker);
-        if let Some(replaced_job) = thread_pool::free_worker(worker) {
-            self.restore_unrun_worker_job(replaced_job);
+        for unrun_job in self.workers.free(key_from_handle(worker_handle))? {
+            self.restore_unrun_worker_job(unrun_job);
         }
         self.restore_completed_worker_jobs();
         Ok(())
     }
 
     pub(crate) fn cancel_worker(&self, worker_handle: u64) -> AsyncHostResult<i32> {
-        let worker_key = self.handles.borrow().worker(worker_handle)?;
-        let workers = self.workers.borrow();
-        let worker = workers.get(worker_key).ok_or(AsyncHostError::Badf)?;
-        self.cancel_host_worker(worker)
+        let worker_key = key_from_handle(worker_handle);
+        Ok(self.workers.cancel(worker_key)?.as_i32())
     }
 
-    fn cancel_host_worker(&self, worker: &HostWorkerHandle) -> AsyncHostResult<i32> {
-        #[cfg(windows)]
-        {
-            match thread_pool::worker_cancellation_target(worker) {
-                thread_pool::WorkerCancellationTarget::Resource(cancel) => {
-                    thread_pool::cancel_job_resource(&cancel)?;
-                    return Ok(1);
-                }
-                thread_pool::WorkerCancellationTarget::Thread => {}
-            }
+    pub(crate) fn cancel_worker_with_retry(&self, worker_handle: u64) -> AsyncHostResult<i32> {
+        let worker_key = key_from_handle(worker_handle);
+        let status = self.workers.cancel_with_retry(
+            worker_key,
+            #[cfg(unix)]
+            self.thread_pool_notifier()?,
+        )?;
+        // Waiting is published only after the worker sends its owned result.
+        // Reacquire it even when this was originally a retry notification.
+        if status == thread_pool::CancellationOutcome::JobFinished {
+            self.restore_completed_worker_jobs();
         }
-        thread_pool::cancel_worker(worker)
+        Ok(status.as_i32())
     }
 
     #[cfg(unix)]
     pub(crate) fn thread_pool_child_signal_mask(&self) -> AsyncHostResult<libc::sigset_t> {
-        self.thread_pool_completions
+        self.thread_pool_registration
             .borrow()
-            .old_signal_mask
+            .is_some()
+            .then_some(self.child_signal_mask)
             .ok_or(AsyncHostError::Badf)
     }
 
     #[cfg(windows)]
     pub(crate) fn thread_pool_completion_target(&self) -> AsyncHostResult<poll::CompletionPort> {
-        self.thread_pool_completions
+        self.thread_pool_registration
             .borrow()
-            .target
             .as_ref()
             .map(|target| target.port.clone())
             .ok_or(AsyncHostError::Badf)
@@ -3598,51 +1503,78 @@ impl AsyncHost {
         &self,
         memory: &mut (impl GuestMemory + ?Sized),
         handle: u64,
-        dst: i32,
-        offset: i32,
-        len: i32,
+        dst: u32,
+        offset: u32,
+        len: u32,
     ) -> AsyncHostResult<()> {
-        let key = self.handles.borrow().job(handle)?;
+        let key = key_from_handle(handle);
         let jobs = self.jobs.borrow();
         let job = jobs.visible_job(key)?;
-        thread_pool::get_read_result(job, memory, dst, offset, len)
+        let filesystem_job = job.filesystem()?;
+        filesystem_job.copy_read_result(job.err(), memory, dst, offset, len)
+    }
+
+    pub(crate) fn get_read_console_result(
+        &self,
+        memory: &mut (impl GuestMemory + ?Sized),
+        handle: u64,
+        dst: u32,
+        offset: u32,
+        len: u32,
+    ) -> AsyncHostResult<()> {
+        let jobs = self.jobs.borrow();
+        let job = jobs.visible_job(key_from_handle(handle))?;
+        job.filesystem()?
+            .copy_read_console_result(job.err(), memory, dst, offset, len)
     }
 
     pub(crate) fn get_file_time_result(
         &self,
         memory: &mut (impl GuestMemory + ?Sized),
         handle: u64,
-        dst: i32,
+        dst: u32,
     ) -> AsyncHostResult<()> {
-        let key = self.handles.borrow().job(handle)?;
+        let key = key_from_handle(handle);
         let jobs = self.jobs.borrow();
         let job = jobs.visible_job(key)?;
-        thread_pool::get_file_time_result(job, memory, dst)
+        let filesystem_job = job.filesystem()?;
+        filesystem_job.copy_file_time_result(job.err(), memory, dst)
+    }
+
+    pub(crate) fn get_stat_result(
+        &self,
+        memory: &mut (impl GuestMemory + ?Sized),
+        handle: u64,
+        dst: u32,
+        dst_len: u32,
+    ) -> AsyncHostResult<()> {
+        let key = key_from_handle(handle);
+        let jobs = self.jobs.borrow();
+        let job = jobs.visible_job(key)?;
+        let job_error = job.err();
+        if job_error != 0 {
+            return Ok(());
+        }
+        let filesystem_job = job.filesystem()?;
+        filesystem_job.copy_stat_result(job_error, memory, dst, dst_len)
     }
 
     pub(crate) fn get_realpath_result(&self, handle: u64) -> AsyncHostResult<u64> {
-        let key = self.handles.borrow().job(handle)?;
+        let key = key_from_handle(handle);
         let mut jobs = self.jobs.borrow_mut();
         let job = jobs.visible_job_mut(key)?;
         // Keep the mutable job borrow through publication so its ownership of
         // the resulting c_buffer changes atomically on the V8 thread.
-        thread_pool::publish_realpath_result(job, |buffer| {
-            let buffer_key = self.handles.borrow_mut().insert(HandleKind::CBuffer);
-            self.c_buffers
-                .borrow_mut()
-                .insert(buffer_key, HostCBuffer::Available(buffer));
-            handle_from_key(buffer_key)
-        })
+        let job = job.filesystem_mut()?;
+        job.publish_realpath_result(|buffer| self.buffers().publish(buffer))
     }
 
     #[cfg(unix)]
-    pub(crate) fn thread_pool_notifier(
-        &self,
-    ) -> AsyncHostResult<Arc<ThreadPoolCompletionNotifier>> {
-        self.thread_pool_completions
+    fn thread_pool_notifier(&self) -> AsyncHostResult<Arc<ThreadPoolCompletionNotifier>> {
+        self.thread_pool_registration
             .borrow()
-            .notifier
-            .clone()
+            .as_ref()
+            .map(|registration| Arc::clone(&registration.notifier))
             .ok_or(AsyncHostError::Badf)
     }
 
@@ -3651,15 +1583,13 @@ impl AsyncHost {
         &self,
         memory: &mut (impl GuestMemory + ?Sized),
         source_fd: HostHandle,
-        dst: i32,
-        max_jobs: i32,
+        dst: u32,
+        max_jobs: u32,
     ) -> AsyncHostResult<i32> {
         let (completion_notifier, completion_source) = {
-            let completions = self.thread_pool_completions.borrow();
-            (
-                completions.notifier.clone().ok_or(AsyncHostError::Badf)?,
-                completions.source.ok_or(AsyncHostError::Badf)?,
-            )
+            let completions = self.thread_pool_registration.borrow();
+            let registration = completions.as_ref().ok_or(AsyncHostError::Badf)?;
+            (Arc::clone(&registration.notifier), registration.source)
         };
         if completion_source != source_fd {
             return Err(AsyncHostError::Badf);
@@ -3672,8 +1602,8 @@ impl AsyncHost {
         let max_bytes = max_jobs
             .checked_mul(std::mem::size_of::<i32>())
             .ok_or(AsyncHostError::Fault)?;
-        let max_bytes_i32 = i32::try_from(max_bytes).map_err(|_| AsyncHostError::Fault)?;
-        let completions = memory.read_exact_mut(dst, max_bytes_i32)?;
+        let max_bytes_u32 = u32::try_from(max_bytes).map_err(|_| AsyncHostError::Fault)?;
+        let completions = memory.read_exact_mut(dst, max_bytes_u32)?;
         let bytes = completion_notifier.fetch(completions)?;
         self.restore_completed_worker_jobs();
         debug_assert_eq!(bytes % std::mem::size_of::<i32>(), 0);
@@ -3681,461 +1611,29 @@ impl AsyncHost {
         Ok(bytes_i32)
     }
 
-    pub(crate) fn tls_take_error(&self, handle: HostHandle) -> AsyncHostResult<HostHandle> {
-        let message = self.with_tls_handle_mut(handle, |handle| {
-            Ok(match handle {
-                tls::TlsHandle::Connection(tls) => tls
-                    .take_error()
-                    .unwrap_or_else(|| "unknown TLS error".to_string()),
-                tls::TlsHandle::Empty(pending) => pending
-                    .take_error()
-                    .unwrap_or_else(|| "unknown TLS error".to_string()),
-            })
-        })?;
-        Ok(self.insert_c_buffer(error_message_buffer(message)))
-    }
-
-    pub(crate) fn tls_take_global_error(&self) -> HostHandle {
-        let message = self
-            .tls_error
-            .borrow_mut()
-            .take()
-            .unwrap_or_else(|| "unknown TLS error".to_string());
-        self.insert_c_buffer(error_message_buffer(message))
-    }
-
-    pub(crate) fn tls_new(&self) -> HostHandle {
-        self.insert_tls_handle(tls::TlsHandle::Empty(tls::TlsPending::new()))
-    }
-
-    pub(crate) fn tls_set_client(
-        &self,
-        handle: HostHandle,
-        host: String,
-        sni: bool,
-        trust: tls::TlsTrust,
-    ) -> AsyncHostResult<i32> {
-        self.with_tls_handle_mut(handle, |handle| match handle {
-            tls::TlsHandle::Empty(pending) => {
-                match tls::TlsConnection::client(&host, sni, pending.client_config(trust)) {
-                    Ok(connection) => {
-                        *handle = tls::TlsHandle::Connection(Box::new(connection));
-                        Ok(0)
-                    }
-                    Err(message) => Ok(pending.set_error(message)),
-                }
-            }
-            tls::TlsHandle::Connection(_) => Err(AsyncHostError::Inval),
-        })
-    }
-
-    pub(crate) fn tls_add_root_certificate(
-        &self,
-        handle: HostHandle,
-        root: &[u8],
-    ) -> AsyncHostResult<i32> {
-        self.with_tls_pending_mut(handle, |pending| pending.add_root_certificate(root))
-    }
-
-    pub(crate) fn tls_set_server_files(
-        &self,
-        handle: HostHandle,
-        private_key_file: std::path::PathBuf,
-        private_key_type: tls::TlsFileType,
-        certificate_file: std::path::PathBuf,
-        certificate_type: tls::TlsFileType,
-    ) -> AsyncHostResult<i32> {
-        for (label, path) in [
-            ("TLS private key", private_key_file.as_path()),
-            ("TLS certificate", certificate_file.as_path()),
-        ] {
-            if let Err(error) = self.policy.open_path(
-                RuntimePathBase::CurrentDirectory,
-                path.as_os_str(),
-                0,
-                0,
-                false,
-            ) {
-                return self.with_tls_pending_mut(handle, |pending| {
-                    pending.set_error(format!("failed to access {label} file: {error:?}"))
-                });
-            }
-        }
-        self.with_tls_handle_mut(handle, |handle| match handle {
-            tls::TlsHandle::Empty(pending) => {
-                if pending.has_root_certificates() {
-                    return Ok(pending.set_error(
-                        "TLS root certificates require client custom root trust".to_string(),
-                    ));
-                }
-                match tls::TlsConnection::server(tls::TlsConfig::ServerFiles {
-                    private_key_file,
-                    private_key_type,
-                    certificate_file,
-                    certificate_type,
-                }) {
-                    Ok(connection) => {
-                        *handle = tls::TlsHandle::Connection(Box::new(connection));
-                        Ok(0)
-                    }
-                    Err(message) => Ok(pending.set_error(message)),
-                }
-            }
-            tls::TlsHandle::Connection(_) => Err(AsyncHostError::Inval),
-        })
-    }
-
-    pub(crate) fn tls_set_server_pfx(
-        &self,
-        handle: HostHandle,
-        pfx_content: Vec<u8>,
-    ) -> AsyncHostResult<i32> {
-        self.with_tls_handle_mut(handle, |handle| match handle {
-            tls::TlsHandle::Empty(pending) => {
-                if pending.has_root_certificates() {
-                    return Ok(pending.set_error(
-                        "TLS root certificates require client custom root trust".to_string(),
-                    ));
-                }
-                match tls::TlsConnection::server(tls::TlsConfig::ServerPfx { pfx_content }) {
-                    Ok(connection) => {
-                        *handle = tls::TlsHandle::Connection(Box::new(connection));
-                        Ok(0)
-                    }
-                    Err(message) => Ok(pending.set_error(message)),
-                }
-            }
-            tls::TlsHandle::Connection(_) => Err(AsyncHostError::Inval),
-        })
-    }
-
-    fn insert_tls_handle(&self, handle: tls::TlsHandle) -> HostHandle {
-        let key = self.handles.borrow_mut().insert(HandleKind::TlsConnection);
-        self.tls_connections.borrow_mut().insert(key, handle);
-        handle_from_key(key)
-    }
-
-    pub(crate) fn tls_free(&self, handle: HostHandle) -> AsyncHostResult<()> {
-        if handle == INVALID_HOST_HANDLE {
-            return Ok(());
-        }
-        let key = self.handles.borrow_mut().remove_tls_connection(handle)?;
-        self.tls_connections
-            .borrow_mut()
-            .remove(key)
-            .map(|_| ())
-            .ok_or(AsyncHostError::Badf)
-    }
-
-    pub(crate) fn tls_read_plain(
-        &self,
-        handle: HostHandle,
-        input: &mut [u8],
-        plain: &mut [u8],
-        output: &mut [u8],
-    ) -> AsyncHostResult<i32> {
-        self.with_tls_connection_mut(handle, tls::TLS_ERROR_STATUS, |tls| {
-            tls.read_plain(input, plain, output)
-        })
-    }
-
-    pub(crate) fn tls_write_plain(
-        &self,
-        handle: HostHandle,
-        input: &mut [u8],
-        plain: &[u8],
-        output: &mut [u8],
-    ) -> AsyncHostResult<i32> {
-        self.with_tls_connection_mut(handle, tls::TLS_ERROR_STATUS, |tls| {
-            tls.write_plain(input, plain, output)
-        })
-    }
-
-    pub(crate) fn tls_connect(
-        &self,
-        handle: HostHandle,
-        input: &mut [u8],
-        output: &mut [u8],
-    ) -> AsyncHostResult<i32> {
-        self.with_tls_connection_mut(handle, tls::TlsState::Error.code(), |tls| {
-            let status = tls.connect(input, output);
-            tls::TlsState::from_status(status, tls.wants_read(), tls.wants_write()).code()
-        })
-    }
-
-    pub(crate) fn tls_accept(
-        &self,
-        handle: HostHandle,
-        input: &mut [u8],
-        output: &mut [u8],
-    ) -> AsyncHostResult<i32> {
-        self.with_tls_connection_mut(handle, tls::TlsState::Error.code(), |tls| {
-            let status = tls.accept(input, output);
-            tls::TlsState::from_status(status, tls.wants_read(), tls.wants_write()).code()
-        })
-    }
-
-    pub(crate) fn tls_bytes_read(&self, handle: HostHandle) -> AsyncHostResult<i32> {
-        self.with_tls_connection_mut(handle, 0, |tls| tls.bytes_read())
-    }
-
-    pub(crate) fn tls_bytes_to_write(&self, handle: HostHandle) -> AsyncHostResult<i32> {
-        self.with_tls_connection_mut(handle, 0, |tls| tls.bytes_to_write())
-    }
-
-    pub(crate) fn tls_wants_read(&self, handle: HostHandle) -> AsyncHostResult<i32> {
-        self.with_tls_connection_mut(handle, 0, |tls| i32::from(tls.wants_read()))
-    }
-
-    pub(crate) fn tls_wants_write(&self, handle: HostHandle) -> AsyncHostResult<i32> {
-        self.with_tls_connection_mut(handle, 0, |tls| i32::from(tls.wants_write()))
-    }
-
-    pub(crate) fn tls_shutdown(&self, handle: HostHandle) -> AsyncHostResult<i32> {
-        self.with_tls_connection_mut(handle, tls::TLS_ERROR_STATUS, |tls| tls.shutdown())
-    }
-
-    pub(crate) fn tls_peer_certificate(&self, handle: HostHandle) -> AsyncHostResult<HostHandle> {
-        self.tls_c_buffer(handle, |tls| tls.peer_certificate())
-    }
-
-    pub(crate) fn tls_unique_channel_binding(
-        &self,
-        handle: HostHandle,
-    ) -> AsyncHostResult<HostHandle> {
-        self.tls_c_buffer(handle, |tls| tls.unique_channel_binding())
-    }
-
-    pub(crate) fn tls_server_endpoint_channel_binding(
-        &self,
-        handle: HostHandle,
-    ) -> AsyncHostResult<HostHandle> {
-        self.tls_c_buffer(handle, |tls| tls.server_endpoint_channel_binding())
-    }
-
-    fn tls_c_buffer(
-        &self,
-        handle: HostHandle,
-        f: impl FnOnce(&mut tls::TlsConnection) -> Result<Option<Vec<u8>>, ()>,
-    ) -> AsyncHostResult<HostHandle> {
-        match self.with_tls_connection_mut(handle, Err(()), f)? {
-            Ok(Some(buffer)) => Ok(self.insert_c_buffer(buffer.into_boxed_slice())),
-            Ok(None) => Ok(INVALID_HOST_HANDLE),
-            Err(()) => Ok(INVALID_HOST_HANDLE),
-        }
-    }
-
-    fn with_tls_connection_mut<T>(
-        &self,
-        handle: HostHandle,
-        unconfigured_value: T,
-        f: impl FnOnce(&mut tls::TlsConnection) -> T,
-    ) -> AsyncHostResult<T> {
-        self.with_tls_handle_mut(handle, |handle| match handle {
-            tls::TlsHandle::Connection(connection) => Ok(f(connection)),
-            tls::TlsHandle::Empty(pending) => {
-                pending.set_error("TLS handle is not configured".to_string());
-                Ok(unconfigured_value)
-            }
-        })
-    }
-
-    fn with_tls_pending_mut<T>(
-        &self,
-        handle: HostHandle,
-        f: impl FnOnce(&mut tls::TlsPending) -> T,
-    ) -> AsyncHostResult<T> {
-        self.with_tls_handle_mut(handle, |handle| match handle {
-            tls::TlsHandle::Empty(pending) => Ok(f(pending)),
-            tls::TlsHandle::Connection(_) => Err(AsyncHostError::Inval),
-        })
-    }
-
-    fn with_tls_handle_mut<T>(
-        &self,
-        handle: HostHandle,
-        f: impl FnOnce(&mut tls::TlsHandle) -> AsyncHostResult<T>,
-    ) -> AsyncHostResult<T> {
-        let key = self.handles.borrow().tls_connection(handle)?;
-        let mut tls_connections = self.tls_connections.borrow_mut();
-        let handle = tls_connections.get_mut(key).ok_or(AsyncHostError::Badf)?;
-        f(handle)
-    }
-
     fn spawn_worker_thread(
         &self,
-        init_job: HostWorkerJob,
-        mut complete_job: impl FnMut(WorkerCompletionId) + Send + 'static,
-    ) -> HostWorkerHandle {
-        let completed_job_sender = self.completed_job_sender.clone();
-        let policy = Arc::clone(&self.policy);
-        let process_policy_state_for_runner = self.process_policy_state.clone();
-        thread_pool::spawn_worker(
-            init_job,
+        first_job: WorkerJob,
+        completion: WorkerCompletionDestination,
+    ) -> u64 {
+        let filesystem = Arc::clone(&self.filesystem);
+        let process_for_runner = self.process.clone();
+        let worker = self.workers.spawn(
+            first_job,
             move |worker_job| {
-                Self::run_policy_checked_job(
-                    &policy,
-                    process_policy_state_for_runner.as_deref(),
-                    &mut worker_job.job,
-                );
+                Self::run_policy_checked_job(&filesystem, &process_for_runner, &mut worker_job.job);
             },
-            move |worker_job| {
-                let completion_id = worker_job.completion_id;
-                if completed_job_sender.send(worker_job).is_ok() {
-                    complete_job(completion_id);
-                }
-            },
-        )
+            completion,
+        );
+        handle_from_key(worker)
     }
 }
 
 impl Drop for AsyncHost {
     fn drop(&mut self) {
         self.destroy_thread_pool();
-    }
-}
-
-#[cfg(windows)]
-fn last_errno() -> i32 {
-    unsafe { windows_sys::Win32::Foundation::GetLastError() as i32 }
-}
-
-#[cfg(windows)]
-fn last_native_error() -> AsyncHostError {
-    AsyncHostError::Native(last_errno())
-}
-
-#[cfg(windows)]
-fn last_wsa_errno() -> i32 {
-    use windows_sys::Win32::Foundation::{SetLastError, WIN32_ERROR};
-    use windows_sys::Win32::Networking::WinSock;
-
-    let errno = unsafe { WinSock::WSAGetLastError() };
-    unsafe {
-        SetLastError(errno as WIN32_ERROR);
-    }
-    errno
-}
-
-#[cfg(windows)]
-fn socket_buffer(
-    buffer: &mut [u8],
-) -> AsyncHostResult<windows_sys::Win32::Networking::WinSock::WSABUF> {
-    Ok(windows_sys::Win32::Networking::WinSock::WSABUF {
-        len: u32::try_from(buffer.len()).map_err(|_| AsyncHostError::Fault)?,
-        buf: buffer.as_mut_ptr().cast(),
-    })
-}
-
-#[cfg(windows)]
-fn socket_addr_family(addr: &[u8]) -> AsyncHostResult<u16> {
-    use windows_sys::Win32::Networking::WinSock;
-
-    if addr.len() < std::mem::size_of::<WinSock::SOCKADDR>() {
-        return Err(AsyncHostError::Fault);
-    }
-    Ok(unsafe { addr.as_ptr().cast::<WinSock::SOCKADDR>().read_unaligned() }.sa_family)
-}
-
-#[cfg(windows)]
-fn socket_addr_len(addr: &[u8]) -> AsyncHostResult<i32> {
-    use windows_sys::Win32::Networking::WinSock;
-
-    let len = match socket_addr_family(addr)? {
-        WinSock::AF_INET => std::mem::size_of::<WinSock::SOCKADDR_IN>(),
-        WinSock::AF_INET6 => std::mem::size_of::<WinSock::SOCKADDR_IN6>(),
-        _ => return Err(AsyncHostError::Inval),
-    };
-    if addr.len() < len {
-        return Err(AsyncHostError::Fault);
-    }
-    i32::try_from(len).map_err(|_| AsyncHostError::Fault)
-}
-
-#[cfg(windows)]
-fn bind_any_for_connect(raw_socket: RawSocket, remote_addr: &[u8]) -> AsyncHostResult<()> {
-    use windows_sys::Win32::Networking::WinSock;
-
-    let result = match socket_addr_family(remote_addr)? {
-        WinSock::AF_INET => {
-            let mut addr = unsafe { std::mem::zeroed::<WinSock::SOCKADDR_IN>() };
-            addr.sin_family = WinSock::AF_INET;
-            unsafe {
-                WinSock::bind(
-                    raw_socket as usize,
-                    (&addr as *const WinSock::SOCKADDR_IN).cast::<WinSock::SOCKADDR>(),
-                    std::mem::size_of_val(&addr) as i32,
-                )
-            }
-        }
-        WinSock::AF_INET6 => {
-            let mut addr = unsafe { std::mem::zeroed::<WinSock::SOCKADDR_IN6>() };
-            addr.sin6_family = WinSock::AF_INET6;
-            unsafe {
-                WinSock::bind(
-                    raw_socket as usize,
-                    (&addr as *const WinSock::SOCKADDR_IN6).cast::<WinSock::SOCKADDR>(),
-                    std::mem::size_of_val(&addr) as i32,
-                )
-            }
-        }
-        _ => return Err(AsyncHostError::Inval),
-    };
-    if result == WinSock::SOCKET_ERROR {
-        let errno = last_wsa_errno();
-        if errno == WinSock::WSAEINVAL {
-            unreachable!(
-                "moonbitlang/async Tcp::connect creates a fresh unbound socket before ConnectEx"
-            );
-        }
-        Err(AsyncHostError::Native(errno))
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
-fn get_wsa_extension<T: Copy>(
-    raw_socket: RawSocket,
-    guid: &windows_sys::core::GUID,
-) -> AsyncHostResult<T> {
-    use windows_sys::Win32::Networking::WinSock;
-
-    debug_assert_eq!(
-        std::mem::size_of::<T>(),
-        std::mem::size_of::<*mut std::ffi::c_void>()
-    );
-    let mut extension = std::ptr::null_mut::<std::ffi::c_void>();
-    let mut bytes_returned = 0;
-    let ret = unsafe {
-        WinSock::WSAIoctl(
-            raw_socket as usize,
-            WinSock::SIO_GET_EXTENSION_FUNCTION_POINTER,
-            (guid as *const windows_sys::core::GUID).cast(),
-            std::mem::size_of_val(guid) as u32,
-            (&mut extension as *mut *mut std::ffi::c_void).cast(),
-            std::mem::size_of_val(&extension) as u32,
-            &mut bytes_returned,
-            std::ptr::null_mut(),
-            None,
-        )
-    };
-    if ret == WinSock::SOCKET_ERROR {
-        Err(AsyncHostError::Native(last_wsa_errno()))
-    } else {
-        Ok(unsafe { std::mem::transmute_copy(&extension) })
-    }
-}
-
-#[cfg(windows)]
-fn raw_overlapped_handle(file: &Resource) -> AsyncHostResult<RawHandle> {
-    if file.resource_class().is_socket() {
-        // The Windows overlapped-I/O functions used by the native async host
-        // accept sockets through their HANDLE parameter. Keep that ABI cast at
-        // this adapter seam rather than representing sockets as file handles.
-        Ok(file.as_socket()?.as_raw_socket() as RawHandle)
-    } else {
-        Ok(file.as_file()?.as_raw_handle())
+        #[cfg(windows)]
+        self.io_results.get_mut().shutdown();
     }
 }
 
@@ -4144,40 +1642,177 @@ fn raw_fd_to_guest(fd: RawFd) -> AsyncHostResult<HostHandle> {
     Ok(fd as usize as u64)
 }
 
-fn event_index(event: u64) -> AsyncHostResult<i32> {
-    i32::try_from(event).map_err(|_| AsyncHostError::Fault)
-}
-
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
 
     use super::*;
+    use crate::filesystem::Job as FilesystemJob;
+    #[cfg(unix)]
+    use crate::filesystem::{FsOperation, FsPath};
+    use crate::policy::{self, Policy};
+    use crate::process::{Job as ProcessJob, SpawnOptions};
+    use crate::runtime::{WorkingDirectory, null_handle};
 
     #[repr(align(2))]
     struct AlignedBytes<const N: usize>([u8; N]);
 
-    fn poll_key(host: &AsyncHost, handle: HostHandle) -> HandleKey {
-        host.handles.borrow().poll(handle).unwrap()
-    }
-
-    fn job_key(host: &AsyncHost, handle: HostHandle) -> HandleKey {
-        host.handles.borrow().job(handle).unwrap()
-    }
-
     fn resource_count(host: &AsyncHost) -> usize {
-        host.handles.borrow().resource_count_excluding_reserved()
+        host.resources.borrow().resource_count_excluding_reserved()
     }
 
-    fn host_with_policy(path: &std::path::Path) -> AsyncHost {
-        AsyncHost::new(Arc::new(AsyncPolicy::from_file(path).unwrap()))
+    fn test_host(policy: Option<Policy>, environment: Env) -> AsyncHost {
+        test_host_with_state(
+            policy,
+            environment,
+            WorkingDirectory::Ambient,
+            Rc::new(RefCell::new(HostKeys::default())),
+        )
+    }
+
+    fn test_host_with_state(
+        policy: Option<Policy>,
+        environment: Env,
+        working_directory: WorkingDirectory,
+        keys: Rc<RefCell<HostKeys>>,
+    ) -> AsyncHost {
+        let environment = Arc::new(environment);
+        let working_directory = Arc::new(working_directory);
+        let filesystem = Arc::new(HostFs::with_policy(
+            policy.as_ref().map(Policy::filesystem),
+            Arc::clone(&environment),
+            Arc::clone(&working_directory),
+        ));
+        let network = HostNetwork::new(policy.as_ref().map(Policy::network), keys.clone());
+        let stdio = Arc::new(Stdio::Ambient);
+        let process = HostProcess::new(
+            policy,
+            working_directory,
+            Arc::clone(&stdio),
+            None,
+            Arc::clone(&environment),
+        );
+        #[cfg(unix)]
+        let child_signal_mask = {
+            let mut mask = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+            assert_eq!(unsafe { libc::sigemptyset(&mut mask) }, 0);
+            mask
+        };
+        AsyncHost::new(
+            environment,
+            &stdio,
+            filesystem,
+            network,
+            process,
+            keys,
+            crate::signal_channel().1,
+            #[cfg(unix)]
+            child_signal_mask,
+        )
+    }
+
+    pub(super) fn default_host_with_keys(keys: Rc<RefCell<HostKeys>>) -> AsyncHost {
+        test_host_with_state(None, Env::ambient(), WorkingDirectory::Ambient, keys)
+    }
+
+    pub(super) fn default_host() -> AsyncHost {
+        test_host(None, Env::ambient())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_wait_without_external_termination_needs_no_spare_fds() {
+        // Descriptor limits are process-global; isolate this test from other tests.
+        const CHILD: &str = "MOONRUN_TEST_POLL_FD_LIMIT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            snapbox::cmd::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "async_host::tests::poll_wait_without_external_termination_needs_no_spare_fds",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .timeout(std::time::Duration::from_secs(15))
+                .assert()
+                .success();
+            return;
+        }
+
+        let host = default_host();
+        let poll = host.poll_create().unwrap();
+        let termination = TerminationRequest::default();
+        let (_, receiver) = crate::termination_channel();
+        let mut original = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut original) },
+            0
+        );
+        // Existing descriptors remain valid, but no new pipe can be created.
+        let limited = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: original.rlim_max,
+        };
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limited) }, 0);
+        let ordinary_wait = host.poll_wait(poll, 0, &termination);
+        let interruptible_wait = host.poll_wait(poll, 0, &receiver.request);
+        assert_eq!(
+            unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &original) },
+            0
+        );
+
+        assert_eq!(ordinary_wait, Ok(0));
+        assert_eq!(
+            interruptible_wait,
+            Err(AsyncHostError::Native(libc::EMFILE))
+        );
+        // A failed wake-source allocation must leave binding retryable.
+        assert_eq!(host.poll_wait(poll, 0, &receiver.request), Ok(0));
+    }
+
+    #[test]
+    fn terminated_poll_does_not_publish_internal_wakeup() {
+        let host = default_host();
+        let poll = host.poll_create().unwrap();
+        let (terminator, receiver) = crate::termination_channel();
+        assert_eq!(host.poll_wait(poll, 0, &receiver.request), Ok(0));
+        assert!(terminator.terminate(crate::RunTermination::Exit(7)));
+        assert_eq!(host.poll_wait(poll, 0, &receiver.request), Ok(0));
+        assert_eq!(host.poll_get_event(poll, 0), Err(AsyncHostError::Badf));
+        host.poll_destroy(poll).unwrap();
+    }
+
+    #[test]
+    fn async_resource_wait_requires_reserved_absence_sentinel() {
+        let host = default_host();
+        let job = host
+            .make_wait_for_process_job(host.invalid_fd(), 1)
+            .unwrap();
+        host.free_job(job).unwrap();
+
+        let buffer = host.buffers().publish(Box::default());
+        for handle in [0, null_handle(), buffer, job] {
+            assert_eq!(
+                host.make_wait_for_process_job(handle, 1),
+                Err(AsyncHostError::Badf)
+            );
+        }
+        host.buffers().free(buffer).unwrap();
+        assert!(host.leak_summary().is_none());
+    }
+
+    pub(super) fn host_with_policy(path: &std::path::Path) -> AsyncHost {
+        let (policy, env) = policy::load_file(path).unwrap();
+        test_host(Some(policy), env.realize().unwrap())
     }
 
     #[cfg(unix)]
     fn successful_process_job() -> Job {
         let mut child_signal_mask = unsafe { std::mem::zeroed() };
         assert_eq!(unsafe { libc::sigemptyset(&mut child_signal_mask) }, 0);
-        thread_pool::make_spawn_job_unix(
+        ProcessJob::spawn_unix(
             OsString::from("/usr/bin/true"),
             vec![OsString::from("/usr/bin/true")],
             Vec::new(),
@@ -4185,32 +1820,85 @@ mod tests {
             None,
             None,
             None,
-            thread_pool::SpawnOptions { child_signal_mask },
+            SpawnOptions { child_signal_mask },
         )
+        .into()
     }
 
     #[cfg(windows)]
     fn successful_process_job() -> Job {
-        thread_pool::make_spawn_job_windows(
+        ProcessJob::spawn_windows(
             OsString::from("cmd.exe /D /C exit 0"),
             vec![0, 0],
             None,
             None,
             None,
             None,
-            thread_pool::SpawnOptions {
+            SpawnOptions {
                 no_console_window: true,
                 is_orphan: false,
             },
         )
+        .into()
     }
 
     #[test]
-    fn no_policy_does_not_allocate_child_ownership_tracking() {
-        let host = AsyncHost::default();
+    fn no_policy_leaves_unknown_child_access_unrestricted() {
+        let host = default_host();
 
-        assert!(host.process_policy_state.is_none());
         host.check_owned_child_pid(i32::MAX).unwrap();
+    }
+
+    #[test]
+    fn spawn_job_builder_only_mutates_ready_spawn_jobs() {
+        let host = default_host();
+        #[cfg(unix)]
+        let spawn_job = successful_process_job();
+        #[cfg(windows)]
+        let spawn_job = ProcessJob::spawn_windows(
+            OsString::from("cmd.exe /D /C exit 0"),
+            vec![0, 0],
+            None,
+            None,
+            None,
+            None,
+            SpawnOptions {
+                no_console_window: false,
+                is_orphan: false,
+            },
+        );
+        let handle = host.insert_job(spawn_job).unwrap();
+
+        host.spawn_job_set_cwd(handle, OsString::from("working-directory"))
+            .unwrap();
+        #[cfg(windows)]
+        host.spawn_job_set_no_console_window(handle).unwrap();
+
+        {
+            let jobs = host.jobs.borrow();
+            let job = jobs.visible_job(key_from_handle(handle)).unwrap();
+            let process_job = job.process().unwrap();
+            assert_eq!(
+                process_job.cwd().unwrap(),
+                Some(std::ffi::OsStr::new("working-directory"))
+            );
+            #[cfg(windows)]
+            assert!(process_job.no_console_window().unwrap());
+        }
+
+        let key = key_from_handle(handle);
+        let job = host.jobs.borrow_mut().take_ready_job(key).unwrap();
+        assert_eq!(
+            host.spawn_job_set_cwd(handle, OsString::from("too-late")),
+            Err(AsyncHostError::Badf)
+        );
+        assert!(host.jobs.borrow_mut().restore_unrun_job(key, job).is_none());
+
+        let sleep = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+        assert_eq!(
+            host.spawn_job_set_cwd(sleep, OsString::from("wrong-job")),
+            Err(AsyncHostError::Badf)
+        );
     }
 
     #[test]
@@ -4223,9 +1911,9 @@ mod tests {
 
         host.run_job(job).unwrap();
 
-        assert_eq!(host.job_get_ret(job).unwrap(), -1);
+        assert_eq!(host.with_job(job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(job).unwrap(),
+            host.with_job(job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
         assert_eq!(
@@ -4233,6 +1921,511 @@ mod tests {
             Err(AsyncHostError::PermissionDenied)
         );
         host.free_job(job).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_keeps_redirected_files_after_parent_handles_close() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join("input");
+        let output = directory.path().join("output");
+        let policy_file = directory.path().join("policy.json");
+        std::fs::write(&input, b"delegated input").unwrap();
+
+        for allowed in [false, true] {
+            std::fs::write(&output, b"").unwrap();
+            std::fs::write(
+                &policy_file,
+                serde_json::to_vec(&serde_json::json!({
+                    "fs": {"read": ["*"], "write": ["*"]},
+                    "process": {"spawn": allowed},
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let host = host_with_policy(&policy_file);
+            let files = [(&input, 0), (&output, 1)].map(|(path, access)| {
+                let open = host
+                    .insert_job(FilesystemJob::open_legacy(
+                        path.as_os_str().to_owned(),
+                        access,
+                        0,
+                        false,
+                        0,
+                        0,
+                    ))
+                    .unwrap();
+                host.run_job(open).unwrap();
+                assert_eq!(host.with_job(open, |job| job.err()), Ok(0));
+                let file = host.open_job_get_fd(open).unwrap();
+                host.free_job(open).unwrap();
+                file
+            });
+            let [stdin, stdout] = files.map(|file| host.acquire_resource(file).unwrap());
+            let owners = [Arc::downgrade(&stdin), Arc::downgrade(&stdout)];
+            let spawn = host
+                .insert_job(ProcessJob::spawn_unix(
+                    "/bin/cat".into(),
+                    vec!["/bin/cat".into()],
+                    Vec::new(),
+                    Some(stdin),
+                    Some(stdout),
+                    None,
+                    None,
+                    SpawnOptions {
+                        child_signal_mask: unsafe { std::mem::zeroed() },
+                    },
+                ))
+                .unwrap();
+
+            // The request owns acquired Resources before preparation or spawn.
+            // Closing guest Handles must neither revoke those grants nor leave
+            // the numeric Handles usable for another operation.
+            for file in files {
+                host.close_fd(file).unwrap();
+                assert_eq!(
+                    host.acquire_resource(file).unwrap_err(),
+                    AsyncHostError::Badf
+                );
+            }
+            assert!(owners.iter().all(|owner| owner.upgrade().is_some()));
+            host.run_job(spawn).unwrap();
+            if allowed {
+                assert_eq!(host.with_job(spawn, |job| job.err()), Ok(0));
+                let pid = host.with_job(spawn, |job| job.ret()).unwrap() as i32;
+                let wait = host
+                    .make_wait_for_process_job(host.invalid_fd(), pid)
+                    .unwrap();
+                host.run_job(wait).unwrap();
+                assert_eq!(host.with_job(wait, |job| job.err()), Ok(0));
+                assert_eq!(host.with_job(wait, |job| job.ret()), Ok(0));
+                host.free_job(wait).unwrap();
+            } else {
+                assert_eq!(
+                    host.with_job(spawn, |job| job.err()),
+                    Ok(AsyncHostError::PermissionDenied.errno())
+                );
+            }
+            host.free_job(spawn).unwrap();
+            assert!(owners.iter().all(|owner| owner.upgrade().is_none()));
+            assert_eq!(resource_count(&host), 0);
+            assert_eq!(
+                std::fs::read(&output).unwrap(),
+                if allowed {
+                    b"delegated input".as_slice()
+                } else {
+                    b""
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn failed_spawn_worker_reports_error_and_frees_without_a_result_handle() {
+        let directory = tempfile::tempdir().unwrap();
+        let policy_file = directory.path().join("deny.toml");
+        std::fs::write(&policy_file, "").unwrap();
+        let program = directory.path().join("missing-executable.exe");
+        for denied in [true, false] {
+            let host = if denied {
+                host_with_policy(&policy_file)
+            } else {
+                default_host()
+            };
+            let poll = host.poll_create().unwrap();
+            let completion_source = host.init_thread_pool(poll).unwrap();
+            let resources = resource_count(&host);
+            #[cfg(unix)]
+            let spawn = ProcessJob::spawn_unix(
+                program.as_os_str().to_owned(),
+                vec![program.as_os_str().to_owned()],
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+                SpawnOptions {
+                    child_signal_mask: unsafe { std::mem::zeroed() },
+                },
+            );
+            #[cfg(windows)]
+            let spawn = ProcessJob::spawn_windows(
+                format!("\"{}\"", program.display()).into(),
+                vec![0, 0],
+                None,
+                None,
+                None,
+                None,
+                SpawnOptions {
+                    no_console_window: true,
+                    is_orphan: true,
+                },
+            );
+            let job = host.insert_job(spawn).unwrap();
+            let worker = host.spawn_worker(42, job).unwrap();
+
+            assert_eq!(host.poll_wait(poll, 1000, &Default::default()), Ok(1));
+            #[cfg(unix)]
+            {
+                let mut memory = [0; 4];
+                assert_eq!(
+                    host.fetch_completion(memory.as_mut_slice(), completion_source, 0, 1),
+                    Ok(4)
+                );
+                assert_eq!(i32::from_le_bytes(memory), 42);
+            }
+            #[cfg(windows)]
+            {
+                let event = host.poll_get_event(poll, 0).unwrap();
+                assert_eq!(host.poll_event_fd(event).unwrap(), completion_source);
+                assert_eq!(host.poll_event_bytes_transferred(event).unwrap(), 42);
+            }
+
+            let expected_error = if denied {
+                AsyncHostError::PermissionDenied.errno()
+            } else {
+                #[cfg(unix)]
+                let error = libc::ENOENT;
+                #[cfg(windows)]
+                let error = windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND as i32;
+                error
+            };
+            // async's perform_job_in_worker raises on job.err before the spawn
+            // wrapper reads a result handle. Its deferred free must work for
+            // both preparation failure and failure in native process creation.
+            assert_eq!(host.with_job(job, |job| job.err()), Ok(expected_error));
+            assert_eq!(host.with_job(job, |job| job.ret()), Ok(-1));
+            host.free_job(job).unwrap();
+            assert_eq!(
+                host.with_job(job, |job| job.err()),
+                Err(AsyncHostError::Badf)
+            );
+            assert_eq!(resource_count(&host), resources);
+            host.free_worker(worker).unwrap();
+            host.destroy_thread_pool();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_spawn_uses_runtime_path_without_replacing_child_environment() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let caller_bin = directory.path().join("caller-bin");
+        let child_bin = directory.path().join("child-bin");
+        std::fs::create_dir(&caller_bin).unwrap();
+        std::fs::create_dir(&child_bin).unwrap();
+        let program = "moonrun-owned-path-probe";
+        for (bin, code) in [(&caller_bin, 17), (&child_bin, 29)] {
+            let executable = bin.join(program);
+            std::fs::write(
+                &executable,
+                format!(
+                    "#!/bin/sh\ntest \"$PATH\" = \"$EXPECTED_CHILD_PATH\" || exit 91\ntest \"$1\" = allowed || exit 92\nexit {code}\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let environment = Env::owned([("PATH".into(), caller_bin.into_os_string())]).unwrap();
+        let (policy, _) = policy::load_json(
+            br#"{"process":{"allow":[{"program":"moonrun-owned-path-probe","args_prefix":["allowed"]}]}}"#,
+            &environment,
+        )
+        .unwrap();
+        let host = test_host(Some(policy), environment);
+        let mut spawn: Job = ProcessJob::spawn_unix(
+            program.into(),
+            vec![program.into(), "allowed".into()],
+            vec![
+                format!("PATH={}", child_bin.display()).into(),
+                format!("EXPECTED_CHILD_PATH={}", child_bin.display()).into(),
+            ],
+            None,
+            None,
+            None,
+            None,
+            SpawnOptions {
+                child_signal_mask: unsafe { std::mem::zeroed() },
+            },
+        )
+        .into();
+
+        AsyncHost::run_policy_checked_job(&host.filesystem, &host.process, &mut spawn);
+        assert_eq!(spawn.err(), 0, "spawn must search the Runtime's owned PATH");
+        let mut wait: Job = host
+            .process
+            .wait_job(None, None, spawn.ret() as i32)
+            .unwrap()
+            .into();
+        AsyncHost::run_policy_checked_job(&host.filesystem, &host.process, &mut wait);
+        assert_eq!(wait.err(), 0);
+        assert_eq!(wait.ret(), 17, "child PATH must not select the executable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_spawn_resolves_relative_paths_at_the_fixed_child_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(directory.path()).unwrap();
+        for (cwd, code) in [(root.clone(), 17), (root.join("child"), 29)] {
+            std::fs::create_dir_all(cwd.join("bin")).unwrap();
+            let executable = cwd.join("bin/moonrun-relative-path-probe");
+            std::fs::write(
+                &executable,
+                format!("#!/bin/sh\ntest \"$PWD\" = \"$EXPECTED_CWD\" || exit 91\nexit {code}\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let host = test_host_with_state(
+            None,
+            Env::owned([("PATH".into(), "bin".into())]).unwrap(),
+            WorkingDirectory::Fixed(root.clone()),
+            Rc::new(RefCell::new(HostKeys::default())),
+        );
+        for (program, child_cwd, expected_cwd, expected_code) in [
+            ("moonrun-relative-path-probe", None, root.clone(), 17),
+            (
+                "moonrun-relative-path-probe",
+                Some("child"),
+                root.join("child"),
+                29,
+            ),
+            (
+                "bin/moonrun-relative-path-probe",
+                Some("child"),
+                root.join("child"),
+                29,
+            ),
+        ] {
+            let mut spawn: Job = ProcessJob::spawn_unix(
+                program.into(),
+                vec![program.into()],
+                vec![format!("EXPECTED_CWD={}", expected_cwd.display()).into()],
+                None,
+                None,
+                None,
+                child_cwd.map(Into::into),
+                SpawnOptions {
+                    child_signal_mask: unsafe { std::mem::zeroed() },
+                },
+            )
+            .into();
+            AsyncHost::run_policy_checked_job(&host.filesystem, &host.process, &mut spawn);
+            assert_eq!(spawn.err(), 0, "program={program}, child_cwd={child_cwd:?}");
+            let mut wait: Job = host
+                .process
+                .wait_job(None, None, spawn.ret() as i32)
+                .unwrap()
+                .into();
+            AsyncHost::run_policy_checked_job(&host.filesystem, &host.process, &mut wait);
+            assert_eq!(wait.err(), 0);
+            assert_eq!(wait.ret(), expected_code);
+        }
+    }
+
+    #[test]
+    fn process_spawn_denial_precedes_lookup_and_policy_transfer() {
+        const CHILD: &str = "MOONRUN_DENIED_SPAWN_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let directory = tempfile::tempdir().unwrap();
+            let missing = directory.path().join("missing");
+            snapbox::cmd::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "async_host::tests::process_spawn_denial_precedes_lookup_and_policy_transfer",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("TMPDIR", &missing)
+                .env("TMP", &missing)
+                .env("TEMP", &missing)
+                .timeout(std::time::Duration::from_secs(10))
+                .assert()
+                .success();
+            return;
+        }
+
+        // The request would fail both executable lookup and inheritance-file
+        // creation. Neither failure may replace the earlier policy denial.
+        let environment =
+            Env::owned([("PATH".into(), std::env::temp_dir().into_os_string())]).unwrap();
+        let (policy, _) = policy::load_json(b"{}", &environment).unwrap();
+        let host = test_host(Some(policy), environment);
+        #[cfg(unix)]
+        let mut spawn: Job = ProcessJob::spawn_unix(
+            "moonx".into(),
+            vec!["moonx".into()],
+            Vec::new(),
+            None,
+            None,
+            None,
+            Some(OsString::new()),
+            SpawnOptions {
+                child_signal_mask: unsafe { std::mem::zeroed() },
+            },
+        )
+        .into();
+        #[cfg(windows)]
+        let mut spawn: Job = ProcessJob::spawn_windows(
+            "moonx.exe".into(),
+            vec![0, 0],
+            None,
+            None,
+            None,
+            Some(OsString::new()),
+            SpawnOptions {
+                no_console_window: true,
+                is_orphan: true,
+            },
+        )
+        .into();
+
+        let resources = resource_count(&host);
+        AsyncHost::run_policy_checked_job(&host.filesystem, &host.process, &mut spawn);
+        assert_eq!(spawn.ret(), -1);
+        assert_eq!(spawn.err(), AsyncHostError::PermissionDenied.errno());
+        assert_eq!(resource_count(&host), resources);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn process_spawn_windows_uses_caller_directory_before_child_directory() {
+        use std::os::windows::ffi::OsStrExt;
+
+        const CHILD: &str = "MOONRUN_WINDOWS_SPAWN_LOOKUP_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let expected = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
+            assert_eq!(
+                dunce::canonicalize(std::env::current_exe().unwrap().parent().unwrap()).unwrap(),
+                dunce::canonicalize(&expected).unwrap()
+            );
+            assert_eq!(
+                dunce::canonicalize(std::env::current_dir().unwrap()).unwrap(),
+                dunce::canonicalize(expected.join("child")).unwrap()
+            );
+            return;
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(directory.path()).unwrap();
+        let child_directory = root.join("child");
+        std::fs::create_dir(&child_directory).unwrap();
+        for bin in [&root, &child_directory] {
+            std::fs::copy(
+                std::env::current_exe().unwrap(),
+                bin.join("moonrun-caller-directory-probe.exe"),
+            )
+            .unwrap();
+        }
+        let host = test_host_with_state(
+            None,
+            Env::owned([]).unwrap(),
+            WorkingDirectory::Fixed(root.clone()),
+            Rc::new(RefCell::new(HostKeys::default())),
+        );
+        let env = [
+            format!("{CHILD}={}", root.display()),
+            format!("PATH={}", child_directory.display()),
+        ]
+        .into_iter()
+        .flat_map(|entry| {
+            OsString::from(entry)
+                .encode_wide()
+                .chain([0])
+                .collect::<Vec<_>>()
+        })
+        .chain([0])
+        .collect::<Vec<_>>();
+        // Missing Runtime PATH still permits the platform's system-directory
+        // search, but a child's cwd/PATH never replace the caller's search cwd.
+        for (command_line, expected_code) in [
+            ("cmd.exe /D /C exit 17".to_owned(), 17),
+            ("moonrun-caller-directory-probe.exe --exact async_host::tests::process_spawn_windows_uses_caller_directory_before_child_directory --nocapture".to_owned(), 0),
+            ("moonrun-caller-directory-probe --exact async_host::tests::process_spawn_windows_uses_caller_directory_before_child_directory --nocapture".to_owned(), 0),
+            (".\\moonrun-caller-directory-probe.exe --exact async_host::tests::process_spawn_windows_uses_caller_directory_before_child_directory --nocapture".to_owned(), 0),
+        ] {
+            let mut spawn: Job = ProcessJob::spawn_windows(
+                command_line.clone().into(),
+                env.clone(),
+                None,
+                None,
+                None,
+                Some("child".into()),
+                SpawnOptions { no_console_window: true, is_orphan: true },
+            )
+            .into();
+            AsyncHost::run_policy_checked_job(&host.filesystem, &host.process, &mut spawn);
+            assert_eq!(spawn.err(), 0, "command_line={command_line}");
+            let Some(ResourcePublication::Unpublished(handle)) =
+                spawn.process_mut().unwrap().take_spawn_result().unwrap()
+            else {
+                panic!("Windows spawn did not return a process handle");
+            };
+            let mut wait: Job = host
+                .process
+                .wait_job(Some(Arc::new(handle)), None, spawn.ret() as i32)
+                .unwrap()
+                .into();
+            AsyncHost::run_policy_checked_job(&host.filesystem, &host.process, &mut wait);
+            assert_eq!(wait.err(), 0);
+            assert_eq!(wait.ret(), expected_code, "command_line={command_line}");
+        }
+    }
+
+    #[test]
+    fn native_process_result_checks_identity_and_revokes_before_copying() {
+        let tmp = tempfile::tempdir().unwrap();
+        let policy_file = tmp.path().join("policy.toml");
+        std::fs::write(&policy_file, "[process]\nspawn = true\n").unwrap();
+        let host = host_with_policy(&policy_file);
+        assert_eq!(
+            host.open_process_handle(std::process::id() as i32),
+            Err(AsyncHostError::PermissionDenied)
+        );
+        let spawn = host.insert_job(successful_process_job()).unwrap();
+        host.run_job(spawn).unwrap();
+        assert_eq!(host.with_job(spawn, |job| job.err()).unwrap(), 0);
+        let pid = host.with_job(spawn, |job| job.ret()).unwrap() as i32;
+        let handle = host.get_spawn_job_result_handle(spawn).unwrap();
+        assert_eq!(
+            host.read_process_exit(handle, pid.wrapping_add(1), |_| panic!("wrong PID")),
+            Err(AsyncHostError::PermissionDenied)
+        );
+        host.check_owned_child_pid(pid).unwrap();
+
+        // Native waiting has already observed/reaped the child when the ABI
+        // copies its result. A failed copy must not restore child authority.
+        #[cfg(unix)]
+        let pending = libc::EAGAIN;
+        #[cfg(windows)]
+        let pending = windows_sys::Win32::Foundation::ERROR_IO_PENDING as i32;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let result = host.read_process_exit(handle, pid, |code| {
+                assert_eq!(code, 0);
+                assert_eq!(
+                    host.check_owned_child_pid(pid),
+                    Err(AsyncHostError::PermissionDenied)
+                );
+                Err(AsyncHostError::Fault)
+            });
+            if result != Err(AsyncHostError::Native(pending)) {
+                assert_eq!(result, Err(AsyncHostError::Fault));
+                break;
+            }
+            host.check_owned_child_pid(pid).unwrap();
+            assert!(std::time::Instant::now() < deadline, "child did not exit");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if handle != host.invalid_fd() {
+            host.close_fd(handle).unwrap();
+        }
+        host.free_job(spawn).unwrap();
     }
 
     #[test]
@@ -4245,8 +2438,8 @@ mod tests {
 
         host.run_job(spawn_job).unwrap();
 
-        assert_eq!(host.job_get_err(spawn_job).unwrap(), 0);
-        let pid = host.job_get_ret(spawn_job).unwrap() as i32;
+        assert_eq!(host.with_job(spawn_job, |job| job.err()).unwrap(), 0);
+        let pid = host.with_job(spawn_job, |job| job.ret()).unwrap() as i32;
         host.check_owned_child_pid(pid).unwrap();
         let process_handle = host.get_spawn_job_result_handle(spawn_job).unwrap();
         let process_resource = if process_handle == host.invalid_fd() {
@@ -4260,7 +2453,7 @@ mod tests {
         }
         #[cfg(windows)]
         assert_eq!(
-            crate::async_sys::process::process_id_from_handle(
+            crate::process::os::process_id(
                 process_resource
                     .as_ref()
                     .unwrap()
@@ -4269,11 +2462,11 @@ mod tests {
                     .as_raw_handle()
             )
             .unwrap(),
-            pid
+            pid as u32
         );
         let wait_job = host
             .insert_job(
-                thread_pool::make_wait_for_process_job(
+                ProcessJob::wait_for_process(
                     process_resource,
                     process_handle_pid,
                     pid,
@@ -4286,7 +2479,7 @@ mod tests {
 
         host.run_job(wait_job).unwrap();
 
-        assert_eq!(host.job_get_err(wait_job).unwrap(), 0);
+        assert_eq!(host.with_job(wait_job, |job| job.err()).unwrap(), 0);
         assert_eq!(
             host.check_owned_child_pid(pid),
             Err(AsyncHostError::PermissionDenied)
@@ -4303,15 +2496,11 @@ mod tests {
         let host = host_with_policy(&policy_file);
         let checked_pid = 1001;
         let tracked_pid = 1002;
-        let state = host.process_policy_state.as_deref().unwrap();
-        state
-            .inner
-            .lock()
-            .unwrap()
-            .owned_child_pids
-            .extend([checked_pid, tracked_pid]);
+        host.process.track_owned_child(checked_pid);
+        host.process.track_owned_child(tracked_pid);
         let [process_handle, other] = host.pipe(false, false).unwrap();
-        host.track_process_handle(process_handle, tracked_pid);
+        host.process
+            .track_process_handle(process_handle, tracked_pid);
         let process_resource = host.acquire_resource(process_handle).unwrap();
 
         assert_eq!(
@@ -4320,7 +2509,7 @@ mod tests {
         );
         let wait_job = host
             .insert_job(
-                thread_pool::make_wait_for_process_job(
+                ProcessJob::wait_for_process(
                     Some(process_resource),
                     host.process_handle_pid(process_handle).unwrap(),
                     checked_pid,
@@ -4334,7 +2523,7 @@ mod tests {
         host.run_job(wait_job).unwrap();
 
         assert_eq!(
-            host.job_get_err(wait_job).unwrap(),
+            host.with_job(wait_job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
         host.check_owned_child_pid(checked_pid).unwrap();
@@ -4351,17 +2540,10 @@ mod tests {
         std::fs::write(&policy_file, "[process]\nspawn = true\n").unwrap();
         let host = host_with_policy(&policy_file);
         let pid = 1001;
-        host.process_policy_state
-            .as_deref()
-            .unwrap()
-            .inner
-            .lock()
-            .unwrap()
-            .owned_child_pids
-            .insert(pid);
+        host.process.track_owned_child(pid);
         let [first, second] = host.pipe(false, false).unwrap();
-        host.track_process_handle(first, pid);
-        host.track_process_handle(second, pid);
+        host.process.track_process_handle(first, pid);
+        host.process.track_process_handle(second, pid);
 
         host.close_fd(first).unwrap();
         host.check_owned_child_pid(pid).unwrap();
@@ -4381,15 +2563,11 @@ mod tests {
         let host = host_with_policy(&policy_file);
         let pid = 1001;
         let mut job = successful_process_job();
+        host.process
+            .prepare_job(job.process_mut().unwrap())
+            .unwrap();
         job.set_ret(i64::from(pid));
-        host.process_policy_state
-            .as_deref()
-            .unwrap()
-            .inner
-            .lock()
-            .unwrap()
-            .owned_child_pids
-            .insert(pid);
+        host.process.track_owned_child(pid);
         let job = host.insert_job(job).unwrap();
 
         host.free_job(job).unwrap();
@@ -4402,7 +2580,7 @@ mod tests {
 
     #[test]
     fn get_spawn_result_rejects_non_spawn_job() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
 
         assert_eq!(
@@ -4410,110 +2588,6 @@ mod tests {
             Err(AsyncHostError::Badf)
         );
         host.free_job(job).unwrap();
-    }
-
-    #[test]
-    fn process_env_block_transfer_consumes_source() {
-        let host = AsyncHost::default();
-        #[cfg(unix)]
-        let src = host.insert_process_env(vec![Some(OsString::from("A=B"))]);
-        #[cfg(windows)]
-        let src = host.insert_process_env(vec![b'A' as u16, b'=' as u16, b'B' as u16, 0, 0]);
-        #[cfg(unix)]
-        let dst = host.insert_process_env(vec![None, None]);
-        #[cfg(windows)]
-        let dst = host.insert_process_env(vec![0; 7]);
-
-        host.transfer_process_env_block(dst, src).unwrap();
-
-        assert!(matches!(host.process_env(src), Err(AsyncHostError::Badf)));
-        #[cfg(unix)]
-        assert_eq!(
-            host.process_envs
-                .borrow()
-                .get(host.process_env(dst).unwrap())
-                .unwrap()
-                .as_slice(),
-            &[Some(OsString::from("A=B")), None]
-        );
-        #[cfg(windows)]
-        assert_eq!(
-            host.process_envs
-                .borrow()
-                .get(host.process_env(dst).unwrap())
-                .unwrap()
-                .as_slice(),
-            &[b'A' as u16, b'=' as u16, b'B' as u16, 0, 0, 0, 0]
-        );
-    }
-
-    #[test]
-    fn process_env_block_transfer_consumes_source_on_failure() {
-        let host = AsyncHost::default();
-        #[cfg(unix)]
-        let src = host.insert_process_env(vec![Some(OsString::from("A=B"))]);
-        #[cfg(windows)]
-        let src = host.insert_process_env(vec![b'A' as u16, b'=' as u16, b'B' as u16, 0, 0]);
-        #[cfg(unix)]
-        let dst = host.insert_process_env(vec![]);
-        #[cfg(windows)]
-        let dst = host.insert_process_env(vec![0]);
-
-        assert_eq!(
-            host.transfer_process_env_block(dst, src),
-            Err(AsyncHostError::Fault)
-        );
-        assert!(matches!(host.process_env(src), Err(AsyncHostError::Badf)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn process_spawn_buffers_transfer_ownership_together() {
-        let host = AsyncHost::default();
-        let argv = host.insert_process_argv(2).unwrap();
-        host.process_argv_add_entry(argv, 0, OsString::from("command"))
-            .unwrap();
-        host.process_argv_add_entry(argv, 1, OsString::from("argument"))
-            .unwrap();
-        let env = host.insert_process_env(vec![Some(OsString::from("A=B"))]);
-
-        let (args, entries) = host.take_process_spawn_buffers(argv, env).unwrap();
-
-        assert_eq!(
-            args,
-            vec![OsString::from("command"), OsString::from("argument")]
-        );
-        assert_eq!(entries, vec![OsString::from("A=B")]);
-        assert!(matches!(host.process_argv(argv), Err(AsyncHostError::Badf)));
-        assert!(matches!(host.process_env(env), Err(AsyncHostError::Badf)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn invalid_process_spawn_buffers_are_not_partially_consumed() {
-        let host = AsyncHost::default();
-        let argv = host.insert_process_argv(1).unwrap();
-        host.process_argv_add_entry(argv, 0, OsString::from("command"))
-            .unwrap();
-        let env = host.insert_process_env(vec![None]);
-
-        assert_eq!(
-            host.take_process_spawn_buffers(argv, env),
-            Err(AsyncHostError::Inval)
-        );
-        assert!(host.process_argv(argv).is_ok());
-        assert!(host.process_env(env).is_ok());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn process_spawn_environment_transfers_ownership() {
-        let host = AsyncHost::default();
-        let block = vec![b'A' as u16, b'=' as u16, b'B' as u16, 0, 0];
-        let env = host.insert_process_env(block.clone());
-
-        assert_eq!(host.take_process_env(env).unwrap(), block);
-        assert!(matches!(host.process_env(env), Err(AsyncHostError::Badf)));
     }
 
     #[cfg(windows)]
@@ -4524,69 +2598,14 @@ mod tests {
         std::fs::write(&policy_file, "[process]\nspawn = true\n").unwrap();
         let host = host_with_policy(&policy_file);
         let mut job = successful_process_job();
+        host.process
+            .prepare_job(job.process_mut().unwrap())
+            .unwrap();
         job.set_ret(i64::from(0x8000_0000u32));
 
-        AsyncHost::update_owned_child_pids(host.process_policy_state.as_deref(), &job).unwrap();
+        AsyncHost::finish_process_job(&host.process, &job).unwrap();
 
         host.check_owned_child_pid(i32::MIN).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn error_message_buffer_uses_native_string_encoding_on_unix() {
-        assert_eq!(error_message_buffer("ab".to_string()).as_ref(), b"ab\0");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn error_message_buffer_uses_native_string_encoding_on_windows() {
-        assert_eq!(
-            error_message_buffer("ab".to_string()).as_ref(),
-            &[b'a', 0, b'b', 0, 0, 0]
-        );
-    }
-
-    #[cfg(windows)]
-    fn io_result_key(host: &AsyncHost, handle: HostHandle) -> HandleKey {
-        host.handles.borrow().io_result(handle).unwrap()
-    }
-
-    #[test]
-    fn guest_memory_read_exact_accepts_in_bounds_access() {
-        let memory = [1, 2, 3, 4];
-
-        assert_eq!(memory.read_exact(1, 2).unwrap(), &[2, 3]);
-        assert!(memory.read_exact(4, 0).unwrap().is_empty());
-    }
-
-    #[test]
-    fn guest_memory_read_exact_rejects_out_of_bounds_access() {
-        let memory = [0; 4];
-
-        for (offset, len) in [(-1, 1), (0, -1), (3, 2), (i32::MAX, 1), (2, i32::MAX)] {
-            assert_eq!(memory.read_exact(offset, len), Err(AsyncHostError::Fault));
-        }
-    }
-
-    #[test]
-    fn guest_memory_read_exact_mut_accepts_in_bounds_access() {
-        let mut memory = [1, 2, 3, 4];
-
-        memory.read_exact_mut(1, 2).unwrap().fill(9);
-
-        assert_eq!(memory, [1, 9, 9, 4]);
-    }
-
-    #[test]
-    fn guest_memory_read_exact_mut_rejects_out_of_bounds_access() {
-        let mut memory = [0; 4];
-
-        for (offset, len) in [(-1, 1), (0, -1), (3, 2), (i32::MAX, 1), (2, i32::MAX)] {
-            assert_eq!(
-                memory.read_exact_mut(offset, len),
-                Err(AsyncHostError::Fault)
-            );
-        }
     }
 
     #[test]
@@ -4621,21 +2640,8 @@ mod tests {
     }
 
     #[test]
-    fn guest_memory_writes_fixed_little_endian_words() {
-        let mut memory = [0; 16];
-
-        memory.write_u64_le(2, 0x1020_3040_5060_7080).unwrap();
-
-        assert_eq!(
-            &memory[2..10],
-            &[0x80, 0x70, 0x60, 0x50, 0x40, 0x30, 0x20, 0x10]
-        );
-        assert_eq!(memory.write_u64_le(10, 1), Err(AsyncHostError::Fault));
-    }
-
-    #[test]
     fn resource_class_rejects_file_as_socket() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let [read, write] = host.pipe(true, true).unwrap();
 
         assert_eq!(
@@ -4654,7 +2660,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn pipe_applies_async_flags_to_nonblocking_state() {
-        let host = AsyncHost::default();
+        let host = default_host();
 
         for (read_is_async, write_is_async) in
             [(false, false), (true, false), (false, true), (true, true)]
@@ -4679,6 +2685,11 @@ mod tests {
             assert!(write_flags >= 0);
             assert_eq!((read_flags & libc::O_NONBLOCK) != 0, read_is_async);
             assert_eq!((write_flags & libc::O_NONBLOCK) != 0, write_is_async);
+            for fd in [read_fd, write_fd] {
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                assert!(flags >= 0);
+                assert_ne!(flags & libc::FD_CLOEXEC, 0);
+            }
 
             host.close_fd(read).unwrap();
             host.close_fd(write).unwrap();
@@ -4686,70 +2697,416 @@ mod tests {
     }
 
     #[test]
-    fn resource_class_rejects_tcp_and_udp_mixups() {
+    fn socket_options_reject_tcp_and_udp_mixups() {
+        let host = default_host();
         #[cfg(windows)]
-        assert_eq!(crate::async_sys::internal::event_loop::io::init_wsa(), 0);
-
-        let host = AsyncHost::default();
-        let tcp = host.insert_socket_resource(
-            crate::async_sys::socket::make_tcp_socket(4).unwrap(),
-            ResourceClass::TcpSocket,
-            4,
-        );
-        let udp = host.insert_socket_resource(
-            crate::async_sys::socket::make_udp_socket(4, false).unwrap(),
-            ResourceClass::UdpSocket,
-            4,
-        );
+        host.network().init_wsa().unwrap();
+        let tcp = host.make_tcp_socket(4).unwrap();
+        let udp = host.make_udp_socket(4, false).unwrap();
 
         assert!(
-            host.with_raw_resource_class(tcp, ResourceClass::TcpSocket, |_| Ok(()))
+            host.with_resource(tcp, |socket| host.network().disable_nagle(socket))
                 .is_ok()
         );
         assert_eq!(host.acquire_resource(tcp).unwrap().socket_family(), Some(4));
         assert_eq!(
-            host.with_raw_resource_class(tcp, ResourceClass::UdpSocket, |_| Ok(())),
+            host.with_resource(tcp, |socket| host
+                .network()
+                .set_multicast_loopback(socket, true, 4)),
             Err(AsyncHostError::Inval)
         );
         assert!(
-            host.with_raw_resource_class(udp, ResourceClass::UdpSocket, |_| Ok(()))
+            host.with_resource(udp, |socket| host
+                .network()
+                .set_multicast_loopback(socket, true, 4))
                 .is_ok()
         );
         assert_eq!(
-            host.with_raw_resource_class(udp, ResourceClass::TcpSocket, |_| Ok(())),
+            host.with_resource(udp, |socket| host.network().disable_nagle(socket)),
             Err(AsyncHostError::Inval)
         );
 
         host.close_fd(tcp).unwrap();
         host.close_fd(udp).unwrap();
+    }
 
+    #[cfg(unix)]
+    #[test]
+    fn signal_handler_reconfigures_restarts_and_detaches_with_the_pool() {
+        let (sender, receiver) = crate::signal_channel();
+        let mut host = default_host();
+        host.signals = receiver;
+        let poll = host.poll_create().unwrap();
+        host.init_thread_pool(poll).unwrap();
+        let notifier = host.thread_pool_notifier().unwrap();
+        let all = [libc::SIGINT, libc::SIGTERM];
+        host.set_cancellation_signals(&all, &[libc::SIGINT])
+            .unwrap();
+        assert_eq!(sender.send(libc::SIGINT), Ok(false));
+        host.start_signal_handler().unwrap();
+        host.start_signal_handler().unwrap();
+        assert_eq!(host.workers.len(), 0);
+        assert_eq!(sender.send(libc::SIGINT), Ok(true));
+        let mut event = [0; 4];
+        assert_eq!(notifier.fetch(&mut event), Ok(4));
+        assert_eq!(i32::from_ne_bytes(event), libc::SIGINT | i32::MIN);
+
+        host.set_cancellation_signals(&all, &[libc::SIGTERM])
+            .unwrap();
+        assert_eq!(sender.send(libc::SIGINT), Ok(false));
+        assert_eq!(sender.send(libc::SIGTERM), Ok(true));
+        assert_eq!(notifier.fetch(&mut event), Ok(4));
+        assert_eq!(i32::from_ne_bytes(event), libc::SIGTERM | i32::MIN);
+
+        host.terminate_signal_handler();
+        assert_eq!(sender.send(libc::SIGTERM), Ok(false));
+        host.set_cancellation_signals(&all, &all).unwrap();
+        host.start_signal_handler().unwrap();
+        assert_eq!(sender.send(libc::SIGINT), Ok(true));
+        assert_eq!(notifier.fetch(&mut event), Ok(4));
+        host.destroy_thread_pool();
+        assert_eq!(sender.send(libc::SIGINT), Ok(false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_bursts_do_not_wait_for_worker_completions() {
+        let (sender, receiver) = crate::signal_channel();
+        let mut host = default_host();
+        host.signals = receiver;
+        let poll = host.poll_create().unwrap();
+        let source = host.init_thread_pool(poll).unwrap();
+        let signals = [libc::SIGINT, libc::SIGTERM];
+        host.set_cancellation_signals(&signals, &signals).unwrap();
+        host.start_signal_handler().unwrap();
+        host.thread_pool_notifier()
+            .unwrap()
+            .fill_with_completions(17);
+
+        let (finished, result) = std::sync::mpsc::channel();
+        let broker = std::thread::spawn(move || {
+            let delivered = (0..65536).try_for_each(|index| {
+                sender
+                    .send(signals[index % signals.len()])
+                    .map(|accepted| assert!(accepted))
+            });
+            finished.send(delivered).unwrap();
+        });
+        let delivered = result.recv_timeout(std::time::Duration::from_secs(2));
+        if delivered.is_err() {
+            // Release a blocked writer so the regression fails without leaking a thread.
+            host.destroy_thread_pool();
+        }
+        broker.join().unwrap();
+        assert_eq!(
+            delivered,
+            Ok(Ok(())),
+            "signal delivery blocked on the full worker pipe"
+        );
+
+        let mut memory = [0; 12];
+        assert_eq!(
+            host.fetch_completion(memory.as_mut_slice(), source, 0, 3)
+                .unwrap(),
+            12
+        );
+        let events: Vec<_> = memory
+            .chunks_exact(4)
+            .map(|bytes| i32::from_ne_bytes(bytes.try_into().unwrap()))
+            .collect();
+        assert_eq!(
+            events,
+            [libc::SIGINT | i32::MIN, libc::SIGTERM | i32::MIN, 17]
+        );
+        assert_eq!(host.workers.len(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_notifications_remain_ready_until_fetched_and_are_discarded_on_detach() {
+        let (sender, receiver) = crate::signal_channel();
+        let mut host = default_host();
+        host.signals = receiver;
+        let poll = host.poll_create().unwrap();
+        let source = host.init_thread_pool(poll).unwrap();
+        let signals = [libc::SIGINT, libc::SIGTERM];
+        host.set_cancellation_signals(&signals, &signals).unwrap();
+        host.start_signal_handler().unwrap();
+        for signal in signals {
+            assert_eq!(sender.send(signal), Ok(true));
+        }
+        let mut memory = [0; 4];
+        assert_eq!(host.poll_wait(poll, 1000, &Default::default()).unwrap(), 1);
+        assert_eq!(
+            host.poll_event_fd(host.poll_get_event(poll, 0).unwrap())
+                .unwrap(),
+            source
+        );
+        assert_eq!(
+            host.fetch_completion(memory.as_mut_slice(), source, 0, 0)
+                .unwrap(),
+            0
+        );
+        for signal in signals {
+            assert_eq!(host.poll_wait(poll, 0, &Default::default()).unwrap(), 1);
+            assert_eq!(
+                host.fetch_completion(memory.as_mut_slice(), source, 0, 1)
+                    .unwrap(),
+                4
+            );
+            assert_eq!(i32::from_ne_bytes(memory), signal | i32::MIN);
+        }
+        assert_eq!(host.poll_wait(poll, 0, &Default::default()).unwrap(), 0);
+
+        assert_eq!(sender.send(libc::SIGTERM), Ok(true));
+        host.terminate_signal_handler();
+        assert_eq!(host.poll_wait(poll, 0, &Default::default()).unwrap(), 0);
+        assert_eq!(sender.send(libc::SIGTERM), Ok(false));
+        host.set_cancellation_signals(&signals, &signals).unwrap();
+        host.start_signal_handler().unwrap();
+        assert_eq!(
+            host.fetch_completion(memory.as_mut_slice(), source, 0, 1)
+                .unwrap(),
+            0
+        );
+        assert_eq!(sender.send(libc::SIGINT), Ok(true));
+        assert_eq!(host.poll_wait(poll, 1000, &Default::default()).unwrap(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_delivery_detaches_when_its_poll_or_completion_source_closes() {
+        for close_poll in [false, true] {
+            let (sender, receiver) = crate::signal_channel();
+            let mut host = default_host();
+            host.signals = receiver;
+            let poll = host.poll_create().unwrap();
+            let source = host.init_thread_pool(poll).unwrap();
+            host.set_cancellation_signals(&[libc::SIGINT], &[libc::SIGINT])
+                .unwrap();
+            host.start_signal_handler().unwrap();
+            assert_eq!(sender.send(libc::SIGINT), Ok(true));
+            if close_poll {
+                host.poll_destroy(poll).unwrap();
+            } else {
+                host.close_fd(source).unwrap();
+            }
+            assert_eq!(sender.send(libc::SIGINT), Ok(false));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn thread_pool_exposes_its_concrete_child_signal_mask_only_while_active() {
+        let mut child_signal_mask = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+        assert_eq!(unsafe { libc::sigemptyset(&mut child_signal_mask) }, 0);
+        assert_eq!(
+            unsafe { libc::sigaddset(&mut child_signal_mask, libc::SIGINT) },
+            0
+        );
+
+        let mut host = default_host();
+        host.child_signal_mask = child_signal_mask;
+        assert!(matches!(
+            host.thread_pool_child_signal_mask(),
+            Err(AsyncHostError::Badf)
+        ));
+
+        let poll = host.poll_create().unwrap();
+        host.init_thread_pool(poll).unwrap();
+
+        let child = host.thread_pool_child_signal_mask().unwrap();
+        assert_eq!(unsafe { libc::sigismember(&child, libc::SIGINT) }, 1);
+        assert_eq!(unsafe { libc::sigismember(&child, libc::SIGTERM) }, 0);
+
+        host.destroy_thread_pool();
+        assert!(matches!(
+            host.thread_pool_child_signal_mask(),
+            Err(AsyncHostError::Badf)
+        ));
+    }
+
+    #[test]
+    fn dropping_host_retires_poll_handles() {
+        let keys = Rc::new(RefCell::new(HostKeys::default()));
+        let host = default_host_with_keys(keys.clone());
+        let owner = host.poll_create().unwrap();
+        let unrelated = host.poll_create().unwrap();
+        host.init_thread_pool(owner).unwrap();
+        assert_eq!(host.poll_wait(owner, 0, &Default::default()), Ok(0));
+
+        for handle in [owner, unrelated] {
+            assert_eq!(
+                keys.borrow().kind(key_from_handle(handle)),
+                Some(HandleKind::Poll)
+            );
+        }
+        drop(host);
+        for handle in [owner, unrelated] {
+            assert_eq!(keys.borrow().kind(key_from_handle(handle)), None);
+        }
+    }
+
+    #[test]
+    fn dropping_host_retires_resource_handles_but_preserves_acquired_resources() {
+        let keys = Rc::new(RefCell::new(HostKeys::default()));
+        let host = default_host_with_keys(keys.clone());
+        let [read, write] = host.pipe(false, false).unwrap();
+        let acquired = host.acquire_resource(read).unwrap();
+        let weak = Arc::downgrade(&acquired);
+        let mut handles = vec![host.invalid_fd(), read, write];
+        for id in [STDIN_ID, STDOUT_ID, STDERR_ID] {
+            if let Ok(handle) = host.std_handle(id) {
+                assert_eq!(host.close_fd(handle), Err(AsyncHostError::Badf));
+                handles.push(handle);
+            }
+        }
+        assert_eq!(host.close_fd(host.invalid_fd()), Err(AsyncHostError::Badf));
+
+        drop(host);
+
+        // The Runtime namespace may outlive a domain. Its old registrations
+        // must disappear even when an acquired Resource still has an owner.
+        for handle in handles {
+            assert_eq!(keys.borrow().kind(key_from_handle(handle)), None);
+        }
+        assert_eq!(Arc::strong_count(&acquired), 1);
+        assert!(weak.upgrade().is_some());
+        drop(acquired);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn reserved_resources_share_stdio_aliases_and_reject_close() {
+        let file = tempfile::tempfile().unwrap();
+        #[cfg(unix)]
+        let raw = file.as_raw_fd();
         #[cfg(windows)]
-        assert_eq!(crate::async_sys::internal::event_loop::io::cleanup_wsa(), 0);
+        let raw = file.as_raw_handle();
+        let keys = Rc::new(RefCell::new(HostKeys::default()));
+        let mut resources = ResourceHandles::new(keys.clone(), [Some(raw), Some(raw), None]);
+        let [input, output, absent] = resources.stdio_resources;
+        assert_eq!(input, output);
+        assert_eq!(absent, resources.invalid_resource);
+        assert!(resources.resource(handle_from_key(input)).is_ok());
+        assert!(matches!(
+            resources.resource(handle_from_key(absent)),
+            Err(AsyncHostError::Badf)
+        ));
+        for key in [input, output, absent] {
+            assert!(matches!(
+                resources.remove_resource(handle_from_key(key)),
+                Err(AsyncHostError::Badf)
+            ));
+        }
+        assert!(resources.leak_summary().is_none());
+        drop(resources);
+        for key in [input, output, absent] {
+            assert_eq!(keys.borrow().kind(key), None);
+        }
+        // Reserved entries borrow stdio; only their Handle registrations retire.
+        assert!(file.metadata().is_ok());
+    }
+
+    #[test]
+    fn poll_handles_reject_stale_and_other_family_handles() {
+        let host = default_host();
+        let old = host.poll_create().unwrap();
+        host.poll_destroy(old).unwrap();
+        let replacement = host.poll_create().unwrap();
+        assert_ne!(old, replacement);
+        let buffer = host
+            .buffers()
+            .publish(b"retained".to_vec().into_boxed_slice());
+        host.init_thread_pool(replacement).unwrap();
+        assert_eq!(host.poll_wait(replacement, 0, &Default::default()), Ok(0));
+
+        // Polls require a live Handle, including for destruction.
+        for handle in [0, null_handle(), host.invalid_fd(), buffer, old] {
+            assert_eq!(host.poll_destroy(handle), Err(AsyncHostError::Badf));
+            assert_eq!(
+                host.poll_wait(handle, 0, &Default::default()),
+                Err(AsyncHostError::Badf)
+            );
+            assert_eq!(host.poll_get_event(handle, 0), Err(AsyncHostError::Badf));
+            assert_eq!(host.init_thread_pool(handle), Err(AsyncHostError::Badf));
+        }
+        assert_eq!(host.poll_wait(replacement, 0, &Default::default()), Ok(0));
+        assert_eq!(
+            host.init_thread_pool(replacement),
+            Err(AsyncHostError::Inval)
+        );
+        host.buffers()
+            .with_buffer(buffer, |bytes| {
+                assert_eq!(bytes, b"retained");
+                Ok(())
+            })
+            .unwrap();
+
+        host.poll_destroy(replacement).unwrap();
+        host.buffers().free(buffer).unwrap();
+        assert!(host.leak_summary().is_none());
+    }
+
+    #[test]
+    fn closing_unrelated_poll_preserves_thread_pool_registration() {
+        let host = default_host();
+        let owner = host.poll_create().unwrap();
+        let unrelated = host.poll_create().unwrap();
+        let source = host.init_thread_pool(owner).unwrap();
+        assert_eq!(host.init_thread_pool(unrelated), Err(AsyncHostError::Inval));
+
+        #[cfg(unix)]
+        host.thread_pool_notifier().unwrap().notify(17).unwrap();
+        #[cfg(windows)]
+        poll::post_thread_pool_completion(&host.thread_pool_completion_target().unwrap(), 17)
+            .unwrap();
+        assert_eq!(host.poll_wait(owner, 1000, &Default::default()), Ok(1));
+        let event = host.poll_get_event(owner, 0).unwrap();
+        host.poll_destroy(unrelated).unwrap();
+        assert_eq!(host.poll_get_event(owner, 0), Ok(event));
+        assert_eq!(host.poll_event_fd(event), Ok(source));
+
+        host.poll_destroy(owner).unwrap();
+        assert_eq!(host.poll_event_fd(event), Err(AsyncHostError::Badf));
+        let replacement = host.poll_create().unwrap();
+        assert_eq!(host.poll_event_fd(event), Err(AsyncHostError::Badf));
+        assert_eq!(host.poll_get_event(owner, 0), Err(AsyncHostError::Badf));
+        host.init_thread_pool(replacement).unwrap();
+        host.destroy_thread_pool();
+        host.poll_destroy(replacement).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_completion_poll_unregisters_source_from_other_polls() {
+        let host = default_host();
+        let owner = host.poll_create().unwrap();
+        let observer = host.poll_create().unwrap();
+        let source = host.init_thread_pool(owner).unwrap();
+        assert_eq!(host.poll_register(observer, source, true), Ok(1));
+        // Acquired references keep the pipe alive after its guest handle closes.
+        let _reader = host.acquire_resource(source).unwrap();
+        let notifier = host.thread_pool_notifier().unwrap();
+
+        host.poll_destroy(owner).unwrap();
+        notifier.notify(17).unwrap();
+        assert_eq!(host.poll_wait(observer, 0, &Default::default()), Ok(0));
+        assert!(matches!(
+            host.acquire_resource(source),
+            Err(AsyncHostError::Badf)
+        ));
+        host.poll_destroy(observer).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn completion_source_is_resource_handle() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let poll = host.poll_create().unwrap();
         let completion_source = host.init_thread_pool(poll).unwrap();
-        let raw_completion_fd = host
-            .acquire_resource(completion_source)
-            .unwrap()
-            .as_fd()
-            .unwrap()
-            .as_raw_fd();
-        {
-            let polls = host.polls.borrow();
-            let poll = polls.polls.get(poll_key(&host, poll)).unwrap();
-            assert!(poll.registered_fds.contains(&raw_completion_fd));
-        }
-
-        {
-            let completions = host.thread_pool_completions.borrow();
-            completions.notifier.as_ref().unwrap().notify(17).unwrap();
-        }
-        assert_eq!(host.poll_wait(poll, 1000).unwrap(), 1);
+        host.thread_pool_notifier().unwrap().notify(17).unwrap();
+        assert_eq!(host.poll_wait(poll, 1000, &Default::default()).unwrap(), 1);
         let event = host.poll_get_event(poll, 0).unwrap();
         assert_eq!(host.poll_event_fd(event).unwrap(), completion_source);
 
@@ -4765,25 +3122,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn fetch_completion_publishes_completion_id_without_copying_payload() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let poll = host.poll_create().unwrap();
         let completion_notifier = host.init_thread_pool(poll).unwrap();
-        let job = thread_pool::make_read_job(Arc::new(Resource::invalid()), 3, -1);
+        let job = FilesystemJob::read(Arc::new(Resource::invalid()), 3, -1);
         let job_handle = host.insert_job(job).unwrap();
         {
             let mut jobs = host.jobs.borrow_mut();
-            let job = jobs.visible_job_mut(job_key(&host, job_handle)).unwrap();
-            let thread_pool::JobPayload::Read { result, .. } = job.payload_mut() else {
-                panic!("expected read job");
-            };
-            *result = Some(b"abc".to_vec());
-            host.thread_pool_completions
-                .borrow()
-                .notifier
-                .as_ref()
-                .unwrap()
-                .notify(42)
-                .unwrap();
+            let job = jobs.visible_job_mut(key_from_handle(job_handle)).unwrap();
+            let job = job.filesystem_mut().unwrap();
+            job.set_read_result(b"abc".to_vec()).unwrap();
+            host.thread_pool_notifier().unwrap().notify(42).unwrap();
         }
 
         let mut memory = vec![0; 16];
@@ -4802,218 +3151,354 @@ mod tests {
     }
 
     #[test]
-    fn c_buffer_access_rejects_interior_raw_pointer() {
-        let host = AsyncHost::default();
-        let handle = host.insert_c_buffer(b"abcd".to_vec().into_boxed_slice());
-        let interior_ptr = host
-            .with_c_buffer(handle, |buffer| {
-                // `c_buffer` values are slot-map handles, not addresses into
-                // host-owned buffers.
-                Ok((buffer.as_ptr() as u64) + 1)
-            })
+    fn failed_stat_job_does_not_require_a_filesystem_payload() {
+        let host = default_host();
+        let error = AsyncHostError::Inval.errno();
+        let job = host
+            .insert_job(thread_pool::make_failed_job(error))
+            .unwrap();
+        let mut memory = [0xaa; 8];
+
+        host.run_job(job).unwrap();
+        assert_eq!(host.with_job(job, |job| job.err()).unwrap(), error);
+        host.get_stat_result(memory.as_mut_slice(), job, 0, 8)
             .unwrap();
 
+        assert_eq!(memory, [0xaa; 8]);
+    }
+
+    #[test]
+    fn getaddrinfo_publication_validates_the_job_and_outlives_it() {
+        let host = default_host();
+        #[cfg(windows)]
+        host.network().init_wsa().unwrap();
+        let job = host
+            .make_getaddrinfo_job(OsString::from("127.0.0.1"))
+            .unwrap();
+        assert_eq!(host.get_getaddrinfo_result(job), Err(AsyncHostError::Inval));
         assert_eq!(
-            host.with_c_buffer(interior_ptr, |_| Ok(())).unwrap_err(),
-            AsyncHostError::Badf
+            host.get_getaddrinfo_result(host.invalid_fd()),
+            Err(AsyncHostError::Badf)
         );
-        assert_eq!(
-            host.with_c_buffer_mut(interior_ptr, |_| Ok(()))
-                .unwrap_err(),
-            AsyncHostError::Badf
-        );
+
+        host.run_job(job).unwrap();
+        let head = host.get_getaddrinfo_result(job).unwrap();
+        assert_ne!(head, null_handle());
+        assert_eq!(host.buffers().free(head), Err(AsyncHostError::Badf));
+        host.free_job(job).unwrap();
+        assert!(!host.network().addrinfo_addr(head).unwrap().is_empty());
+        assert_eq!(host.get_getaddrinfo_result(job), Err(AsyncHostError::Badf));
+        host.network().free_addrinfo(head).unwrap();
+        assert!(host.leak_summary().is_none());
+    }
+
+    #[test]
+    fn nullable_objects_use_runtime_null_handle() {
+        let host = default_host();
+        let null = null_handle();
+        host.buffers().free(null).unwrap();
+        host.network().free_addrinfo(null).unwrap();
+        assert_eq!(host.network().addrinfo_next(null), Ok(null));
+        assert!(matches!(
+            host.buffers().lease(null),
+            Err(AsyncHostError::Badf)
+        ));
+
+        host.tls().free(null).unwrap();
+
+        for handle in [0, host.invalid_fd()] {
+            assert_eq!(host.buffers().free(handle), Err(AsyncHostError::Badf));
+            assert_eq!(
+                host.network().free_addrinfo(handle),
+                Err(AsyncHostError::Badf)
+            );
+            assert_eq!(
+                host.network().addrinfo_next(handle),
+                Err(AsyncHostError::Badf)
+            );
+            assert_eq!(host.tls().free(handle), Err(AsyncHostError::Badf));
+            #[cfg(windows)]
+            assert_eq!(
+                host.buffers().free_windows_watcher(handle),
+                Err(AsyncHostError::Badf)
+            );
+        }
+        #[cfg(windows)]
+        host.buffers().free_windows_watcher(null).unwrap();
+        assert!(host.leak_summary().is_none());
     }
 
     #[test]
     fn readdir_job_exclusively_leases_and_restores_c_buffer() {
-        let host = AsyncHost::default();
-        let handle = host.insert_c_buffer(b"abcd".to_vec().into_boxed_slice());
-        let key = host.handles.borrow().c_buffer(handle).unwrap();
-        assert!(matches!(
-            host.c_buffers.borrow().get(key),
-            Some(HostCBuffer::Available(_))
-        ));
+        let host = default_host();
+        let handle = host.buffers().publish(b"abcd".to_vec().into_boxed_slice());
 
-        let lease = host.lease_c_buffer(handle).unwrap();
-        assert!(matches!(
-            host.c_buffers.borrow().get(key),
-            Some(HostCBuffer::Leased)
-        ));
+        let lease = host.buffers().lease(handle).unwrap();
         assert_eq!(
-            host.with_c_buffer(handle, |_| Ok(())).unwrap_err(),
+            host.buffers().with_buffer(handle, |_| Ok(())).unwrap_err(),
             AsyncHostError::Badf
         );
         assert_eq!(
-            host.lease_c_buffer(handle).unwrap_err(),
+            host.buffers().lease(handle).unwrap_err(),
             AsyncHostError::Badf
         );
 
-        let job = thread_pool::make_readdir_job(Arc::new(Resource::invalid()), lease, 4, false);
+        let job = FilesystemJob::readdir(Arc::new(Resource::invalid()), lease, 4, false);
         let job = host.insert_job(job).unwrap();
-        host.run_job(job).unwrap();
+        let key = key_from_handle(job);
+        let mut completed = host.jobs.borrow_mut().take_ready_job(key).unwrap();
+        AsyncHost::run_policy_checked_job(&host.filesystem, &host.process, &mut completed);
+        // Finishing execution alone does not return access before collection.
+        assert_eq!(host.buffers().get(handle, 0), Err(AsyncHostError::Badf));
+        host.restore_job(key, completed).unwrap();
 
-        assert!(matches!(
-            host.c_buffers.borrow().get(key),
-            Some(HostCBuffer::Available(_))
-        ));
-        host.with_c_buffer(handle, |buffer| {
-            assert_eq!(buffer, b"abcd");
-            Ok(())
-        })
-        .unwrap();
+        host.buffers()
+            .with_buffer(handle, |buffer| {
+                assert_eq!(buffer, b"abcd");
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
     fn freeing_unrun_readdir_job_restores_c_buffer() {
-        let host = AsyncHost::default();
-        let handle = host.insert_c_buffer(b"abcd".to_vec().into_boxed_slice());
-        let lease = host.lease_c_buffer(handle).unwrap();
-        let job = thread_pool::make_readdir_job(Arc::new(Resource::invalid()), lease, 4, false);
+        let host = default_host();
+        let handle = host.buffers().publish(b"abcd".to_vec().into_boxed_slice());
+        let lease = host.buffers().lease(handle).unwrap();
+        let job = FilesystemJob::readdir(Arc::new(Resource::invalid()), lease, 4, false);
         let job = host.insert_job(job).unwrap();
 
         host.free_job(job).unwrap();
 
-        host.with_c_buffer(handle, |buffer| {
-            assert_eq!(buffer, b"abcd");
-            Ok(())
-        })
-        .unwrap();
+        host.buffers()
+            .with_buffer(handle, |buffer| {
+                assert_eq!(buffer, b"abcd");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn restored_unrun_readdir_job_keeps_its_buffer_lease() {
+        let host = default_host();
+        let handle = host.buffers().publish(b"abcd".to_vec().into_boxed_slice());
+        let lease = host.buffers().lease(handle).unwrap();
+        let job = host
+            .insert_job(FilesystemJob::readdir(
+                Arc::new(Resource::invalid()),
+                lease,
+                4,
+                false,
+            ))
+            .unwrap();
+        let worker_job = host
+            .take_worker_job(WorkerCompletionId::from_abi(1), key_from_handle(job))
+            .unwrap();
+
+        // Returning an unrun Job to Ready retains its buffer for later execution.
+        host.restore_unrun_worker_job(worker_job);
+        assert_eq!(host.buffers().get(handle, 0), Err(AsyncHostError::Badf));
+        host.free_job(job).unwrap();
+        assert_eq!(host.buffers().get(handle, 0), Ok(b'a'));
+        host.buffers().free(handle).unwrap();
     }
 
     #[test]
     fn discarded_queued_readdir_job_restores_c_buffer() {
-        let host = AsyncHost::default();
-        let handle = host.insert_c_buffer(b"abcd".to_vec().into_boxed_slice());
-        let lease = host.lease_c_buffer(handle).unwrap();
-        let job = thread_pool::make_readdir_job(Arc::new(Resource::invalid()), lease, 4, false);
+        let host = default_host();
+        let handle = host.buffers().publish(b"abcd".to_vec().into_boxed_slice());
+        let lease = host.buffers().lease(handle).unwrap();
+        let job = FilesystemJob::readdir(Arc::new(Resource::invalid()), lease, 4, false);
         let job = host.insert_job(job).unwrap();
         let worker_job = host
-            .take_worker_job(WorkerCompletionId::from_abi(1), job_key(&host, job))
+            .take_worker_job(WorkerCompletionId::from_abi(1), key_from_handle(job))
             .unwrap();
 
         host.free_job(job).unwrap();
         assert_eq!(
-            host.with_c_buffer(handle, |_| Ok(())).unwrap_err(),
+            host.buffers().with_buffer(handle, |_| Ok(())).unwrap_err(),
             AsyncHostError::Badf
         );
         host.restore_unrun_worker_job(worker_job);
 
-        host.with_c_buffer(handle, |buffer| {
-            assert_eq!(buffer, b"abcd");
-            Ok(())
-        })
-        .unwrap();
+        host.buffers()
+            .with_buffer(handle, |buffer| {
+                assert_eq!(buffer, b"abcd");
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
     fn freed_c_buffer_is_not_restored_by_its_readdir_job() {
-        let host = AsyncHost::default();
-        let handle = host.insert_c_buffer(b"old".to_vec().into_boxed_slice());
-        let lease = host.lease_c_buffer(handle).unwrap();
-        let job = thread_pool::make_readdir_job(Arc::new(Resource::invalid()), lease, 3, false);
+        let host = default_host();
+        let handle = host.buffers().publish(b"old".to_vec().into_boxed_slice());
+        let lease = host.buffers().lease(handle).unwrap();
+        let job = FilesystemJob::readdir(Arc::new(Resource::invalid()), lease, 3, false);
         let job = host.insert_job(job).unwrap();
 
-        host.free_c_buffer(handle).unwrap();
-        let replacement = host.insert_c_buffer(b"new".to_vec().into_boxed_slice());
+        host.buffers().free(handle).unwrap();
+        let replacement = host.buffers().publish(b"new".to_vec().into_boxed_slice());
         host.free_job(job).unwrap();
 
         assert_eq!(
-            host.with_c_buffer(handle, |_| Ok(())).unwrap_err(),
+            host.buffers().with_buffer(handle, |_| Ok(())).unwrap_err(),
             AsyncHostError::Badf
         );
-        host.with_c_buffer(replacement, |buffer| {
-            assert_eq!(buffer, b"new");
-            Ok(())
-        })
-        .unwrap();
+        host.buffers()
+            .with_buffer(replacement, |buffer| {
+                assert_eq!(buffer, b"new");
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn realpath_result_is_registered_c_buffer_cleaned_up_with_job() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let job_handle = host
-            .insert_job(thread_pool::make_realpath_job(std::ffi::OsString::from(
+            .insert_job(FilesystemJob::realpath(std::ffi::OsString::from(
                 "/tmp/example",
             )))
             .unwrap();
         {
             let mut jobs = host.jobs.borrow_mut();
-            let job = jobs.visible_job_mut(job_key(&host, job_handle)).unwrap();
-            let thread_pool::JobPayload::Realpath { result, .. } = job.payload_mut() else {
-                panic!("expected realpath job");
-            };
-            *result = Some(thread_pool::RealpathJobResult::Unpublished(
-                b"/tmp/example\0".to_vec().into_boxed_slice(),
-            ));
+            let job = jobs.visible_job_mut(key_from_handle(job_handle)).unwrap();
+            let job = job.filesystem_mut().unwrap();
+            job.set_realpath_result(b"/tmp/example\0".to_vec().into_boxed_slice())
+                .unwrap();
         }
 
         let buffer_handle = host.get_realpath_result(job_handle).unwrap();
         assert_eq!(host.get_realpath_result(job_handle).unwrap(), buffer_handle);
-        host.with_c_buffer(buffer_handle, |buffer| {
-            assert_eq!(buffer, b"/tmp/example\0");
-            Ok(())
-        })
-        .unwrap();
+        host.buffers()
+            .with_buffer(buffer_handle, |buffer| {
+                assert_eq!(buffer, b"/tmp/example\0");
+                Ok(())
+            })
+            .unwrap();
 
         host.free_job(job_handle).unwrap();
 
         assert_eq!(
-            host.with_c_buffer(buffer_handle, |_| Ok(())).unwrap_err(),
+            host.buffers()
+                .with_buffer(buffer_handle, |_| Ok(()))
+                .unwrap_err(),
             AsyncHostError::Badf
         );
     }
 
     #[cfg(unix)]
     #[test]
-    fn fetch_completion_leaves_unfetched_completion_ids_in_os_source() {
-        let host = AsyncHost::default();
+    fn completion_source_remains_ready_until_all_ids_are_fetched() {
+        let host = default_host();
         let poll = host.poll_create().unwrap();
         let completion_notifier = host.init_thread_pool(poll).unwrap();
         {
-            let completions = host.thread_pool_completions.borrow();
-            let notifier = completions.notifier.as_ref().unwrap();
+            let notifier = host.thread_pool_notifier().unwrap();
             notifier.notify(41).unwrap();
             notifier.notify(42).unwrap();
         }
 
         let mut memory = vec![0; 8];
+        assert_eq!(host.poll_wait(poll, 0, &Default::default()).unwrap(), 1);
         let bytes = host
             .fetch_completion(memory.as_mut_slice(), completion_notifier, 0, 0)
             .unwrap();
         assert_eq!(bytes, 0);
+        assert_eq!(host.poll_wait(poll, 0, &Default::default()).unwrap(), 1);
 
         let bytes = host
             .fetch_completion(memory.as_mut_slice(), completion_notifier, 0, 1)
             .unwrap();
         assert_eq!(bytes, 4);
         assert_eq!(i32::from_le_bytes(memory[0..4].try_into().unwrap()), 41);
+        assert_eq!(host.poll_wait(poll, 0, &Default::default()).unwrap(), 1);
 
         let bytes = host
             .fetch_completion(memory.as_mut_slice(), completion_notifier, 4, 1)
             .unwrap();
         assert_eq!(bytes, 4);
         assert_eq!(i32::from_le_bytes(memory[4..8].try_into().unwrap()), 42);
+        assert_eq!(host.poll_wait(poll, 0, &Default::default()).unwrap(), 0);
     }
 
     #[test]
-    fn stale_job_handle_is_rejected_after_free() {
-        let host = AsyncHost::default();
+    fn dropping_host_retires_ready_reserved_and_completed_job_handles() {
+        let keys = Rc::new(RefCell::new(HostKeys::default()));
+        let host = default_host_with_keys(keys.clone());
+        let ready = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+        let reserved = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+        let completed = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+        let worker_job = host
+            .take_worker_job(WorkerCompletionId::from_abi(1), key_from_handle(reserved))
+            .unwrap();
+        host.run_job(completed).unwrap();
+
+        for handle in [ready, reserved, completed] {
+            assert_eq!(
+                keys.borrow().kind(key_from_handle(handle)),
+                Some(HandleKind::Job)
+            );
+        }
+        drop(host);
+        for handle in [ready, reserved, completed] {
+            assert_eq!(keys.borrow().kind(key_from_handle(handle)), None);
+        }
+        // Retiring the reservation does not require taking back the owned Job.
+        drop(worker_job);
+    }
+
+    #[test]
+    fn job_handles_reject_stale_and_other_family_handles() {
+        let host = default_host();
         let job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+        let buffer = host
+            .buffers()
+            .publish(b"retained".to_vec().into_boxed_slice());
+
+        // Jobs require a live Handle, including for cleanup.
+        for handle in [0, null_handle(), host.invalid_fd(), buffer] {
+            assert_eq!(
+                host.with_job(handle, |job| job.ret()),
+                Err(AsyncHostError::Badf)
+            );
+            assert_eq!(host.run_job(handle), Err(AsyncHostError::Badf));
+            assert_eq!(host.free_job(handle), Err(AsyncHostError::Badf));
+        }
+        host.buffers()
+            .with_buffer(buffer, |bytes| {
+                assert_eq!(bytes, b"retained");
+                Ok(())
+            })
+            .unwrap();
 
         host.free_job(job).unwrap();
+        let replacement = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+        assert_ne!(job, replacement);
 
-        assert_eq!(host.job_get_ret(job), Err(AsyncHostError::Badf));
+        assert_eq!(
+            host.with_job(job, |job| job.ret()),
+            Err(AsyncHostError::Badf)
+        );
+        assert_eq!(host.run_job(job), Err(AsyncHostError::Badf));
         assert_eq!(host.free_job(job), Err(AsyncHostError::Badf));
+
+        host.run_job(replacement).unwrap();
+        assert_eq!(host.with_job(replacement, |job| job.ret()), Ok(0));
+        host.free_job(replacement).unwrap();
+        host.buffers().free(buffer).unwrap();
+        assert!(host.leak_summary().is_none());
     }
 
     #[test]
     fn open_job_get_fd_publishes_opened_resource_once() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let path =
             std::env::temp_dir().join(format!("moonrun-published-open-job-{}", std::process::id()));
         let job = host
-            .insert_job(thread_pool::make_open_job(
+            .insert_job(FilesystemJob::open_legacy(
                 path.as_os_str().to_os_string(),
                 2,
                 3,
@@ -5025,6 +3510,9 @@ mod tests {
 
         host.run_job(job).unwrap();
         assert_eq!(resource_count(&host), 0);
+        assert_eq!(host.open_job_get_kind(job).unwrap(), 1);
+        host.open_job_get_dev_id(job).unwrap();
+        host.open_job_get_file_id(job).unwrap();
 
         let opened = host.open_job_get_fd(job).unwrap();
         assert_eq!(host.open_job_get_fd(job).unwrap(), opened);
@@ -5050,7 +3538,7 @@ mod tests {
         std::fs::write(&policy_file, "[fs]\nread = [\"allowed\"]\n").unwrap();
         let host = host_with_policy(&policy_file);
         let job = host
-            .insert_job(thread_pool::make_open_job(
+            .insert_job(FilesystemJob::open_legacy(
                 denied_file.as_os_str().to_os_string(),
                 0,
                 0,
@@ -5062,9 +3550,9 @@ mod tests {
 
         host.run_job(job).unwrap();
 
-        assert_eq!(host.job_get_ret(job).unwrap(), -1);
+        assert_eq!(host.with_job(job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(job).unwrap(),
+            host.with_job(job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
         host.free_job(job).unwrap();
@@ -5083,16 +3571,16 @@ mod tests {
         std::fs::write(&policy_file, "[fs]\nread = [\"allowed\"]\n").unwrap();
         let host = host_with_policy(&policy_file);
         let job = host
-            .insert_job(thread_pool::make_realpath_job(
+            .insert_job(FilesystemJob::realpath(
                 denied_file.as_os_str().to_os_string(),
             ))
             .unwrap();
 
         host.run_job(job).unwrap();
 
-        assert_eq!(host.job_get_ret(job).unwrap(), -1);
+        assert_eq!(host.with_job(job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(job).unwrap(),
+            host.with_job(job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
         host.free_job(job).unwrap();
@@ -5113,7 +3601,7 @@ mod tests {
         let poll = host.poll_create().unwrap();
         let completion_source = host.init_thread_pool(poll).unwrap();
         let job = host
-            .insert_job(thread_pool::make_open_job(
+            .insert_job(FilesystemJob::open_legacy(
                 denied_file.as_os_str().to_os_string(),
                 0,
                 0,
@@ -5124,7 +3612,7 @@ mod tests {
             .unwrap();
         let worker = host.spawn_worker(42, job).unwrap();
 
-        assert_eq!(host.poll_wait(poll, 1000).unwrap(), 1);
+        assert_eq!(host.poll_wait(poll, 1000, &Default::default()).unwrap(), 1);
         #[cfg(unix)]
         {
             let mut memory = [0; 4];
@@ -5139,9 +3627,9 @@ mod tests {
             assert_eq!(host.poll_event_bytes_transferred(event).unwrap(), 42);
         }
 
-        assert_eq!(host.job_get_ret(job).unwrap(), -1);
+        assert_eq!(host.with_job(job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(job).unwrap(),
+            host.with_job(job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
         host.free_worker(worker).unwrap();
@@ -5152,6 +3640,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_job_rechecks_swapped_open_symlink_at_execution() {
+        use crate::filesystem::{CreateMode, OpenAccess};
         let tmp = tempfile::tempdir().unwrap();
         let allowed = tmp.path().join("allowed");
         let denied = tmp.path().join("denied");
@@ -5167,17 +3656,17 @@ mod tests {
         std::fs::write(&policy_file, "[fs]\nread = [\"allowed\"]\n").unwrap();
         let host = host_with_policy(&policy_file);
 
-        host.policy()
-            .open_path(
-                RuntimePathBase::CurrentDirectory,
-                link.as_os_str(),
-                0,
-                0,
-                false,
-            )
+        host.filesystem()
+            .authorize(FsOperation::Open {
+                path: FsPath::Cwd(link.as_os_str()),
+                access: Some(OpenAccess::Read),
+                create: Some(CreateMode::Open),
+                append: false,
+                read_metadata: false,
+            })
             .unwrap();
         let job = host
-            .insert_job(thread_pool::make_open_job(
+            .insert_job(FilesystemJob::open_legacy(
                 link.as_os_str().to_os_string(),
                 0,
                 0,
@@ -5191,9 +3680,9 @@ mod tests {
 
         host.run_job(job).unwrap();
 
-        assert_eq!(host.job_get_ret(job).unwrap(), -1);
+        assert_eq!(host.with_job(job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(job).unwrap(),
+            host.with_job(job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
         host.free_job(job).unwrap();
@@ -5217,12 +3706,12 @@ mod tests {
         std::fs::write(&policy_file, "[fs]\nwrite = [\"allowed\"]\n").unwrap();
         let host = host_with_policy(&policy_file);
         let remove_job = host
-            .insert_job(thread_pool::make_remove_job(
+            .insert_job(FilesystemJob::remove(
                 denied_link.as_os_str().to_os_string(),
             ))
             .unwrap();
         let rename_job = host
-            .insert_job(thread_pool::make_rename_job(
+            .insert_job(FilesystemJob::rename(
                 allowed_source.as_os_str().to_os_string(),
                 denied_link.as_os_str().to_os_string(),
                 true,
@@ -5232,14 +3721,14 @@ mod tests {
         host.run_job(remove_job).unwrap();
         host.run_job(rename_job).unwrap();
 
-        assert_eq!(host.job_get_ret(remove_job).unwrap(), -1);
+        assert_eq!(host.with_job(remove_job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(remove_job).unwrap(),
+            host.with_job(remove_job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
-        assert_eq!(host.job_get_ret(rename_job).unwrap(), -1);
+        assert_eq!(host.with_job(rename_job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(rename_job).unwrap(),
+            host.with_job(rename_job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
         assert!(
@@ -5268,14 +3757,14 @@ mod tests {
         std::fs::write(&policy_file, "[fs]\nread = [\"allowed\"]\n").unwrap();
         let host = host_with_policy(&policy_file);
         let kind_job = host
-            .insert_job(thread_pool::make_file_kind_by_path_job(
+            .insert_job(FilesystemJob::file_kind_by_path(
                 None,
                 denied_link.as_os_str().to_os_string(),
                 false,
             ))
             .unwrap();
         let time_job = host
-            .insert_job(thread_pool::make_file_time_by_path_job(
+            .insert_job(FilesystemJob::file_time_by_path(
                 denied_link.as_os_str().to_os_string(),
                 false,
             ))
@@ -5284,14 +3773,14 @@ mod tests {
         host.run_job(kind_job).unwrap();
         host.run_job(time_job).unwrap();
 
-        assert_eq!(host.job_get_ret(kind_job).unwrap(), -1);
+        assert_eq!(host.with_job(kind_job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(kind_job).unwrap(),
+            host.with_job(kind_job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
-        assert_eq!(host.job_get_ret(time_job).unwrap(), -1);
+        assert_eq!(host.with_job(time_job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(time_job).unwrap(),
+            host.with_job(time_job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
         host.free_job(time_job).unwrap();
@@ -5318,7 +3807,7 @@ mod tests {
         std::fs::write(&policy_file, "[fs]\nread = [\"allowed\"]\n").unwrap();
         let host = host_with_policy(&policy_file);
         let parent_open_job = host
-            .insert_job(thread_pool::make_open_job(
+            .insert_job(FilesystemJob::open_legacy(
                 allowed.as_os_str().to_os_string(),
                 0,
                 0,
@@ -5332,14 +3821,14 @@ mod tests {
         let parent_fd = host.open_job_get_fd(parent_open_job).unwrap();
         let parent = host.acquire_resource(parent_fd).unwrap();
         let allowed_link_job = host
-            .insert_job(thread_pool::make_file_kind_by_path_job(
+            .insert_job(FilesystemJob::file_kind_by_path(
                 Some(Arc::clone(&parent)),
                 std::ffi::OsString::from("link.txt"),
                 false,
             ))
             .unwrap();
         let denied_link_job = host
-            .insert_job(thread_pool::make_file_kind_by_path_job(
+            .insert_job(FilesystemJob::file_kind_by_path(
                 None,
                 denied_link.as_os_str().to_os_string(),
                 false,
@@ -5349,10 +3838,10 @@ mod tests {
         host.run_job(allowed_link_job).unwrap();
         host.run_job(denied_link_job).unwrap();
 
-        assert_eq!(host.job_get_ret(allowed_link_job).unwrap(), 3);
-        assert_eq!(host.job_get_ret(denied_link_job).unwrap(), -1);
+        assert_eq!(host.with_job(allowed_link_job, |job| job.ret()).unwrap(), 3);
+        assert_eq!(host.with_job(denied_link_job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(denied_link_job).unwrap(),
+            host.with_job(denied_link_job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
         host.free_job(denied_link_job).unwrap();
@@ -5361,8 +3850,110 @@ mod tests {
         host.free_job(parent_open_job).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
-    fn fd_metadata_jobs_require_read_policy() {
+    fn resource_io_and_metadata_keep_the_opening_grant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        let moved = tmp.path().join("moved");
+        std::fs::write(&file, b"keep").unwrap();
+        let policy_file = tmp.path().join("policy.toml");
+        std::fs::write(&policy_file, "[fs]\nread = ['file']\nwrite = ['file']").unwrap();
+        let host = host_with_policy(&policy_file);
+        let open = host
+            .insert_job(FilesystemJob::open_legacy(
+                file.clone().into_os_string(),
+                2,
+                0,
+                false,
+                0,
+                0,
+            ))
+            .unwrap();
+        host.run_job(open).unwrap();
+        let fd = host.open_job_get_fd(open).unwrap();
+        let resource = host.acquire_resource(fd).unwrap();
+
+        std::fs::rename(&file, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &file).unwrap();
+        // The old path now resolves outside the configured rule. Both I/O and
+        // metadata retain the authority captured when this file was opened.
+        let metadata = host
+            .insert_job(FilesystemJob::file_size(Arc::clone(&resource)))
+            .unwrap();
+        host.run_job(metadata).unwrap();
+        assert_eq!(host.with_job(metadata, |job| job.err()).unwrap(), 0);
+        assert_eq!(host.get_file_size_result(metadata).unwrap(), 4);
+
+        let read = host
+            .insert_job(FilesystemJob::read(Arc::clone(&resource), 4, 0))
+            .unwrap();
+        let write = host
+            .insert_job(FilesystemJob::write(
+                Arc::clone(&resource),
+                b"edit".to_vec(),
+                0,
+            ))
+            .unwrap();
+        let flush = host
+            .insert_job(FilesystemJob::fsync(resource, false))
+            .unwrap();
+        for (handle, expected) in [(read, 4), (write, 4), (flush, 0)] {
+            host.run_job(handle).unwrap();
+            assert_eq!(host.with_job(handle, |job| job.err()).unwrap(), 0);
+            assert_eq!(host.with_job(handle, |job| job.ret()).unwrap(), expected);
+        }
+        let mut bytes = [0; 4];
+        host.get_read_result(&mut bytes[..], read, 0, 0, 4).unwrap();
+        assert_eq!(&bytes, b"keep");
+        assert_eq!(std::fs::read(&moved).unwrap(), b"edit");
+        // Unix event-loop I/O uses an immediate path rather than a Job.
+        assert_eq!(host.read_fd(&mut bytes[..], fd, 0, 0, 4).unwrap(), 4);
+        assert_eq!(&bytes, b"edit");
+        let mut update = *b"next";
+        assert_eq!(host.write_fd(&mut update[..], fd, 0, 0, 4).unwrap(), 4);
+        assert_eq!(std::fs::read(&moved).unwrap(), b"editnext");
+        for job in [open, metadata, read, write, flush] {
+            host.free_job(job).unwrap();
+        }
+        host.close_fd(fd).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chmod_job_requires_target_write_permission() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        std::fs::write(&file, b"keep").unwrap();
+        let policy_file = tmp.path().join("policy.toml");
+        for (permission, allowed) in [("read", false), ("write", true)] {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::write(&policy_file, format!("[fs]\n{permission} = ['file']")).unwrap();
+            let host = host_with_policy(&policy_file);
+            let job = host
+                .insert_job(FilesystemJob::chmod(file.clone().into_os_string(), 0o600))
+                .unwrap();
+            host.run_job(job).unwrap();
+            assert_eq!(
+                host.with_job(job, |job| job.err()).unwrap(),
+                if allowed {
+                    0
+                } else {
+                    AsyncHostError::PermissionDenied.errno()
+                }
+            );
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                if allowed { 0o600 } else { 0o644 }
+            );
+            host.free_job(job).unwrap();
+        }
+    }
+
+    #[test]
+    fn fd_metadata_beyond_kind_requires_read_policy() {
+        const STAT_FILE_KIND: u32 = 0x0001;
         let tmp = tempfile::tempdir().unwrap();
         let writable = tmp.path().join("writable");
         std::fs::create_dir(&writable).unwrap();
@@ -5372,7 +3963,7 @@ mod tests {
         std::fs::write(&policy_file, "[fs]\nwrite = [\"writable\"]\n").unwrap();
         let host = host_with_policy(&policy_file);
         let open_job = host
-            .insert_job(thread_pool::make_open_job(
+            .insert_job(FilesystemJob::open_legacy(
                 file.as_os_str().to_os_string(),
                 1,
                 0,
@@ -5385,30 +3976,128 @@ mod tests {
         host.run_job(open_job).unwrap();
         let fd = host.open_job_get_fd(open_job).unwrap();
         let resource = host.acquire_resource(fd).unwrap();
+        let kind_job = host
+            .insert_job(FilesystemJob::fstatx(Arc::clone(&resource), STAT_FILE_KIND, 16).unwrap())
+            .unwrap();
         let size_job = host
-            .insert_job(thread_pool::make_file_size_job(Arc::clone(&resource)))
+            .insert_job(FilesystemJob::file_size(Arc::clone(&resource)))
             .unwrap();
         let time_job = host
-            .insert_job(thread_pool::make_file_time_job(Arc::clone(&resource)))
+            .insert_job(FilesystemJob::file_time(Arc::clone(&resource)))
             .unwrap();
 
+        host.run_job(kind_job).unwrap();
         host.run_job(size_job).unwrap();
         host.run_job(time_job).unwrap();
 
-        assert_eq!(host.job_get_ret(size_job).unwrap(), -1);
+        assert_eq!(host.with_job(kind_job, |job| job.err()).unwrap(), 0);
+        assert_eq!(host.with_job(size_job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(size_job).unwrap(),
+            host.with_job(size_job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
-        assert_eq!(host.job_get_ret(time_job).unwrap(), -1);
+        assert_eq!(host.with_job(time_job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(time_job).unwrap(),
+            host.with_job(time_job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
         host.free_job(time_job).unwrap();
         host.free_job(size_job).unwrap();
+        host.free_job(kind_job).unwrap();
         host.close_fd(fd).unwrap();
         host.free_job(open_job).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn kqueue_watcher_registration_requires_read_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let writable = tmp.path().join("writable");
+        std::fs::create_dir(&writable).unwrap();
+        let file = writable.join("data.txt");
+        std::fs::write(&file, "secret").unwrap();
+        let policy_file = tmp.path().join("policy.toml");
+        std::fs::write(&policy_file, "[fs]\nwrite = [\"writable\"]\n").unwrap();
+        let host = host_with_policy(&policy_file);
+        let open_job = host
+            .insert_job(FilesystemJob::open_legacy(
+                file.as_os_str().to_os_string(),
+                1,
+                0,
+                false,
+                0,
+                0,
+            ))
+            .unwrap();
+        host.run_job(open_job).unwrap();
+        let file_handle = host.open_job_get_fd(open_job).unwrap();
+        let kqueue_handle = host.insert_file_resource(crate::filesystem::watch::create().unwrap());
+
+        assert_eq!(
+            host.kqueue_watcher_add_file(kqueue_handle, file_handle),
+            Err(AsyncHostError::PermissionDenied)
+        );
+
+        host.close_fd(kqueue_handle).unwrap();
+        host.close_fd(file_handle).unwrap();
+        host.free_job(open_job).unwrap();
+    }
+
+    #[test]
+    fn open_stat_identity_uses_open_policy_but_extra_metadata_requires_read_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let writable = tmp.path().join("writable");
+        std::fs::create_dir(&writable).unwrap();
+        let file = writable.join("data.txt");
+        std::fs::write(&file, "secret").unwrap();
+        let policy_file = tmp.path().join("policy.toml");
+        std::fs::write(&policy_file, "[fs]\nwrite = [\"writable\"]\n").unwrap();
+        let host = host_with_policy(&policy_file);
+        let identity_job = host
+            .insert_job(
+                FilesystemJob::open(
+                    None,
+                    file.as_os_str().to_os_string(),
+                    1,
+                    0,
+                    false,
+                    0,
+                    0,
+                    crate::filesystem::STAT_OPEN_IDENTITY,
+                    32,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let metadata_job = host
+            .insert_job(
+                FilesystemJob::open(
+                    None,
+                    file.as_os_str().to_os_string(),
+                    1,
+                    0,
+                    false,
+                    0,
+                    0,
+                    crate::filesystem::STAT_OPEN_IDENTITY | 0x0002,
+                    40,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        host.run_job(identity_job).unwrap();
+        host.run_job(metadata_job).unwrap();
+
+        assert_eq!(host.with_job(identity_job, |job| job.err()).unwrap(), 0);
+        assert_eq!(
+            host.with_job(metadata_job, |job| job.err()).unwrap(),
+            AsyncHostError::PermissionDenied.errno()
+        );
+        let fd = host.open_job_get_fd(identity_job).unwrap();
+        host.close_fd(fd).unwrap();
+        host.free_job(metadata_job).unwrap();
+        host.free_job(identity_job).unwrap();
     }
 
     #[test]
@@ -5422,7 +4111,7 @@ mod tests {
         std::fs::write(&policy_file, "[fs]\nread = [\"readable\"]\n").unwrap();
         let host = host_with_policy(&policy_file);
         let open_job = host
-            .insert_job(thread_pool::make_open_job(
+            .insert_job(FilesystemJob::open_legacy(
                 file.as_os_str().to_os_string(),
                 0,
                 0,
@@ -5455,7 +4144,7 @@ mod tests {
         std::fs::write(&policy_file, "[fs]\nread = [\"readable\"]\n").unwrap();
         let host = host_with_policy(&policy_file);
         let open_job = host
-            .insert_job(thread_pool::make_open_job(
+            .insert_job(FilesystemJob::open_legacy(
                 file.as_os_str().to_os_string(),
                 0,
                 0,
@@ -5469,14 +4158,14 @@ mod tests {
         let fd = host.open_job_get_fd(open_job).unwrap();
         let resource = host.acquire_resource(fd).unwrap();
         let flock_job = host
-            .insert_job(thread_pool::make_flock_job(Arc::clone(&resource), true))
+            .insert_job(FilesystemJob::flock(Arc::clone(&resource), true))
             .unwrap();
 
         host.run_job(flock_job).unwrap();
 
-        assert_eq!(host.job_get_ret(flock_job).unwrap(), -1);
+        assert_eq!(host.with_job(flock_job, |job| job.ret()).unwrap(), -1);
         assert_eq!(
-            host.job_get_err(flock_job).unwrap(),
+            host.with_job(flock_job, |job| job.err()).unwrap(),
             AsyncHostError::PermissionDenied.errno()
         );
         host.free_job(flock_job).unwrap();
@@ -5485,52 +4174,75 @@ mod tests {
     }
 
     #[test]
-    fn tls_set_server_files_checks_file_policy_before_backend_load() {
-        let tmp = tempfile::tempdir().unwrap();
-        let allowed = tmp.path().join("allowed");
-        let denied = tmp.path().join("denied");
-        std::fs::create_dir(&allowed).unwrap();
-        std::fs::create_dir(&denied).unwrap();
-        let key_file = denied.join("key.pem");
-        let cert_file = allowed.join("cert.pem");
-        std::fs::write(&key_file, "key").unwrap();
-        std::fs::write(&cert_file, "cert").unwrap();
-        let policy_file = tmp.path().join("policy.toml");
-        std::fs::write(&policy_file, "[fs]\nread = [\"allowed\"]\n").unwrap();
-        let host = host_with_policy(&policy_file);
+    fn dropping_host_retires_pending_process_inputs() {
+        let keys = Rc::new(RefCell::new(HostKeys::default()));
+        let host = default_host_with_keys(keys.clone());
+        let env = host.process_inputs().make_env(false);
+        let legacy = host.process_inputs().allocate_legacy_env(0).unwrap();
+        #[cfg(unix)]
+        let argv = host.process_inputs().allocate_argv(0).unwrap();
 
-        let handle = host.tls_new();
-        let status = host
-            .tls_set_server_files(
-                handle,
-                key_file,
-                tls::TlsFileType::Pem,
-                cert_file,
-                tls::TlsFileType::Pem,
-            )
-            .unwrap();
+        assert_eq!(
+            keys.borrow().kind(key_from_handle(env)),
+            Some(HandleKind::ProcessEnvBuilder)
+        );
+        assert_eq!(
+            keys.borrow().kind(key_from_handle(legacy)),
+            Some(HandleKind::ProcessEnv)
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            keys.borrow().kind(key_from_handle(argv)),
+            Some(HandleKind::ProcessArgv)
+        );
+        assert!(
+            host.leak_summary()
+                .unwrap()
+                .contains("process_env_builders=1")
+        );
+        drop(host);
+        assert!(keys.borrow().kind(key_from_handle(env)).is_none());
+        assert!(keys.borrow().kind(key_from_handle(legacy)).is_none());
+        #[cfg(unix)]
+        assert!(keys.borrow().kind(key_from_handle(argv)).is_none());
+    }
 
-        assert_eq!(status, tls::TLS_ERROR_STATUS);
-        let error = host.tls_take_error(handle).unwrap();
-        host.with_c_buffer(error, |buffer| {
-            let expected = error_message_buffer(
-                "failed to access TLS private key file: PermissionDenied".to_string(),
+    #[test]
+    fn dropping_host_retires_pending_and_configured_tls_handles() {
+        let keys = Rc::new(RefCell::new(HostKeys::default()));
+        let host = default_host_with_keys(keys.clone());
+        let pending = host.tls().new_connection();
+        let configured = host.tls().new_connection();
+        assert_eq!(
+            host.tls().set_client(
+                configured,
+                "localhost",
+                false,
+                crate::tls::TlsTrust::NoVerification,
+            ),
+            Ok(0)
+        );
+        for handle in [pending, configured] {
+            assert_eq!(
+                keys.borrow().kind(key_from_handle(handle)),
+                Some(HandleKind::TlsConnection)
             );
-            assert_eq!(buffer, &*expected);
-            Ok(())
-        })
-        .unwrap();
-        host.free_c_buffer(error).unwrap();
-        host.tls_free(handle).unwrap();
+        }
+
+        drop(host);
+
+        for handle in [pending, configured] {
+            assert_eq!(keys.borrow().kind(key_from_handle(handle)), None);
+        }
     }
 
     #[test]
     fn discarded_completed_open_job_drops_unpublished_resource() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let path =
             std::env::temp_dir().join(format!("moonrun-discarded-open-job-{}", std::process::id()));
         let job_handle = host
-            .insert_job(thread_pool::make_open_job(
+            .insert_job(FilesystemJob::open_legacy(
                 path.as_os_str().to_os_string(),
                 2,
                 3,
@@ -5539,15 +4251,15 @@ mod tests {
                 0o600,
             ))
             .unwrap();
-        let key = job_key(&host, job_handle);
+        let key = key_from_handle(job_handle);
         let mut job = host.jobs.borrow_mut().take_ready_job(key).unwrap();
 
-        thread_pool::run_host_job(&mut job);
+        thread_pool::run_host_job(&mut job, &host.filesystem);
 
         assert_eq!(job.err(), 0);
         assert!(matches!(
-            thread_pool::open_job_result(&job).unwrap().resource,
-            OpenJobResource::Unpublished(_)
+            job.filesystem().unwrap().open_result().unwrap().resource,
+            ResourcePublication::Unpublished(_)
         ));
         assert_eq!(resource_count(&host), 0);
         host.jobs.borrow_mut().jobs.remove(key);
@@ -5562,15 +4274,14 @@ mod tests {
 
     #[test]
     fn drop_destroys_pool_even_when_worker_holds_state() {
-        let policy = Arc::new(AsyncPolicy::allow_all());
-        let policy_weak = Arc::downgrade(&policy);
-        let host = AsyncHost::new(policy);
+        let host = default_host();
+        let filesystem_weak = Arc::downgrade(&host.filesystem);
         let poll = host.poll_create().unwrap();
         let completion_notifier = host.init_thread_pool(poll).unwrap();
         let job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
         host.spawn_worker(42, job).unwrap();
 
-        host.poll_wait(poll, 1000).unwrap();
+        host.poll_wait(poll, 1000, &Default::default()).unwrap();
         #[cfg(unix)]
         {
             let mut memory = [0; 4];
@@ -5586,19 +4297,174 @@ mod tests {
 
         drop(host);
 
-        assert!(policy_weak.upgrade().is_none());
+        assert!(filesystem_weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn completion_pipe_validation_preserves_the_job() {
+        let host = default_host();
+        let job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+        let [reader, writer] = host.pipe(true, false).unwrap();
+        for invalid_writer in [reader, writer] {
+            assert_eq!(
+                host.spawn_worker_with_pipe(1, job, invalid_writer),
+                Err(AsyncHostError::Inval),
+            );
+        }
+        host.close_fd(writer).unwrap();
+        assert_eq!(
+            host.spawn_worker_with_pipe(1, job, writer),
+            Err(AsyncHostError::Badf),
+        );
+        assert_eq!(host.workers.len(), 0);
+        host.run_job(job).unwrap();
+        assert_eq!(host.with_job(job, |job| job.ret()), Ok(0));
+        host.free_job(job).unwrap();
+        host.close_fd(reader).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn completion_pipe_cancellation_does_not_use_the_default_retry_source() {
+        use std::time::Duration;
+
+        let host = default_host();
+        let poll = host.poll_create().unwrap();
+        host.init_thread_pool(poll).unwrap();
+        let [reader, writer] = host.pipe(true, true).unwrap();
+        let notifier =
+            crate::thread_pool::PipeCompletionNotifier::new(host.acquire_resource(writer).unwrap())
+                .unwrap();
+        let job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+        let key = key_from_handle(job);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let worker_key = host.workers.spawn(
+            host.take_worker_job(WorkerCompletionId::from_abi(42), key)
+                .unwrap(),
+            move |worker_job| {
+                started_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                let error = thread_pool::with_cancellable_region(|| Ok(())).unwrap_err();
+                worker_job.job.set_err(error.errno());
+            },
+            WorkerCompletionDestination::Pipe(notifier),
+        );
+        let worker = handle_from_key(worker_key);
+
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let retry_status = host.cancel_worker_with_retry(worker);
+        let legacy_status = host.cancel_worker(worker);
+        release_tx.send(()).unwrap();
+        // Cancellation happened before the blocking region. It must still be
+        // acknowledged there, and only the finished Job goes to our pipe.
+        let resource = host.acquire_resource(reader).unwrap();
+        let mut ready = libc::pollfd {
+            fd: resource.as_file().unwrap().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 5000) }, 1);
+        let mut bytes = [0u8; 4];
+        assert_eq!(
+            unsafe { libc::read(ready.fd, bytes.as_mut_ptr().cast(), bytes.len()) },
+            4
+        );
+        assert_eq!(i32::from_le_bytes(bytes), 42);
+        assert_eq!(retry_status, Err(AsyncHostError::Inval));
+        assert_eq!(legacy_status, Ok(0));
+        assert_eq!(host.with_job(job, |job| job.err()), Ok(libc::EINTR));
+        assert_eq!(host.cancel_worker(worker), Ok(1));
+        assert_eq!(host.poll_wait(poll, 0, &Default::default()), Ok(0));
+
+        host.free_worker(worker).unwrap();
+        host.free_job(job).unwrap();
+        host.close_fd(writer).unwrap();
+        host.close_fd(reader).unwrap();
+        host.destroy_thread_pool();
+    }
+
+    #[test]
+    fn closed_completion_reader_does_not_block_worker_teardown() {
+        let host = default_host();
+        let [reader, writer] = host.pipe(true, true).unwrap();
+        let writer_weak = Arc::downgrade(&host.acquire_resource(writer).unwrap());
+        host.close_fd(reader).unwrap();
+        let job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+        let worker = host.spawn_worker_with_pipe(1, job, writer).unwrap();
+        host.close_fd(writer).unwrap();
+        // Publish the Job before freeing the Worker, so notification races a
+        // closed reader rather than merely cancelling an unstarted Job.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while host.with_job(job, |job| job.ret()).is_err() {
+            assert!(std::time::Instant::now() < deadline, "Job did not finish");
+            std::thread::yield_now();
+        }
+        host.free_worker(worker).unwrap();
+        assert!(writer_weak.upgrade().is_none());
+        host.free_job(job).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn full_completion_pipe_does_not_block_worker_or_runtime_teardown() {
+        use std::time::{Duration, Instant};
+
+        for free_explicitly in [true, false] {
+            // The timeout bounds a broken join without making the test suite
+            // itself wait forever on a deliberately undrained pipe.
+            let (finished, completion) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let host = default_host();
+                let [reader, writer] = host.pipe(true, true).unwrap();
+                let resource = host.acquire_resource(writer).unwrap();
+                let fd = resource.as_file().unwrap().as_raw_fd();
+                let bytes = [0u8; 4];
+                loop {
+                    let written = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
+                    if written < 0 {
+                        assert_eq!(
+                            std::io::Error::last_os_error().raw_os_error(),
+                            Some(libc::EAGAIN)
+                        );
+                        break;
+                    }
+                    assert_eq!(written, 4);
+                }
+                drop(resource);
+                let job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+                let worker = host.spawn_worker_with_pipe(1, job, writer).unwrap();
+                host.close_fd(writer).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while host.with_job(job, |job| job.ret()).is_err() {
+                    assert!(Instant::now() < deadline, "Job did not finish");
+                    std::thread::yield_now();
+                }
+                // The result is ready even though the notification cannot fit.
+                if free_explicitly {
+                    host.free_worker(worker).unwrap();
+                    host.free_job(job).unwrap();
+                    host.close_fd(reader).unwrap();
+                }
+                drop(host);
+                finished.send(()).unwrap();
+            });
+            completion.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
     }
 
     #[test]
     fn worker_result_is_available_after_completion_event() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let poll = host.poll_create().unwrap();
         let completion_source = host.init_thread_pool(poll).unwrap();
         let job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
         let worker = host.spawn_worker(42, job).unwrap();
 
-        assert_eq!(host.poll_wait(poll, 1000).unwrap(), 1);
-        assert_eq!(host.job_get_ret(job).unwrap(), 0);
+        assert_eq!(host.poll_wait(poll, 1000, &Default::default()).unwrap(), 1);
+        assert_eq!(host.cancel_worker_with_retry(worker), Ok(2));
+        assert_eq!(host.cancel_worker(worker), Ok(1));
+        assert_eq!(host.with_job(job, |job| job.ret()).unwrap(), 0);
         assert_eq!(host.run_job(job), Err(AsyncHostError::Badf));
         assert_eq!(host.spawn_worker(43, job), Err(AsyncHostError::Badf));
         assert_eq!(host.wake_worker(worker, 44, job), Err(AsyncHostError::Badf));
@@ -5622,33 +4488,186 @@ mod tests {
         host.destroy_thread_pool();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn worker_retry_rejects_closed_and_replaced_completion_sources() {
+        for destroy_poll in [false, true] {
+            let host = default_host();
+            let poll = host.poll_create().unwrap();
+            let source = host.init_thread_pool(poll).unwrap();
+            let job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+            let worker = host.spawn_worker(42, job).unwrap();
+            assert_eq!(host.poll_wait(poll, 1000, &Default::default()), Ok(1));
+
+            if destroy_poll {
+                host.poll_destroy(poll).unwrap();
+            } else {
+                host.close_fd(source).unwrap();
+            }
+            assert_eq!(
+                host.cancel_worker_with_retry(worker),
+                Err(AsyncHostError::Badf)
+            );
+
+            let poll = if destroy_poll {
+                host.poll_create().unwrap()
+            } else {
+                poll
+            };
+            host.init_thread_pool(poll).unwrap();
+            // A replacement source must not validate retry checks for a Worker
+            // whose finished notifications are still bound to the old source.
+            assert_eq!(
+                host.cancel_worker_with_retry(worker),
+                Err(AsyncHostError::Badf)
+            );
+            assert_eq!(host.with_job(job, |job| job.err()), Ok(0));
+
+            let next_job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+            let next_worker = host.spawn_worker(43, next_job).unwrap();
+            assert_eq!(host.poll_wait(poll, 1000, &Default::default()), Ok(1));
+            assert_eq!(host.cancel_worker_with_retry(next_worker), Ok(2));
+            host.free_worker(worker).unwrap();
+            host.free_worker(next_worker).unwrap();
+            host.free_job(job).unwrap();
+            host.free_job(next_job).unwrap();
+            host.destroy_thread_pool();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_teardown_does_not_require_guest_to_drain_completions() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        for destroy_pool in [false, true] {
+            let (notifier_tx, notifier_rx) = mpsc::channel();
+            let (finished_tx, finished_rx) = mpsc::channel();
+            let run = std::thread::spawn(move || {
+                let host = default_host();
+                let poll = host.poll_create().unwrap();
+                host.init_thread_pool(poll).unwrap();
+                let notifier = host.thread_pool_notifier().unwrap();
+                notifier.fill_with_completions(17);
+                let job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+                let worker = host.spawn_worker(23, job).unwrap();
+                notifier_tx.send(notifier).unwrap();
+                if destroy_pool {
+                    host.destroy_thread_pool();
+                } else {
+                    host.free_worker(worker).unwrap();
+                }
+                assert_eq!(host.with_job(job, |job| job.ret()), Ok(0));
+                host.free_job(job).unwrap();
+                host.destroy_thread_pool();
+                finished_tx.send(()).unwrap();
+            });
+            let notifier = notifier_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let finished_without_fetch = finished_rx.recv_timeout(Duration::from_secs(1)).is_ok();
+            if !finished_without_fetch {
+                // Keep a failing transport regression from hanging the test
+                // process while the host is inside free_worker/destroy_thread_pool.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !run.is_finished() && Instant::now() < deadline {
+                    notifier.fetch(&mut [0; 4096]).unwrap();
+                    std::thread::yield_now();
+                }
+                assert!(
+                    run.is_finished(),
+                    "teardown did not finish even after draining"
+                );
+            }
+            run.join().unwrap();
+            assert!(
+                finished_without_fetch,
+                "teardown required guest consumption (destroy_pool={destroy_pool})"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_status_waits_for_job_result_after_acknowledgement() {
+        use std::time::Duration;
+
+        let host = default_host();
+        let poll = host.poll_create().unwrap();
+        host.init_thread_pool(poll).unwrap();
+        let job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+        let key = key_from_handle(job);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let (completed_tx, completed_rx) = std::sync::mpsc::channel();
+        let worker_key = host.workers.spawn(
+            host.take_worker_job(WorkerCompletionId::from_abi(42), key)
+                .unwrap(),
+            move |worker_job| {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                assert!(thread_pool::with_cancellable_region(|| Ok(())).is_err());
+                ack_tx.send(()).unwrap();
+                finish_rx.recv().unwrap();
+                worker_job.job.set_ret(73);
+            },
+            WorkerCompletionDestination::Test(Box::new(move |_| completed_tx.send(()).unwrap())),
+        );
+        let worker = handle_from_key(worker_key);
+
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(host.cancel_worker_with_retry(worker), Ok(1));
+        release_tx.send(()).unwrap();
+        ack_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(host.cancel_worker_with_retry(worker), Ok(1));
+        assert!(matches!(
+            host.jobs.borrow().jobs.get(key),
+            Some(HostJobState::Reserved)
+        ));
+
+        finish_tx.send(()).unwrap();
+        completed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // No poll or fetch call has restored the result: the combined ABI
+        // must make it available before reporting that the worker finished.
+        assert!(matches!(
+            host.jobs.borrow().jobs.get(key),
+            Some(HostJobState::Reserved)
+        ));
+        assert_eq!(host.cancel_worker_with_retry(worker), Ok(2));
+        assert!(matches!(
+            host.jobs.borrow().jobs.get(key),
+            Some(HostJobState::ResultReady(_))
+        ));
+        assert_eq!(host.with_job(job, |job| job.ret()), Ok(73));
+        assert_eq!(host.cancel_worker(worker), Ok(1));
+
+        host.free_worker(worker).unwrap();
+        host.free_job(job).unwrap();
+        host.destroy_thread_pool();
+    }
+
     #[test]
     fn free_running_worker_job_detaches_its_result() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let first_job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
-        let first_key = job_key(&host, first_job);
+        let first_key = key_from_handle(first_job);
         let (started_sender, started_receiver) = std::sync::mpsc::channel();
         let (release_sender, release_receiver) = std::sync::mpsc::channel();
         let (completion_sender, completion_receiver) = std::sync::mpsc::channel();
-        let worker = {
-            let completed_job_sender = host.completed_job_sender.clone();
-            thread_pool::spawn_worker(
-                host.take_worker_job(WorkerCompletionId::from_abi(1), first_key)
-                    .unwrap(),
-                move |worker_job| {
-                    started_sender.send(worker_job.completion_id).unwrap();
-                    release_receiver.recv().unwrap();
-                    thread_pool::run_host_job(&mut worker_job.job);
-                },
-                move |worker_job| {
-                    let completion_id = worker_job.completion_id;
-                    completed_job_sender.send(worker_job).unwrap();
-                    completion_sender.send(completion_id).unwrap();
-                },
-            )
-        };
-        let worker_key = host.handles.borrow_mut().insert(HandleKind::Worker);
-        host.workers.borrow_mut().insert(worker_key, worker);
+        let filesystem = Arc::clone(&host.filesystem);
+        let worker_key = host.workers.spawn(
+            host.take_worker_job(WorkerCompletionId::from_abi(1), first_key)
+                .unwrap(),
+            move |worker_job| {
+                started_sender.send(worker_job.completion_id).unwrap();
+                release_receiver.recv().unwrap();
+                thread_pool::run_host_job(&mut worker_job.job, &filesystem);
+            },
+            WorkerCompletionDestination::Test(Box::new(move |completion_id| {
+                completion_sender.send(completion_id).unwrap()
+            })),
+        );
         let worker = handle_from_key(worker_key);
 
         assert_eq!(
@@ -5664,9 +4683,12 @@ mod tests {
             WorkerCompletionId::from_abi(1)
         );
         host.restore_completed_worker_jobs();
-        assert_eq!(host.job_get_ret(first_job), Err(AsyncHostError::Badf));
+        assert_eq!(
+            host.with_job(first_job, |job| job.ret()),
+            Err(AsyncHostError::Badf)
+        );
         host.run_job(replacement_job).unwrap();
-        assert_eq!(host.job_get_ret(replacement_job), Ok(0));
+        assert_eq!(host.with_job(replacement_job, |job| job.ret()), Ok(0));
         host.free_job(replacement_job).unwrap();
 
         host.free_worker(worker).unwrap();
@@ -5675,33 +4697,27 @@ mod tests {
 
     #[test]
     fn free_queued_worker_job_detaches_without_cancelling_it() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let first_job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
-        let first_key = job_key(&host, first_job);
+        let first_key = key_from_handle(first_job);
         let (started_sender, started_receiver) = std::sync::mpsc::channel();
         let (release_sender, release_receiver) = std::sync::mpsc::channel();
         let (completion_sender, completion_receiver) = std::sync::mpsc::channel();
-        let worker = {
-            let completed_job_sender = host.completed_job_sender.clone();
-            thread_pool::spawn_worker(
-                host.take_worker_job(WorkerCompletionId::from_abi(1), first_key)
-                    .unwrap(),
-                move |worker_job| {
-                    started_sender.send(worker_job.completion_id).unwrap();
-                    if worker_job.job_key == first_key {
-                        release_receiver.recv().unwrap();
-                    }
-                    thread_pool::run_host_job(&mut worker_job.job);
-                },
-                move |worker_job| {
-                    let completion_id = worker_job.completion_id;
-                    completed_job_sender.send(worker_job).unwrap();
-                    completion_sender.send(completion_id).unwrap();
-                },
-            )
-        };
-        let worker_key = host.handles.borrow_mut().insert(HandleKind::Worker);
-        host.workers.borrow_mut().insert(worker_key, worker);
+        let filesystem = Arc::clone(&host.filesystem);
+        let worker_key = host.workers.spawn(
+            host.take_worker_job(WorkerCompletionId::from_abi(1), first_key)
+                .unwrap(),
+            move |worker_job| {
+                started_sender.send(worker_job.completion_id).unwrap();
+                if worker_job.job_key == first_key {
+                    release_receiver.recv().unwrap();
+                }
+                thread_pool::run_host_job(&mut worker_job.job, &filesystem);
+            },
+            WorkerCompletionDestination::Test(Box::new(move |completion_id| {
+                completion_sender.send(completion_id).unwrap()
+            })),
+        );
         let worker = handle_from_key(worker_key);
 
         assert_eq!(
@@ -5715,7 +4731,7 @@ mod tests {
         ));
         std::fs::write(&displaced_path, b"displaced").unwrap();
         let displaced_job = host
-            .insert_job(thread_pool::make_remove_job(
+            .insert_job(FilesystemJob::remove(
                 displaced_path.as_os_str().to_os_string(),
             ))
             .unwrap();
@@ -5725,7 +4741,7 @@ mod tests {
         ));
         std::fs::write(&queued_path, b"queued").unwrap();
         let queued_job = host
-            .insert_job(thread_pool::make_remove_job(
+            .insert_job(FilesystemJob::remove(
                 queued_path.as_os_str().to_os_string(),
             ))
             .unwrap();
@@ -5735,7 +4751,10 @@ mod tests {
         host.run_job(displaced_job).unwrap();
         assert!(!displaced_path.exists());
         host.free_job(displaced_job).unwrap();
-        assert_eq!(host.job_get_ret(queued_job), Err(AsyncHostError::Badf));
+        assert_eq!(
+            host.with_job(queued_job, |job| job.ret()),
+            Err(AsyncHostError::Badf)
+        );
         assert_eq!(host.run_job(queued_job), Err(AsyncHostError::Badf));
         assert_eq!(host.spawn_worker(4, queued_job), Err(AsyncHostError::Badf));
         host.free_job(queued_job).unwrap();
@@ -5754,7 +4773,10 @@ mod tests {
         host.restore_completed_worker_jobs();
         host.free_job(first_job).unwrap();
         assert!(!queued_path.exists());
-        assert_eq!(host.job_get_ret(queued_job), Err(AsyncHostError::Badf));
+        assert_eq!(
+            host.with_job(queued_job, |job| job.ret()),
+            Err(AsyncHostError::Badf)
+        );
 
         host.free_worker(worker).unwrap();
         let _ = std::fs::remove_file(displaced_path);
@@ -5762,19 +4784,33 @@ mod tests {
     }
 
     #[test]
+    fn foreign_worker_handle_preserves_ready_job() {
+        let keys = Rc::new(RefCell::new(HostKeys::default()));
+        let host = default_host_with_keys(keys.clone());
+        // A live Worker key from another owning table must not consume the Job.
+        let mut other_workers = Handles::new(keys, HandleKind::Worker);
+        let worker_key = other_workers.insert(());
+        let job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
+
+        assert_eq!(
+            host.wake_worker(handle_from_key(worker_key), 42, job),
+            Err(AsyncHostError::Badf)
+        );
+        host.run_job(job).unwrap();
+        assert_eq!(host.with_job(job, |job| job.err()), Ok(0));
+        host.free_job(job).unwrap();
+    }
+
+    #[test]
     fn worker_handles_stay_stale_after_thread_pool_reinit() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let poll = host.poll_create().unwrap();
         let completion_notifier = host.init_thread_pool(poll).unwrap();
         let first_job = host
-            .insert_job(thread_pool::make_read_job(
-                Arc::new(Resource::invalid()),
-                1,
-                -1,
-            ))
+            .insert_job(FilesystemJob::read(Arc::new(Resource::invalid()), 1, -1))
             .unwrap();
         let old_worker = host.spawn_worker(42, first_job).unwrap();
-        host.poll_wait(poll, 1000).unwrap();
+        host.poll_wait(poll, 1000, &Default::default()).unwrap();
         #[cfg(unix)]
         {
             let mut memory = [0; 4];
@@ -5792,11 +4828,7 @@ mod tests {
 
         host.init_thread_pool(poll).unwrap();
         let second_job = host
-            .insert_job(thread_pool::make_read_job(
-                Arc::new(Resource::invalid()),
-                1,
-                -1,
-            ))
+            .insert_job(FilesystemJob::read(Arc::new(Resource::invalid()), 1, -1))
             .unwrap();
         let new_worker = host.spawn_worker(43, second_job).unwrap();
         let wake_job = host.insert_job(thread_pool::make_sleep_job(0)).unwrap();
@@ -5816,14 +4848,14 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn native_order_completion_before_poll_destroy_remains_supported() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let poll = host.poll_create().unwrap();
         let completion_notifier = host.init_thread_pool(poll).unwrap();
         let completion = host.thread_pool_completion_target().unwrap();
 
         poll::post_thread_pool_completion(&completion, 42).unwrap();
 
-        assert_eq!(host.poll_wait(poll, 1000).unwrap(), 1);
+        assert_eq!(host.poll_wait(poll, 1000, &Default::default()).unwrap(), 1);
         let event = host.poll_get_event(poll, 0).unwrap();
         assert_eq!(host.poll_event_fd(event).unwrap(), completion_notifier);
         assert_eq!(host.poll_event_bytes_transferred(event).unwrap(), 42);
@@ -5836,7 +4868,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn alternate_order_poll_destroy_before_completion_remains_safe() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let poll = host.poll_create().unwrap();
 
         host.init_thread_pool(poll).unwrap();
@@ -5852,18 +4884,14 @@ mod tests {
 
     #[test]
     fn stale_worker_handle_is_rejected_after_free() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let poll = host.poll_create().unwrap();
         let completion_notifier = host.init_thread_pool(poll).unwrap();
         let job = host
-            .insert_job(thread_pool::make_read_job(
-                Arc::new(Resource::invalid()),
-                1,
-                -1,
-            ))
+            .insert_job(FilesystemJob::read(Arc::new(Resource::invalid()), 1, -1))
             .unwrap();
         let worker = host.spawn_worker(42, job).unwrap();
-        host.poll_wait(poll, 1000).unwrap();
+        host.poll_wait(poll, 1000, &Default::default()).unwrap();
         #[cfg(unix)]
         {
             let mut memory = [0; 4];
@@ -5885,7 +4913,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn acquired_resource_survives_guest_close() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let [read, write] = host.pipe(false, false).unwrap();
         let file = host.acquire_resource(read).unwrap();
 
@@ -5910,12 +4938,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn close_fd_unregisters_poll_when_job_still_holds_resource() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let poll = host.poll_create().unwrap();
         let [read, write] = host.pipe(true, true).unwrap();
         host.poll_register(poll, read, true).unwrap();
         let job = host
-            .insert_job(thread_pool::make_read_job(
+            .insert_job(FilesystemJob::read(
                 host.acquire_resource(read).unwrap(),
                 1,
                 -1,
@@ -5933,7 +4961,7 @@ mod tests {
         let ret = unsafe { libc::write(fd, byte.as_ptr().cast(), byte.len()) };
         assert_eq!(ret, 1);
 
-        assert_eq!(host.poll_wait(poll, 0).unwrap(), 0);
+        assert_eq!(host.poll_wait(poll, 0, &Default::default()).unwrap(), 0);
 
         host.free_job(job).unwrap();
         host.close_fd(write).unwrap();
@@ -5941,391 +4969,20 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn io_result_status_rejects_wrong_fd_without_clearing_pending() {
-        let mut result = HostIoResult::for_file_read(0, 0).unwrap();
-        let pending_resource = Arc::new(Resource::invalid());
-        let other_file = Arc::new(Resource::invalid());
-        let pending_fd = pending_resource.raw_identity();
-
-        result.mark_pending(pending_resource).unwrap();
-
-        assert_eq!(
-            result.validate_pending_resource(&other_file),
-            Err(AsyncHostError::Badf)
-        );
-        assert_eq!(result.pending_resource_identity(), Some(pending_fd));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn io_result_creation_keeps_only_host_buffer_capacity() {
-        let result = HostIoResult::for_file_read(3, 0).unwrap();
-
-        assert_eq!(result.buffer, vec![0; 3]);
-        assert_eq!(result.event, IO_RESULT_READ_EVENT);
-        assert_eq!(result.pending_resource_identity(), None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn io_result_read_copy_uses_current_guest_destination() {
-        let mut result = HostIoResult::for_file_read(3, 0).unwrap();
-        result.buffer.copy_from_slice(b"abc");
-        let mut memory = vec![0; 16];
-
-        result
-            .copy_read_result(memory.as_mut_slice(), 8, 1, 3)
-            .unwrap();
-
-        assert_eq!(&memory[9..12], b"abc");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn io_result_read_with_addr_copy_uses_current_guest_buffers() {
-        let mut result = HostIoResult::for_socket_with_addr_read(3, 0, b"addr".to_vec()).unwrap();
-        result.buffer.copy_from_slice(b"abc");
-        result.addr_len = 4;
-        let mut memory = vec![0; 16];
-
-        result
-            .copy_read_result_with_addr(memory.as_mut_slice(), 8, 1, 3, 0, 4)
-            .unwrap();
-
-        assert_eq!(&memory[0..4], b"addr");
-        assert_eq!(&memory[9..12], b"abc");
-        assert_eq!(
-            result.copy_read_result(memory.as_mut_slice(), 8, 1, 3),
-            Err(AsyncHostError::Inval)
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn io_result_socket_addr_creation_copies_guest_source() {
-        let result = HostIoResult::for_socket_with_addr_read(3, 0, b"addr".to_vec()).unwrap();
-
-        assert_eq!(result.addr_buffer, b"addr");
-        assert_eq!(result.addr_len, 4);
-        assert_eq!(result.event, IO_RESULT_READ_EVENT);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn io_result_write_creation_copies_guest_source() {
-        let host = AsyncHost::default();
-        let mut memory = b"zzzabc".to_vec();
-
-        let result = host
-            .make_file_write_io_result(memory.as_mut_slice(), 3, 0, 3, 0)
-            .unwrap();
-        memory[3..6].copy_from_slice(b"xxx");
-
-        let io_results = host.io_results.borrow();
-        let result = io_results
-            .io_results
-            .get(io_result_key(&host, result))
-            .unwrap();
-        assert_eq!(result.buffer, b"abc");
-        assert_eq!(result.event, IO_RESULT_WRITE_EVENT);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn cancel_io_result_rejects_wrong_fd_without_clearing_pending() {
-        let host = AsyncHost::default();
-        let [read, write] = host.pipe(true, true).unwrap();
-        let result = host.make_file_read_io_result(0, 0).unwrap();
-        let raw_read = {
-            let read_file = host.acquire_resource(read).unwrap();
-            let raw_read = read_file.raw_identity();
-            host.io_results
-                .borrow_mut()
-                .io_results
-                .get_mut(io_result_key(&host, result))
-                .unwrap()
-                .mark_pending(read_file)
-                .unwrap();
-            raw_read
-        };
-
-        assert_eq!(
-            host.cancel_io_result(result, write),
-            Err(AsyncHostError::Badf)
-        );
-        {
-            let mut io_results = host.io_results.borrow_mut();
-            let result = io_results
-                .io_results
-                .get_mut(io_result_key(&host, result))
-                .unwrap();
-            assert_eq!(result.pending_resource_identity(), Some(raw_read));
-            result.clear_pending();
-        }
-
-        host.free_io_result(result).unwrap();
-        host.close_fd(read).unwrap();
-        host.close_fd(write).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn cancel_io_result_clears_pending_result_when_no_wait_is_needed() {
-        let host = AsyncHost::default();
-        let [read, write] = host.pipe(true, true).unwrap();
-        let result = host.make_file_read_io_result(0, 0).unwrap();
-        {
-            let read_file = host.acquire_resource(read).unwrap();
-            host.io_results
-                .borrow_mut()
-                .io_results
-                .get_mut(io_result_key(&host, result))
-                .unwrap()
-                .mark_pending(read_file)
-                .unwrap();
-        }
-
-        assert_eq!(host.cancel_io_result(result, read), Ok(0));
-        {
-            let io_results = host.io_results.borrow();
-            let result = io_results
-                .io_results
-                .get(io_result_key(&host, result))
-                .unwrap();
-            assert_eq!(result.pending_resource_identity(), None);
-        }
-
-        host.free_io_result(result).unwrap();
-        host.close_fd(read).unwrap();
-        host.close_fd(write).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn cancel_io_result_keeps_pending_result_when_wait_is_needed() {
-        let host = AsyncHost::default();
-        let [read, write] = host.pipe(true, true).unwrap();
-        let result = host.make_file_read_io_result(0, 0).unwrap();
-        let raw_read = {
-            let read_file = host.acquire_resource(read).unwrap();
-            let raw_read = read_file.raw_identity();
-            let mut io_results = host.io_results.borrow_mut();
-            let result = io_results
-                .io_results
-                .get_mut(io_result_key(&host, result))
-                .unwrap();
-            result.overlapped.Internal = windows_sys::Win32::Foundation::STATUS_PENDING as usize;
-            result.mark_pending(read_file).unwrap();
-            raw_read
-        };
-
-        assert_eq!(host.cancel_io_result(result, read), Ok(1));
-        assert_eq!(host.free_io_result(result), Err(AsyncHostError::Inval));
-        assert_eq!(host.close_fd(read), Err(AsyncHostError::Inval));
-        {
-            let mut io_results = host.io_results.borrow_mut();
-            let result = io_results
-                .io_results
-                .get_mut(io_result_key(&host, result))
-                .unwrap();
-            assert_eq!(result.pending_resource_identity(), Some(raw_read));
-            result.clear_pending();
-        }
-
-        host.free_io_result(result).unwrap();
-        host.close_fd(read).unwrap();
-        host.close_fd(write).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn close_fd_rejects_pending_io_result() {
-        let host = AsyncHost::default();
-        let [read, write] = host.pipe(true, true).unwrap();
-        let result = host.make_file_read_io_result(0, 0).unwrap();
-        let raw_read = {
-            let read_file = host.acquire_resource(read).unwrap();
-            let raw_read = read_file.raw_identity();
-            host.io_results
-                .borrow_mut()
-                .io_results
-                .get_mut(io_result_key(&host, result))
-                .unwrap()
-                .mark_pending(read_file)
-                .unwrap();
-            raw_read
-        };
-
-        assert_eq!(host.close_fd(read), Err(AsyncHostError::Inval));
-        {
-            assert!(host.acquire_resource(read).is_ok());
-            let mut io_results = host.io_results.borrow_mut();
-            let result = io_results
-                .io_results
-                .get_mut(io_result_key(&host, result))
-                .unwrap();
-            assert_eq!(result.pending_resource_identity(), Some(raw_read));
-            result.clear_pending();
-        }
-
-        host.free_io_result(result).unwrap();
-        host.close_fd(read).unwrap();
-        host.close_fd(write).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn close_fd_rejects_extra_pending_close_guard() {
-        let host = AsyncHost::default();
-        let [read, write] = host.pipe(true, true).unwrap();
-        let result = host.make_file_read_io_result(0, 0).unwrap();
-        let (raw_read, raw_write) = {
-            let read_file = host.acquire_resource(read).unwrap();
-            let write_file = host.acquire_resource(write).unwrap();
-            let raw_read = read_file.raw_identity();
-            let raw_write = write_file.raw_identity();
-            host.io_results
-                .borrow_mut()
-                .io_results
-                .get_mut(io_result_key(&host, result))
-                .unwrap()
-                .mark_pending_with_close_guard(read_file, write_file)
-                .unwrap();
-            (raw_read, raw_write)
-        };
-
-        assert_eq!(host.close_fd(write), Err(AsyncHostError::Inval));
-        assert_eq!(
-            host.cancel_io_result(result, write),
-            Err(AsyncHostError::Badf)
-        );
-        assert_eq!(host.close_fd(read), Err(AsyncHostError::Inval));
-        {
-            assert!(host.acquire_resource(read).is_ok());
-            assert!(host.acquire_resource(write).is_ok());
-            let mut io_results = host.io_results.borrow_mut();
-            let result = io_results
-                .io_results
-                .get_mut(io_result_key(&host, result))
-                .unwrap();
-            assert_eq!(result.pending_resource_identity(), Some(raw_read));
-            assert!(result.protects_pending_resource(&host.acquire_resource(write).unwrap()));
-            assert_eq!(
-                result
-                    .extra_pending_close_resource
-                    .as_ref()
-                    .map(|file| file.raw_identity()),
-                Some(raw_write)
-            );
-            result.clear_pending();
-        }
-
-        host.free_io_result(result).unwrap();
-        host.close_fd(read).unwrap();
-        host.close_fd(write).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn free_io_result_rejects_pending_result() {
-        let host = AsyncHost::default();
-        let [read, write] = host.pipe(true, true).unwrap();
-        let result = host.make_file_read_io_result(0, 0).unwrap();
-        {
-            let read_file = host.acquire_resource(read).unwrap();
-            host.io_results
-                .borrow_mut()
-                .io_results
-                .get_mut(io_result_key(&host, result))
-                .unwrap()
-                .mark_pending(read_file)
-                .unwrap();
-        }
-
-        assert_eq!(host.free_io_result(result), Err(AsyncHostError::Inval));
-        assert!(
-            host.io_results
-                .borrow()
-                .io_results
-                .contains_key(io_result_key(&host, result))
-        );
-        host.io_results
-            .borrow_mut()
-            .io_results
-            .get_mut(io_result_key(&host, result))
-            .unwrap()
-            .clear_pending();
-        host.free_io_result(result).unwrap();
-        host.close_fd(read).unwrap();
-        host.close_fd(write).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn poll_event_io_result_marks_pending_result_delivered() {
-        use windows_sys::Win32::System::IO::PostQueuedCompletionStatus;
-
-        let host = AsyncHost::default();
-        let poll = host.poll_create().unwrap();
-        let completion_port = {
-            let polls = host.polls.borrow();
-            let poll = polls.polls.get(poll_key(&host, poll)).unwrap();
-            poll.instance.raw_fd()
-        };
-        let result = host.make_file_read_io_result(0, 0).unwrap();
-        let [read, write] = host.pipe(true, true).unwrap();
-        let read_file = host.acquire_resource(read).unwrap();
-        let raw_fd = read_file.raw_identity();
-        let overlapped = {
-            let mut io_results = host.io_results.borrow_mut();
-            let result = io_results
-                .io_results
-                .get_mut(io_result_key(&host, result))
-                .unwrap();
-            result.mark_pending(read_file).unwrap();
-            result.overlapped_ptr()
-        };
-        let posted =
-            unsafe { PostQueuedCompletionStatus(completion_port, 0, raw_fd as usize, overlapped) };
-        assert_ne!(posted, 0);
-
-        assert_eq!(host.poll_wait(poll, 1000).unwrap(), 1);
-        let event = host.poll_get_event(poll, 0).unwrap();
-
-        assert_eq!(host.poll_event_io_result(event).unwrap(), result);
-        assert_eq!(
-            host.io_results
-                .borrow()
-                .io_results
-                .get(io_result_key(&host, result))
-                .unwrap()
-                .pending_resource_identity(),
-            None
-        );
-        host.free_io_result(result).unwrap();
-        host.close_fd(read).unwrap();
-        host.close_fd(write).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
     fn unregistered_iocp_completion_key_is_returned() {
-        use windows_sys::Win32::System::IO::PostQueuedCompletionStatus;
-
-        let host = AsyncHost::default();
+        let host = default_host();
         let poll = host.poll_create().unwrap();
         let completion_port = {
-            let polls = host.polls.borrow();
-            let poll = polls.polls.get(poll_key(&host, poll)).unwrap();
-            poll.instance.raw_fd()
+            host.polls
+                .borrow_mut()
+                .get_mut(poll)
+                .unwrap()
+                .completion_port()
         };
         let completion_key = 0x1234usize;
-        let posted = unsafe {
-            PostQueuedCompletionStatus(completion_port, 0, completion_key, std::ptr::null_mut())
-        };
-        assert_ne!(posted, 0);
+        completion_port.post(0, completion_key).unwrap();
 
-        assert_eq!(host.poll_wait(poll, 1000).unwrap(), 1);
+        assert_eq!(host.poll_wait(poll, 1000, &Default::default()).unwrap(), 1);
         let event = host.poll_get_event(poll, 0).unwrap();
 
         assert_eq!(host.poll_event_fd(event).unwrap(), completion_key as u64);
@@ -6334,20 +4991,18 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn zero_iocp_completion_key_is_returned() {
-        use windows_sys::Win32::System::IO::PostQueuedCompletionStatus;
-
-        let host = AsyncHost::default();
+        let host = default_host();
         let poll = host.poll_create().unwrap();
         let completion_port = {
-            let polls = host.polls.borrow();
-            let poll = polls.polls.get(poll_key(&host, poll)).unwrap();
-            poll.instance.raw_fd()
+            host.polls
+                .borrow_mut()
+                .get_mut(poll)
+                .unwrap()
+                .completion_port()
         };
-        let posted =
-            unsafe { PostQueuedCompletionStatus(completion_port, 0, 0, std::ptr::null_mut()) };
-        assert_ne!(posted, 0);
+        completion_port.post(0, 0).unwrap();
 
-        assert_eq!(host.poll_wait(poll, 1000).unwrap(), 1);
+        assert_eq!(host.poll_wait(poll, 1000, &Default::default()).unwrap(), 1);
         let event = host.poll_get_event(poll, 0).unwrap();
 
         assert_eq!(host.poll_event_fd(event).unwrap(), 0);
@@ -6356,27 +5011,21 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn close_fd_preserves_polled_iocp_resource_handle() {
-        use windows_sys::Win32::System::IO::PostQueuedCompletionStatus;
-
-        let host = AsyncHost::default();
+        let host = default_host();
         let poll = host.poll_create().unwrap();
         let [read, write] = host.pipe(true, true).unwrap();
         host.poll_register(poll, read, true).unwrap();
         let completion_port = {
-            let polls = host.polls.borrow();
-            let poll = polls.polls.get(poll_key(&host, poll)).unwrap();
-            poll.instance.raw_fd()
+            host.polls
+                .borrow_mut()
+                .get_mut(poll)
+                .unwrap()
+                .completion_port()
         };
-        let posted = unsafe {
-            PostQueuedCompletionStatus(
-                completion_port,
-                0,
-                usize::try_from(read).unwrap(),
-                std::ptr::null_mut(),
-            )
-        };
-        assert_ne!(posted, 0);
-        assert_eq!(host.poll_wait(poll, 1000).unwrap(), 1);
+        completion_port
+            .post(0, usize::try_from(read).unwrap())
+            .unwrap();
+        assert_eq!(host.poll_wait(poll, 1000, &Default::default()).unwrap(), 1);
         let event = host.poll_get_event(poll, 0).unwrap();
 
         host.close_fd(read).unwrap();
@@ -6389,38 +5038,50 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn poll_reports_registered_pipe_readiness_as_guest_fd() {
-        let host = AsyncHost::default();
-        let poll = host.poll_create().unwrap();
-        let [read, write] = host.pipe(true, true).unwrap();
-        host.poll_register(poll, read, true).unwrap();
+        let (_, receiver) = crate::termination_channel();
+        for termination in [TerminationRequest::default(), receiver.request.clone()] {
+            let host = default_host();
+            let poll = host.poll_create().unwrap();
+            let [read, write] = host.pipe(true, true).unwrap();
+            host.poll_register(poll, read, true).unwrap();
 
-        let fd = host
-            .acquire_resource(write)
-            .unwrap()
-            .as_fd()
-            .unwrap()
-            .as_raw_fd();
-        let byte = b"x";
-        let ret = unsafe { libc::write(fd, byte.as_ptr().cast(), byte.len()) };
-        assert_eq!(ret, 1);
+            let fd = host
+                .acquire_resource(write)
+                .unwrap()
+                .as_fd()
+                .unwrap()
+                .as_raw_fd();
+            // The same byte as the private wake source remains ordinary guest data.
+            let byte = b"x";
+            let ret = unsafe { libc::write(fd, byte.as_ptr().cast(), byte.len()) };
+            assert_eq!(ret, 1);
 
-        assert_eq!(host.poll_wait(poll, 100).unwrap(), 1);
-        let event = host.poll_get_event(poll, 0).unwrap();
-        assert_eq!(event, 0);
-        assert_eq!(host.poll_get_event(poll, 0).unwrap(), event);
-        assert_eq!(host.poll_event_fd(event).unwrap(), read);
-        assert_eq!(
-            host.poll_event_events(event).unwrap() & poll::READ_EVENT,
-            poll::READ_EVENT
-        );
-        host.close_fd(read).unwrap();
-        host.close_fd(write).unwrap();
+            assert_eq!(host.poll_wait(poll, 100, &termination).unwrap(), 1);
+            let event = host.poll_get_event(poll, 0).unwrap();
+            assert_eq!(event, 0);
+            assert_eq!(host.poll_get_event(poll, 0).unwrap(), event);
+            assert_eq!(host.poll_event_fd(event).unwrap(), read);
+            assert_eq!(host.poll_event_events(event).unwrap() & 1, 1);
+            let fd = host
+                .acquire_resource(read)
+                .unwrap()
+                .as_fd()
+                .unwrap()
+                .as_raw_fd();
+            let mut data = [0; 1];
+            assert_eq!(unsafe { libc::read(fd, data.as_mut_ptr().cast(), 1) }, 1);
+            assert_eq!(&data, byte);
+            assert_eq!(host.poll_wait(poll, 0, &termination).unwrap(), 0);
+
+            host.close_fd(read).unwrap();
+            host.close_fd(write).unwrap();
+        }
     }
 
     #[cfg(unix)]
     #[test]
     fn close_fd_preserves_polled_resource_handle() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let poll = host.poll_create().unwrap();
         let [read, write] = host.pipe(true, true).unwrap();
         host.poll_register(poll, read, true).unwrap();
@@ -6434,7 +5095,7 @@ mod tests {
         let byte = b"x";
         let ret = unsafe { libc::write(fd, byte.as_ptr().cast(), byte.len()) };
         assert_eq!(ret, 1);
-        assert_eq!(host.poll_wait(poll, 100).unwrap(), 1);
+        assert_eq!(host.poll_wait(poll, 100, &Default::default()).unwrap(), 1);
         let event = host.poll_get_event(poll, 0).unwrap();
 
         host.close_fd(read).unwrap();
@@ -6446,12 +5107,20 @@ mod tests {
 
     #[test]
     fn stale_file_handle_is_rejected_after_close() {
-        let host = AsyncHost::default();
+        let host = default_host();
         let [read, write] = host.pipe(true, true).unwrap();
 
         host.close_fd(read).unwrap();
 
-        assert_eq!(host.close_fd(read), Err(AsyncHostError::Badf));
+        let buffer = host.buffers().publish(vec![1].into_boxed_slice());
+        for handle in [read, buffer, null_handle(), 0] {
+            assert!(matches!(
+                host.acquire_resource(handle),
+                Err(AsyncHostError::Badf)
+            ));
+            assert_eq!(host.close_fd(handle), Err(AsyncHostError::Badf));
+        }
+        host.buffers().free(buffer).unwrap();
         host.close_fd(write).unwrap();
     }
 }

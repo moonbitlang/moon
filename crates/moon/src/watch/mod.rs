@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -31,6 +31,7 @@ use std::time::Duration;
 use tracing::{debug, error, info, trace, warn};
 
 /// The output of a watch run
+#[derive(Default)]
 pub(crate) struct WatchOutput {
     /// Whether the run was successful
     pub ok: bool,
@@ -79,8 +80,11 @@ pub(crate) fn watching(
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
-            ctrlc::set_handler(moonutil::cli_support::dialoguer_ctrlc_handler)
-                .expect("Error setting Ctrl-C handler");
+            ctrlc::set_handler(|| {
+                let _ = dialoguer::console::Term::stdout().show_cursor();
+                std::process::exit(1);
+            })
+            .expect("Error setting Ctrl-C handler");
             debug!("Ctrl-C handler registered for watch mode");
         }
     }
@@ -216,8 +220,8 @@ fn check_paths(
     let mut ignore_builder = filter_files::FileFilterBuilder::new(repo_root);
     // Only a proper descendant can be filtered as part of the watched tree.
     // An equal or ancestor directory would also suppress source events.
-    let filters_output_subtree =
-        ignored_subtree != repo_root && ignored_subtree.starts_with(repo_root);
+    let filters_output_subtree = watch_path_starts_with(ignored_subtree, repo_root)
+        && !watch_path_starts_with(repo_root, ignored_subtree);
 
     for evt in relevant_events {
         for path in &evt.paths {
@@ -231,7 +235,10 @@ fn check_paths(
 
             let explicitly_watched = path_matches(&additional_paths.watched_paths, path);
 
-            if !explicitly_watched && filters_output_subtree && path.starts_with(ignored_subtree) {
+            if !explicitly_watched
+                && filters_output_subtree
+                && watch_path_starts_with(path, ignored_subtree)
+            {
                 trace!(
                     "Ignoring event for path '{}' because it is in the output directory",
                     path.display()
@@ -275,6 +282,8 @@ fn check_paths(
 
     false
 }
+
+use moonutil::path::starts_with_equivalent_prefix as watch_path_starts_with;
 
 fn path_matches(paths: &HashSet<PathBuf>, path: &Path) -> bool {
     if paths.contains(path) {
@@ -441,9 +450,10 @@ mod tests {
             watch_root.as_path(),
             disjoint_output.as_path(),
         ] {
+            let output_dir = fs::canonicalize(output_dir).unwrap();
             let result = check_rerun_trigger(
                 &watch_root,
-                output_dir,
+                &output_dir,
                 std::slice::from_ref(&event),
                 &additional_paths,
             );
@@ -490,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn rerun_triggered_for_moonlex_input() {
+    fn rerun_triggered_when_legacy_moonlex_input_changes() {
         use std::fs;
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -504,10 +514,19 @@ mod tests {
         let result = check_events(root, &[event], &AdditionalWatchPaths::default());
 
         assert!(result);
+
+        fs::remove_file(&file).unwrap();
+        let removed =
+            notify::Event::new(EventKind::Remove(notify::event::RemoveKind::File)).add_path(file);
+        assert!(check_events(
+            root,
+            &[removed],
+            &AdditionalWatchPaths::default()
+        ));
     }
 
     #[test]
-    fn rerun_triggered_for_moonyacc_input() {
+    fn rerun_triggered_when_legacy_moonyacc_input_changes() {
         use std::fs;
 
         let temp_dir = tempfile::tempdir().unwrap();
@@ -521,6 +540,15 @@ mod tests {
         let result = check_events(root, &[event], &AdditionalWatchPaths::default());
 
         assert!(result);
+
+        fs::remove_file(&file).unwrap();
+        let removed =
+            notify::Event::new(EventKind::Remove(notify::event::RemoveKind::File)).add_path(file);
+        assert!(check_events(
+            root,
+            &[removed],
+            &AdditionalWatchPaths::default()
+        ));
     }
 
     #[test]
@@ -553,15 +581,17 @@ mod tests {
         use std::fs;
 
         let temp_dir = tempfile::tempdir().unwrap();
-        let root = temp_dir.path();
+        let root = dunce::canonicalize(temp_dir.path()).unwrap();
 
-        let file = root.join("_build/input.txt");
+        let file = root.join("target/input.txt");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "data").unwrap();
+        let ignored_subtree = fs::canonicalize(file.parent().unwrap()).unwrap();
 
         let event = build_event(&file);
-        let result = check_events(
-            root,
+        let result = check_rerun_trigger(
+            &root,
+            &ignored_subtree,
             &[event],
             &AdditionalWatchPaths {
                 watched_paths: HashSet::from_iter([dunce::canonicalize(file).unwrap()]),
@@ -570,6 +600,74 @@ mod tests {
         );
 
         assert!(result);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rerun_ignored_for_verbatim_output_directory_events() {
+        use std::fs;
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp_dir.path()).unwrap();
+        let output_dir = root.join("target");
+        let long_relative = "segment\\".repeat(40);
+        fs::create_dir_all(output_dir.join(&long_relative)).unwrap();
+        let ignored_subtree = fs::canonicalize(&output_dir).unwrap();
+
+        for kind in [
+            EventKind::Create(CreateKind::Folder),
+            EventKind::Remove(notify::event::RemoveKind::Folder),
+        ] {
+            if kind.is_remove() {
+                fs::remove_dir_all(&output_dir).unwrap();
+            }
+            // Test both spellings and a descendant beyond MAX_PATH, including
+            // after the complete subtree has disappeared from the filesystem.
+            for path in [
+                output_dir.clone(),
+                ignored_subtree.clone(),
+                output_dir.join(&long_relative),
+                ignored_subtree.join(&long_relative),
+            ] {
+                let event = Event::new(kind).add_path(path);
+                assert!(!check_rerun_trigger(
+                    &root,
+                    &ignored_subtree,
+                    &[event],
+                    &AdditionalWatchPaths::default(),
+                ));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn watch_containment_accepts_drive_and_unc_prefix_spellings() {
+        for (ordinary, verbatim) in [
+            (r"C:\project", r"\\?\C:\project"),
+            (r"\\server\share\project", r"\\?\UNC\server\share\project"),
+        ] {
+            for base in [ordinary, verbatim] {
+                for path in [ordinary, verbatim] {
+                    let descendant = Path::new(path).join("segment\\".repeat(40));
+                    assert!(watch_path_starts_with(Path::new(path), Path::new(base)));
+                    assert!(watch_path_starts_with(&descendant, Path::new(base)));
+                    assert!(!watch_path_starts_with(Path::new(base), &descendant));
+                    assert!(!watch_path_starts_with(
+                        Path::new(&format!("{path}-sibling")),
+                        Path::new(base),
+                    ));
+                }
+            }
+        }
+        assert!(!watch_path_starts_with(
+            Path::new(r"\\?\D:\project\target"),
+            Path::new(r"C:\project"),
+        ));
+        assert!(!watch_path_starts_with(
+            Path::new(r"\\?\UNC\server\other-share\project\target"),
+            Path::new(r"\\server\share\project"),
+        ));
     }
 
     #[test]

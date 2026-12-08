@@ -1,111 +1,90 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use std::{
-    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
 };
 
-pub(crate) struct EarlySubcommand<'a> {
-    pub(crate) current_dir: Option<PathBuf>,
-    pub(crate) name: &'a OsStr,
-    pub(crate) args: &'a [OsString],
+/// The only process-wide actions a selected Moon invocation may request.
+pub(super) enum ProcessAction {
+    Exit(i32),
+    Delegate(Command),
+    DelegateWithPolicyRelay(Command, moonutil::policy_transport::PolicyRelay),
 }
 
-/// Locate a top-level subcommand before clap has successfully parsed the CLI.
-///
-/// Early delegation must interpret global options exactly far enough to derive
-/// the same effective `-C` directory that `main` would apply before a normally
-/// parsed subcommand runs.
-pub(crate) fn early_subcommand(raw_args: &[OsString]) -> Option<EarlySubcommand<'_>> {
-    let mut current_dir = None;
-    let mut index = 1;
-    while index < raw_args.len() {
-        let arg = &raw_args[index];
-        match arg.to_str() {
-            Some("-C") => {
-                index += 1;
-                current_dir = Some(PathBuf::from(raw_args.get(index)?));
-            }
-            Some(arg) if arg.starts_with("-C") && arg.len() > 2 => {
-                let dir = &arg[2..];
-                if dir.is_empty() || dir == "=" {
-                    return None;
-                }
-                current_dir = Some(PathBuf::from(dir.strip_prefix('=').unwrap_or(dir)));
-            }
-            Some("--target-dir" | "--unstable-feature" | "-Z") => {
-                index += 1;
-                raw_args.get(index)?;
-            }
-            Some(arg)
-                if arg.starts_with("--target-dir=")
-                    || arg.starts_with("--unstable-feature=")
-                    || (arg.starts_with("-Z") && arg.len() > 2) => {}
-            Some(
-                "-V" | "--version" | "-q" | "--quiet" | "-v" | "--verbose" | "--trace"
-                | "--dry-run" | "--build-graph",
-            ) => {}
-            Some(arg) if arg.starts_with('-') && !arg.starts_with("--") && arg.len() > 2 => {
-                let mut flags = &arg[1..];
-                while matches!(flags.as_bytes().first().copied(), Some(b'V' | b'q' | b'v')) {
-                    flags = &flags[1..];
-                }
-                if flags.is_empty() {
-                    index += 1;
-                    continue;
-                }
-                if let Some(dir) = flags.strip_prefix('C') {
-                    let dir = dir.strip_prefix('=').unwrap_or(dir);
-                    if dir.is_empty() {
-                        index += 1;
-                        current_dir = Some(PathBuf::from(raw_args.get(index)?));
-                    } else {
-                        current_dir = Some(PathBuf::from(dir));
-                    }
-                } else if flags == "Z" {
-                    index += 1;
-                    raw_args.get(index)?;
-                } else if !flags.starts_with('Z') {
-                    return Some(EarlySubcommand {
-                        current_dir,
-                        name: &raw_args[index],
-                        args: &raw_args[index + 1..],
-                    });
-                }
-            }
-            _ => {
-                return Some(EarlySubcommand {
-                    current_dir,
-                    name: arg,
-                    args: &raw_args[index + 1..],
-                });
-            }
-        }
-        index += 1;
+impl From<i32> for ProcessAction {
+    fn from(code: i32) -> Self {
+        Self::Exit(code)
     }
-    None
+}
+
+/// Execute an action after the invocation's tracing state has been dropped.
+pub(super) fn execute(action: ProcessAction) -> anyhow::Result<i32> {
+    match action {
+        ProcessAction::Exit(code) => Ok(code),
+        ProcessAction::Delegate(mut command) => Ok(delegate(&mut command)?.code().unwrap_or(0)),
+        ProcessAction::DelegateWithPolicyRelay(mut command, relay) => {
+            Ok(delegate_with_policy_relay(&mut command, relay)?
+                .code()
+                .unwrap_or(0))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn delegate_with_policy_relay(
+    cmd: &mut Command,
+    relay: moonutil::policy_transport::PolicyRelay,
+) -> anyhow::Result<ExitStatus> {
+    let _relay = relay.attach_to(cmd)?;
+    delegate(cmd)
+}
+
+#[cfg(windows)]
+fn delegate_with_policy_relay(
+    cmd: &mut Command,
+    relay: moonutil::policy_transport::PolicyRelay,
+) -> anyhow::Result<ExitStatus> {
+    install_ctrl_c_passthrough_handler()?;
+    // Moonx reaches this point after registry acquisition or standalone build
+    // work and does not start other children. Keep Windows' process-wide
+    // inheritable-handle window to the CreateProcess call itself.
+    let relay = relay.attach_to(cmd)?;
+    let child = cmd.spawn();
+    let isolation = relay.finish();
+    match (child, isolation) {
+        (Err(error), _) => Err(error.into()),
+        (Ok(mut child), Ok(())) => Ok(child.wait()?),
+        (Ok(mut child), Err(error)) => {
+            // The parent must not continue with the policy handle globally
+            // inheritable. Do not leave an already-created delegate running
+            // after reporting that isolation failed.
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error.into())
+        }
+    }
 }
 
 /// Construct a delegated command whose executable lookup and child working
 /// directory use the same effective command directory.
-pub(crate) fn command_in_effective_dir(
+pub(super) fn command_in_effective_dir(
     current_dir: Option<&Path>,
     resolve_program: impl FnOnce(Option<&Path>) -> anyhow::Result<PathBuf>,
 ) -> anyhow::Result<Command> {
@@ -122,7 +101,7 @@ pub(crate) fn command_in_effective_dir(
 /// equivalent, so we run the child and wait while letting it handle Ctrl-C.
 /// Use this only for command paths that return directly to process exit.
 #[cfg(unix)]
-pub(crate) fn delegate(cmd: &mut Command) -> anyhow::Result<ExitStatus> {
+fn delegate(cmd: &mut Command) -> anyhow::Result<ExitStatus> {
     use std::os::unix::prelude::*;
 
     Err(cmd.exec().into())
@@ -130,10 +109,11 @@ pub(crate) fn delegate(cmd: &mut Command) -> anyhow::Result<ExitStatus> {
 
 /// Keep the parent alive while its Windows console delivers Ctrl-C to children.
 #[cfg(windows)]
-pub(crate) fn install_ctrl_c_passthrough_handler() -> anyhow::Result<()> {
+pub(super) fn install_ctrl_c_passthrough_handler() -> anyhow::Result<()> {
     use anyhow::bail;
-    use windows_sys::Win32::Foundation::{BOOL, FALSE, TRUE};
+    use windows_sys::Win32::Foundation::{FALSE, TRUE};
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    use windows_sys::core::BOOL;
 
     unsafe extern "system" fn ctrlc_handler(_: u32) -> BOOL {
         // The child receives the console event independently.
@@ -154,7 +134,7 @@ pub(crate) fn install_ctrl_c_passthrough_handler() -> anyhow::Result<()> {
 /// equivalent, so we run the child and wait while letting it handle Ctrl-C.
 /// Use this only for command paths that return directly to process exit.
 #[cfg(windows)]
-pub(crate) fn delegate(cmd: &mut Command) -> anyhow::Result<ExitStatus> {
+fn delegate(cmd: &mut Command) -> anyhow::Result<ExitStatus> {
     install_ctrl_c_passthrough_handler()?;
     Ok(cmd.status()?)
 }

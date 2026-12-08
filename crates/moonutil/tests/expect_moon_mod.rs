@@ -1,29 +1,31 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use std::path::PathBuf;
 
 use moonutil::manifest::{
-    MoonMod, MoonModJSON, MoonModJSONRules, MoonModRule, convert_module_to_mod_json,
-    read_module_desc_file_in_dir, read_module_from_dsl, write_module_dsl_to_file,
+    MoonMod, MoonModJSON, MoonModRule, convert_module_to_mod_json, read_module_desc_file_in_dir,
+    read_module_desc_file_in_dir_with_legacy, read_module_from_dsl, read_module_manifest,
+    warn_module_manifest, write_module_dsl_to_file,
 };
 use moonutil::package::SupportedTargetsConfig;
 use moonutil::target::TargetBackend;
+use moonutil::user_log::UserLog;
 use semver::Version;
 
 fn fixture_dir(name: &str) -> PathBuf {
@@ -47,6 +49,132 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 #[test]
+fn module_manifests_reject_v0_and_v1_suffixes() {
+    for suffix in ["v0", "v1"] {
+        for (file, contents) in [
+            ("moon.mod", format!("name = \"a/b/{suffix}\"\n")),
+            (
+                "moon.mod",
+                format!("name = \"test/app\"\nimport {{ \"a/b/{suffix}@1.0.0\" }}\n"),
+            ),
+            ("moon.mod.json", format!(r#"{{"name":"a/b/{suffix}"}}"#)),
+            (
+                "moon.mod.json",
+                format!(r#"{{"name":"test/app","deps":{{"a/b/{suffix}":"1.0.0"}}}}"#),
+            ),
+        ] {
+            let dir = temp_dir("invalid-major-suffix");
+            std::fs::write(dir.join(file), contents).unwrap();
+            let error = read_module_desc_file_in_dir_with_legacy(&dir, true).unwrap_err();
+            assert!(format!("{error:#}").contains("major-version suffix must be /v2 or higher"));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn module_manifests_require_suffixes_for_major_versions_at_least_two() {
+    for version in ["2.0.0", "3.1.0", "2.0.0-rc.1"] {
+        for (file, contents) in [
+            (
+                "moon.mod",
+                format!("name = \"a/b\"\nversion = \"{version}\"\n"),
+            ),
+            (
+                "moon.mod",
+                format!("name = \"test/app\"\nimport {{ \"a/b@{version}\" }}\n"),
+            ),
+            (
+                "moon.mod.json",
+                format!(r#"{{"name":"a/b","version":"{version}"}}"#),
+            ),
+            (
+                "moon.mod.json",
+                format!(r#"{{"name":"test/app","deps":{{"a/b":"{version}"}}}}"#),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(file), contents).unwrap();
+            let error = read_module_desc_file_in_dir_with_legacy(dir.path(), true).unwrap_err();
+            let major = Version::parse(version).unwrap().major;
+            assert!(format!("{error:#}").contains(&format!(
+                "module `a/b` with version {version} requires a /v{major} suffix"
+            )));
+        }
+    }
+}
+
+#[test]
+fn module_manifests_accept_matching_major_versions() {
+    for (name, version) in [
+        ("a/b", "0.9.0"),
+        ("a/b", "1.9.0"),
+        ("a/b/v2", "2.0.0"),
+        ("a/b/v2", "2.0.0-rc.1"),
+        ("a/b/v3", "3.1.0"),
+    ] {
+        for (file, contents) in [
+            (
+                "moon.mod",
+                format!("name = \"{name}\"\nversion = \"{version}\"\n"),
+            ),
+            (
+                "moon.mod",
+                format!("name = \"test/app\"\nimport {{ \"{name}@{version}\" }}\n"),
+            ),
+            (
+                "moon.mod.json",
+                format!(r#"{{"name":"{name}","version":"{version}"}}"#),
+            ),
+            (
+                "moon.mod.json",
+                format!(r#"{{"name":"test/app","deps":{{"{name}":"{version}"}}}}"#),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(file), contents).unwrap();
+            read_module_desc_file_in_dir_with_legacy(dir.path(), true).unwrap();
+        }
+    }
+}
+
+#[test]
+fn module_manifests_validate_major_version_suffixes() {
+    for (file, contents) in [
+        ("moon.mod", "name = \"a/b/v2\"\nversion = \"1.5.0\"\n"),
+        (
+            "moon.mod",
+            "name = \"test/app\"\nimport { \"a/b/v2@1.5.0\" }\n",
+        ),
+        ("moon.mod.json", r#"{"name":"a/b/v2","version":"1.5.0"}"#),
+        (
+            "moon.mod.json",
+            r#"{"name":"test/app","deps":{"a/b/v2":"1.5.0"}}"#,
+        ),
+    ] {
+        let dir = temp_dir("major-version-mismatch");
+        std::fs::write(dir.join(file), contents).unwrap();
+        let error = read_module_desc_file_in_dir_with_legacy(&dir, true).unwrap_err();
+        assert!(
+            format!("{error:#}")
+                .contains("module `a/b/v2` requires major version 2, but got 1.5.0")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Local development modules may omit their version until publication.
+    let dir = temp_dir("major-version-unpublished");
+    std::fs::write(dir.join("moon.mod"), "name = \"a/b/v2\"\n").unwrap();
+    assert!(
+        read_module_desc_file_in_dir(&dir)
+            .unwrap()
+            .version
+            .is_none()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn read_module_from_dsl_basic() {
     let path = fixture_dir("module_dsl_only").join("moon.mod");
     let module = read_module_from_dsl(&path).expect("read moon.mod");
@@ -57,18 +185,10 @@ fn read_module_from_dsl_basic() {
         {
           "name": "example/dsl_only",
           "version": "0.1.0",
-          "deps": {
+          "import": {
             "moonbitlang/cli": "0.1.2",
             "moonbitlang/core": "0.4.8",
             "moonbitlang/x": "0.4.6"
-          },
-          "bin-deps": {
-            "tool/cli": {
-              "path": "../bin",
-              "bin_pkg": [
-                "cli"
-              ]
-            }
           },
           "readme": "README.mbt.md",
           "repository": "https://example.com/repo",
@@ -86,20 +206,20 @@ fn read_module_from_dsl_basic() {
             "-lm"
           ],
           "source": "src",
-          "warn-list": "-unused-deprecated",
-          "include": [
-            "src/**",
-            "README.mbt.md"
-          ],
-          "exclude": [
-            "target/**",
-            "**/*.tmp"
-          ],
+          "bin-deps": {
+            "tool/cli": {
+              "path": "../bin",
+              "bin-pkg": [
+                "cli"
+              ]
+            }
+          },
+          "warnings": "-unused-deprecated",
           "scripts": {
             "prebuild": "node ./prebuild.js",
             "postbuild": "echo done"
           },
-          "preferred-target": "wasm-gc"
+          "preferred_target": "wasm-gc"
         }"#]]
     .assert_eq(&actual);
 }
@@ -112,30 +232,28 @@ fn read_module_desc_prefers_dsl() {
 }
 
 #[test]
-fn read_module_from_dsl_rejects_local_deps() {
-    let dir = temp_dir("local-module-read");
-    let path = dir.join("moon.mod");
-    std::fs::write(
-        &path,
-        r#"name = "example/mod"
-
-options(
-  deps: {
-    "example/local": { "path": "../local" },
-  },
-)
-"#,
-    )
-    .unwrap();
-
-    let err = read_module_from_dsl(&path).unwrap_err();
-    let message = err.to_string();
-    assert!(
-        message.contains(
-            "moon.mod does not support local dependency `example/local` in `import`; use workspace configuration in `moon.work` instead"
-        ),
-        "{err:?}"
-    );
+fn module_manifest_only_warns_when_both_formats_exist() {
+    let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
+    for (fixture, warnings) in [
+        ("module_legacy_only", 0),
+        ("module_both", 1),
+        ("module_dsl_toplevel", 0),
+    ] {
+        let dir = fixture_dir(fixture);
+        let (format, module) = read_module_manifest(&dir, true).unwrap();
+        warn_module_manifest(&dir, format, &module, &user_log);
+        let entries = capture.take();
+        assert_eq!(entries.len(), warnings, "{fixture}");
+        if let Some(entry) = entries.first() {
+            assert_eq!(
+                entry.message,
+                format!(
+                    "Both moon.mod.json and moon.mod exist at module root '{}', using the new format moon.mod. Please remove the deprecated moon.mod.json.",
+                    dir.display()
+                )
+            );
+        }
+    }
 }
 
 #[test]
@@ -213,7 +331,7 @@ fn read_module_from_dsl_merges_import_into_existing_deps() {
         r#"name = "example/mod"
 
 import {
-  "example/new@2.0.0",
+  "example/new/v2@2.0.0",
 }
 
 options(
@@ -234,7 +352,7 @@ options(
         Some(&existing_version)
     );
     assert_eq!(
-        module.deps.get("example/new").unwrap().version(),
+        module.deps.get("example/new/v2").unwrap().version(),
         Some(&new_version)
     );
 }
@@ -286,6 +404,21 @@ import {
 }
 
 #[test]
+fn read_module_from_dsl_rejects_conditional_imports() {
+    let dir = temp_dir("conditional-import-module-read");
+    let path = dir.join("moon.mod");
+    std::fs::write(
+        &path,
+        r#"name = "example/mod"
+#cfg(target = "native")
+import { "example/dep@1.2.3" }
+"#,
+    )
+    .unwrap();
+    assert!(read_module_from_dsl(&path).is_err());
+}
+
+#[test]
 fn read_module_from_dsl_rejects_duplicate_rule_names() {
     let dir = temp_dir("duplicate-rule-module-read");
     let path = dir.join("moon.mod");
@@ -300,8 +433,9 @@ rule(name: "rule1", command: "exe2")
 
     let err = read_module_from_dsl(&path).unwrap_err();
     assert!(
-        err.to_string()
-            .contains("Duplicate rule name `rule1` found in moon.mod."),
+        err.root_cause()
+            .to_string()
+            .contains("Duplicate rule name `rule1` found in module manifest."),
         "{err:?}"
     );
 }
@@ -322,7 +456,7 @@ rule(name: "rule2", command: "exe2 $input -o $output")
     let module = read_module_from_dsl(&path).unwrap();
     let module_json = convert_module_to_mod_json(module);
     assert!(module_json.rule.is_some());
-    write_module_dsl_to_file(&module_json, &dir).unwrap();
+    write_module_dsl_to_file(&module_json, &dir.join("moon.mod")).unwrap();
 
     let module = read_module_from_dsl(&path).unwrap();
     let rule = module.rule.unwrap();
@@ -349,7 +483,7 @@ fn read_module_json_accepts_object_rule() {
     )
     .unwrap();
 
-    let module = read_module_desc_file_in_dir(&dir).unwrap();
+    let module = read_module_desc_file_in_dir_with_legacy(&dir, true).unwrap();
     let rule = module.rule.unwrap();
     assert_eq!(rule.len(), 1);
     assert_eq!(rule[0].name, "rule1");
@@ -357,10 +491,11 @@ fn read_module_json_accepts_object_rule() {
 }
 
 #[test]
-fn moon_mod_json_conversion_serializes_single_rule_as_object() {
+fn moon_mod_json_conversion_serializes_single_rule_as_array() {
     let module_json = convert_module_to_mod_json(MoonMod {
         name: "example/mod".to_string(),
         rule: Some(vec![MoonModRule {
+            extra: Default::default(),
             name: "rule1".to_string(),
             command: "exe1".to_string(),
         }]),
@@ -371,22 +506,24 @@ fn moon_mod_json_conversion_serializes_single_rule_as_object() {
     expect_test::expect![[r#"
         {
           "name": "example/mod",
-          "deps": {},
-          "rule": {
-            "name": "rule1",
-            "command": "exe1"
-          }
+          "import": {},
+          "rule": [
+            {
+              "name": "rule1",
+              "command": "exe1"
+            }
+          ]
         }"#]]
     .assert_eq(&actual);
 }
 
 #[test]
-fn manifest_facade_exposes_moon_mod_json_rules() {
+fn module_json_exposes_rule_arrays() {
     let module_json = MoonModJSON {
         name: "example/mod".to_string(),
         version: None,
-        deps: None,
-        bin_deps: None,
+        private: None,
+        import: None,
         readme: None,
         repository: None,
         license: None,
@@ -394,16 +531,14 @@ fn manifest_facade_exposes_moon_mod_json_rules() {
         description: None,
         compile_flags: None,
         link_flags: None,
-        checksum: None,
         source: None,
-        rule: Some(MoonModJSONRules::Single(MoonModRule {
+        rule: Some(vec![MoonModRule {
+            extra: Default::default(),
             name: "rule1".to_string(),
             command: "exe1".to_string(),
-        })),
+        }]),
         ext: Default::default(),
-        warn_list: None,
-        include: None,
-        exclude: None,
+        warnings: None,
         scripts: None,
         preferred_target: None,
         supported_targets: None,
@@ -415,10 +550,12 @@ fn manifest_facade_exposes_moon_mod_json_rules() {
     expect_test::expect![[r#"
         {
           "name": "example/mod",
-          "rule": {
-            "name": "rule1",
-            "command": "exe1"
-          }
+          "rule": [
+            {
+              "name": "rule1",
+              "command": "exe1"
+            }
+          ]
         }"#]]
     .assert_eq(&actual);
 }
@@ -429,10 +566,12 @@ fn moon_mod_json_conversion_serializes_multiple_rules_as_array() {
         name: "example/mod".to_string(),
         rule: Some(vec![
             MoonModRule {
+                extra: Default::default(),
                 name: "rule1".to_string(),
                 command: "exe1".to_string(),
             },
             MoonModRule {
+                extra: Default::default(),
                 name: "rule2".to_string(),
                 command: "exe2".to_string(),
             },
@@ -444,7 +583,7 @@ fn moon_mod_json_conversion_serializes_multiple_rules_as_array() {
     expect_test::expect![[r#"
         {
           "name": "example/mod",
-          "deps": {},
+          "import": {},
           "rule": [
             {
               "name": "rule1",
@@ -494,13 +633,12 @@ fn write_module_dsl_uses_canonical_sections() {
           "warn-list": "+w1-w2",
           "readme": "README.md",
           "license": "Apache-2.0",
-          "include": ["src/**", "README.md"],
           "supported-targets": ["wasm-gc", "js"]
         }"#,
     )
     .unwrap();
 
-    write_module_dsl_to_file(&module, &dir).unwrap();
+    write_module_dsl_to_file(&module, &dir.join("moon.mod")).unwrap();
 
     let actual = std::fs::read_to_string(dir.join("moon.mod")).unwrap();
     expect_test::expect![[r#"
@@ -518,11 +656,7 @@ fn write_module_dsl_uses_canonical_sections() {
 
         warnings = "+w1-w2"
 
-        supported_targets = [ "wasm-gc", "js" ]
-
-        options(
-          "include": [ "src/**", "README.md" ],
-        )"#]]
+        supported_targets = [ "wasm-gc", "js" ]"#]]
     .assert_eq(&actual);
 }
 
@@ -539,7 +673,7 @@ fn write_module_dsl_rejects_unversioned_registry_deps() {
     )
     .unwrap();
 
-    let err = write_module_dsl_to_file(&module, &dir).unwrap_err();
+    let err = write_module_dsl_to_file(&module, &dir.join("moon.mod")).unwrap_err();
     assert!(
         err.to_string()
             .contains("moon.mod only supports versioned registry dependencies in `import`, found `example/no-version`"),
@@ -548,31 +682,8 @@ fn write_module_dsl_rejects_unversioned_registry_deps() {
 }
 
 #[test]
-fn write_module_dsl_rejects_local_deps() {
-    let dir = temp_dir("local-module");
-    let module: MoonModJSON = serde_json_lenient::from_str(
-        r#"{
-          "name": "example/mod",
-          "deps": {
-            "example/local": { "path": "../local" }
-          }
-        }"#,
-    )
-    .unwrap();
-
-    let err = write_module_dsl_to_file(&module, &dir).unwrap_err();
-    assert!(
-        err.to_string().contains(
-            "moon.mod does not support local dependency `example/local` in `import`; use workspace configuration in `moon.work` instead"
-        ),
-        "{err:?}"
-    );
-}
-
-#[test]
-fn write_module_dsl_rejects_git_deps() {
-    let dir = temp_dir("git-module");
-    let module: MoonModJSON = serde_json_lenient::from_str(
+fn module_manifest_rejects_git_deps() {
+    let err = serde_json_lenient::from_str::<MoonModJSON>(
         r#"{
           "name": "example/mod",
           "deps": {
@@ -580,13 +691,9 @@ fn write_module_dsl_rejects_git_deps() {
           }
         }"#,
     )
-    .unwrap();
-
-    let err = write_module_dsl_to_file(&module, &dir).unwrap_err();
+    .unwrap_err();
     assert!(
-        err.to_string().contains(
-            "moon.mod only supports registry dependencies in `import`, found structured dependency `example/git`"
-        ),
+        err.to_string().contains("did not match any variant"),
         "{err:?}"
     );
 }

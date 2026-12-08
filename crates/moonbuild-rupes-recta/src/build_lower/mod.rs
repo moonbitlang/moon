@@ -1,179 +1,48 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! Lowers the normalized action plan into concrete actions, then adapts them
-//! to `n2`'s build graph.
+//! Lowers the normalized action plan into an executor-neutral Execution Plan.
 
-use std::{collections::BTreeMap, path::PathBuf, str::FromStr, sync::OnceLock};
+use std::path::PathBuf;
 
 use log::{debug, info};
-use moonutil::{
-    build_options::RunMode, compiler_flags::CompilerPaths, cond_expr::OptLevel,
-    target::TargetBackend,
-};
-use n2::graph::Graph as N2Graph;
+use moonutil::response_file::RESPONSE_FILE_THRESHOLD;
 use tracing::instrument;
 
 use crate::{
-    ResolveOutput,
-    build_action_plan::{BuildActionId, BuildActionPlan},
-    model::{BackendConfig, OperatingSystem, PackageId},
-    pkg_name::OptionalPackageFQNWithSource,
-    target_layout::{
-        ArtifactPathOptions, ArtifactPathResolver, ExecutableArtifact, LinkedCoreArtifact,
-    },
+    CompileConfig, ResolvedProject,
+    build_plan::BuildPlan,
+    execution_plan::{ExecutionPlan, ExecutionPlanBuilder},
 };
 
-mod backend;
+mod command;
 mod compiler;
 mod context;
 mod lower_aux;
 mod lower_build;
-mod lowered_action;
 mod moonc_command;
-mod n2_adapter;
-mod utils;
+mod native_response_file;
 
-pub use lowered_action::{
-    LoweredAction, LoweredCommand, LoweredCommandExecution, LoweredProduct, LoweredResponseFile,
-};
-pub use utils::{build_ins, build_n2_fileloc, build_outs};
+pub use crate::execution_plan::{LoweredCommand, LoweredCommandExecution, LoweredResponseFile};
+pub use moonc_command::prepare_moonc_process;
 
-pub(crate) use backend::{CExecutableRealization, CStubLibraryRealization};
-
+use command::BuildCommand;
 use context::LoweringContext;
-use lowered_action::BuildCommand;
-use n2_adapter::N2GraphBuilder;
-
-/// Lazily resolved host/toolchain facts used during lowering.
-///
-/// The build pipeline passes this object explicitly so lower phases do not
-/// rediscover environment facts in place. Individual facts remain lazy because
-/// non-native backends do not need native OS/toolchain details.
-#[derive(Default)]
-pub struct LoweringEnvironment {
-    os: OnceLock<OperatingSystem>,
-    compiler_paths: OnceLock<CompilerPaths>,
-}
-
-impl Clone for LoweringEnvironment {
-    fn clone(&self) -> Self {
-        let cloned = Self::default();
-        if let Some(os) = self.os.get() {
-            let _ = cloned.os.set(*os);
-        }
-        if let Some(compiler_paths) = self.compiler_paths.get() {
-            let _ = cloned.compiler_paths.set(compiler_paths.clone());
-        }
-        cloned
-    }
-}
-
-impl LoweringEnvironment {
-    pub fn os(&self) -> OperatingSystem {
-        *self
-            .os
-            .get_or_init(|| OperatingSystem::from_str(std::env::consts::OS).expect("Unknown"))
-    }
-
-    pub fn compiler_paths(&self) -> &CompilerPaths {
-        self.compiler_paths
-            .get_or_init(CompilerPaths::from_moon_dirs)
-    }
-}
-
-/// Knobs to tweak during build. Affects behaviors during lowering.
-pub struct BuildOptions {
-    pub artifact_paths: ArtifactPathResolver,
-    // FIXME: This overlaps with `crate::build_plan::BuildEnvironment`
-    pub backend: BackendConfig,
-    pub opt_level: OptLevel,
-    pub action: RunMode,
-
-    // Detailed configuration -- some of them might live better in configs
-    pub debug_symbols: bool,
-    pub enable_coverage: bool,
-    pub moonc_output_json: bool,
-    pub docs_serve: bool,
-    pub warning_condition: WarningCondition,
-    pub info_no_alias: bool,
-
-    // Environments
-    /// Only `Some` if we import standard library.
-    pub stdlib_path: Option<PathBuf>,
-    pub lowering_environment: LoweringEnvironment,
-}
-
-impl BuildOptions {
-    pub fn target_backend(&self) -> TargetBackend {
-        self.backend.target_backend()
-    }
-
-    pub fn os(&self) -> OperatingSystem {
-        self.lowering_environment.os()
-    }
-
-    pub fn compiler_paths(&self) -> &CompilerPaths {
-        self.lowering_environment.compiler_paths()
-    }
-
-    pub fn artifact_path_options(&self) -> ArtifactPathOptions {
-        let os = match &self.backend {
-            BackendConfig::Wasm { .. } | BackendConfig::WasmGc { .. } | BackendConfig::Js => {
-                OperatingSystem::None
-            }
-            BackendConfig::Native(_) | BackendConfig::Llvm => self.os(),
-        };
-        let (executable, linked_core) = match &self.backend {
-            BackendConfig::Wasm { use_wat, .. } => (
-                ExecutableArtifact::Wasm { use_wat: *use_wat },
-                LinkedCoreArtifact::Wasm { use_wat: *use_wat },
-            ),
-            BackendConfig::WasmGc { use_wat } => (
-                ExecutableArtifact::WasmGC { use_wat: *use_wat },
-                LinkedCoreArtifact::WasmGC { use_wat: *use_wat },
-            ),
-            BackendConfig::Js => (ExecutableArtifact::Js, LinkedCoreArtifact::Js),
-            BackendConfig::Native(mode) => (
-                if mode.tcc_run().is_some() {
-                    ExecutableArtifact::TccRunResponseFile
-                } else {
-                    ExecutableArtifact::NativeExecutable
-                },
-                if mode.direct_target().is_some() {
-                    LinkedCoreArtifact::NativeObject { os }
-                } else {
-                    LinkedCoreArtifact::NativeC
-                },
-            ),
-            BackendConfig::Llvm => (
-                ExecutableArtifact::LlvmExecutable,
-                LinkedCoreArtifact::LlvmObject { os },
-            ),
-        };
-
-        ArtifactPathOptions {
-            os,
-            executable,
-            linked_core,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WarningCondition {
@@ -191,119 +60,41 @@ pub enum LoweringError {
     #[error("moonc response files cannot represent argument {index}: {reason}")]
     MooncResponseFile { index: usize, reason: &'static str },
 
-    #[error(
-        "An error was reported by n2 (the build graph executor), \
-        when lowering for package {package}, action {action:?}"
-    )]
-    N2 {
-        package: OptionalPackageFQNWithSource,
-        action: BuildActionId,
-        source: anyhow::Error,
-    },
+    #[error("failed to parse built-in :embed prebuild arguments: unterminated quote or escape")]
+    MalformedEmbedArguments,
 }
 
-/// Structured command argv keyed by each generated output path.
-pub type CommandArgMap = BTreeMap<PathBuf, Vec<String>>;
-
-pub struct LoweringResult {
-    /// The lowered n2 build graph.
-    pub build_graph: N2Graph,
-
-    /// Structured argv for lowered commands that are represented as argument
-    /// vectors before they are rendered into n2 command strings.
-    pub command_args_by_output: CommandArgMap,
-
-    /// Artifacts corresponding to the root input actions, in input action order.
-    pub artifacts: Vec<(BuildActionId, Vec<PathBuf>)>,
-}
-
-/// Lowers a normalized action plan into an n2 [Build Graph](n2::graph::Graph).
+/// Lower a normalized action plan into an executor-neutral Execution Plan.
+///
+/// When [`BuildPlan::requires_toolchain_headers`] is true, supply all files
+/// observed under the selected toolchain's include directory. Lowering attaches
+/// these paths to C compilation actions without inspecting the filesystem.
 #[instrument(skip_all)]
 pub fn lower_build_plan(
-    resolve_output: &ResolveOutput,
-    plan: &BuildActionPlan<'_>,
-    opt: &BuildOptions,
-) -> Result<LoweringResult, LoweringError> {
-    info!("Starting action plan lowering to n2 graph");
+    resolved_project: &ResolvedProject,
+    plan: &BuildPlan,
+    opt: &CompileConfig,
+    toolchain_include_files: &[PathBuf],
+) -> Result<ExecutionPlan, LoweringError> {
+    info!("Starting action plan lowering to execution plan");
     debug!(
-        "Build options: backend={:?}, opt_level={:?}, debug_symbols={}",
-        opt.target_backend(),
-        opt.opt_level,
-        opt.debug_symbols
+        "Lowering build: backend={:?}, opt_level={:?}, moonc_debug_info={}",
+        opt.configuration().backend,
+        opt.configuration().profile,
+        plan.backend_plan().moonc_debug_info()
     );
 
-    let result = lower_actions(
-        resolve_output,
-        plan,
-        opt,
-        plan.action_ids(),
-        plan.input_action_ids(),
-    )?;
+    let mut ctx = LoweringContext::new(resolved_project, plan, opt, toolchain_include_files);
+    let mut execution = ExecutionPlanBuilder::default();
 
-    info!("Action plan lowering completed successfully");
-    Ok(result)
-}
-
-/// Project one standalone action plan into dependency and script n2 graphs.
-///
-/// The dependency graph contains every prerequisite outside the synthesized
-/// script package, including package-less shared actions reached by those
-/// prerequisites. The script graph keeps the same action/product edges; when a
-/// dependency producer is omitted, its output path remains a concrete n2 input.
-#[instrument(skip_all)]
-pub(crate) fn lower_standalone_build_plan(
-    resolve_output: &ResolveOutput,
-    plan: &BuildActionPlan<'_>,
-    opt: &BuildOptions,
-    script_package: PackageId,
-) -> Result<(LoweringResult, LoweringResult), LoweringError> {
-    info!("Projecting standalone actions to dependency and script n2 graphs");
-    let (dependency_actions, script_actions) = plan.partition_standalone_actions(script_package);
-    debug!(
-        "Standalone execution projection contains {} dependency actions and {} script actions",
-        dependency_actions.len(),
-        script_actions.len()
-    );
-
-    let dependencies = lower_actions(resolve_output, plan, opt, dependency_actions, &[])?;
-    let script = lower_actions(
-        resolve_output,
-        plan,
-        opt,
-        script_actions,
-        plan.input_action_ids(),
-    )?;
-    Ok((dependencies, script))
-}
-
-fn lower_actions(
-    resolve_output: &ResolveOutput,
-    plan: &BuildActionPlan<'_>,
-    opt: &BuildOptions,
-    actions: impl IntoIterator<Item = BuildActionId>,
-    artifact_actions: &[BuildActionId],
-) -> Result<LoweringResult, LoweringError> {
-    let mut ctx = LoweringContext::new(opt.artifact_paths.clone(), resolve_output, plan, opt);
-    let mut n2 = N2GraphBuilder::new();
-
-    for id in actions {
-        debug!("Lowering action: {:?}", id);
-        if let Some(action) = ctx.lower_action(id)? {
-            n2.add_action(action)?;
-        }
+    for action_key in plan.all_actions() {
+        debug!("Lowering action: {:?}", action_key);
+        ctx.lower_action(&action_key, &mut execution)?;
     }
 
-    let mut out_artifacts = Vec::with_capacity(artifact_actions.len());
-    for &action in artifact_actions {
-        let artifacts = ctx.output_paths_for_action(action);
-        out_artifacts.push((action, artifacts));
-    }
-
-    Ok(LoweringResult {
-        build_graph: n2.graph,
-        command_args_by_output: n2.command_args_by_output,
-        artifacts: out_artifacts,
-    })
+    let mut execution = execution.finish(plan.requested_artifacts().cloned());
+    execution.mark_dependency_artifacts(resolved_project);
+    Ok(execution)
 }
 
 #[cfg(test)]
@@ -313,74 +104,38 @@ mod tests {
         path::{Path, PathBuf},
     };
 
+    use crate::RunMode;
     use indexmap::IndexSet;
     use moonutil::{
-        compiler_flags::{ARKind, CC, CCKind, MsvcEnvironment, Toolchain},
+        compiler_flags::{
+            ARKind, CC, CCKind, CompilerPaths, MsvcEnvironment, NativeAllocator, Toolchain,
+        },
+        cond_expr::OptLevel,
         manifest::MoonMod,
+        module_name::ModuleName,
         package::{MoonPkg, MoonPkgFormatter, SupportedTargetsDeclKind},
-        resolution::{DEFAULT_VERSION, DirSyncResult, ModuleName, ModuleSource, ResolvedEnv},
+        resolution::{DEFAULT_VERSION, DirSyncResult, ModuleDependencyGraph, ModuleSource},
         target::TargetBackend,
         toolchain::BINARIES,
     };
-    use slotmap::KeyData;
 
     use crate::{
         build_plan::{
-            BuildCStubsInfo, BuildPlan, BuildRuntimeInfo, BuildTargetInfo, FileDependencyKind,
-            LinkCoreInfo, MakeExecutableInfo, PlanArtifactNeed,
+            ArtifactKey, BuildCStubsInfo, BuildPlan, BuildPlanActionKey, BuildRuntimeInfo,
+            BuildTargetInfo, LinkCoreInfo, MakeExecutableInfo, PackageNativeConfig,
         },
         discover::{DiscoverResult, DiscoveredPackage},
         model::{
-            BackendConfig, BuildPlanNode, BuildTarget, DirectNativeMode, NativeBackendMode,
-            NativeTarget, TargetKind,
+            BackendConfig, BuildPlanNode, BuildTarget, DirectObjectTarget, NativeBackendMode,
+            OperatingSystem, TargetKind,
         },
         pkg_name::{PackageFQN, PackagePath},
-        pkg_solve::DepRelationship,
-        resolve::ResolveOutput,
+        pkg_solve::PackageRelations,
+        resolve::ResolvedProject,
         target_layout::{ArtifactPathResolver, ExecutableArtifact, TargetLayout, TargetLayoutMode},
     };
 
     use super::*;
-
-    #[test]
-    fn non_native_artifact_options_do_not_resolve_operating_system() {
-        for backend in [
-            BackendConfig::Wasm {
-                use_wat: false,
-                wasi_link: false,
-            },
-            BackendConfig::WasmGc { use_wat: false },
-            BackendConfig::Js,
-        ] {
-            let artifact_paths = ArtifactPathResolver::new(
-                TargetLayout::new(
-                    PathBuf::from("_build"),
-                    TargetLayoutMode::Workspace,
-                    OptLevel::Debug,
-                    RunMode::Build,
-                ),
-                None,
-            );
-            let options = BuildOptions {
-                artifact_paths,
-                backend,
-                opt_level: OptLevel::Debug,
-                action: RunMode::Build,
-                debug_symbols: false,
-                enable_coverage: false,
-                moonc_output_json: false,
-                docs_serve: false,
-                warning_condition: WarningCondition::Default,
-                info_no_alias: false,
-                stdlib_path: None,
-                lowering_environment: LoweringEnvironment::default(),
-            };
-
-            assert!(options.lowering_environment.os.get().is_none());
-            assert_eq!(options.artifact_path_options().os, OperatingSystem::None);
-            assert!(options.lowering_environment.os.get().is_none());
-        }
-    }
 
     fn module(name: &str) -> ModuleSource {
         ModuleSource::local_path(
@@ -389,14 +144,15 @@ mod tests {
             PathBuf::from(format!("/tmp/{name}")),
             DEFAULT_VERSION.clone(),
         )
+        .expect("test module should have a valid version")
     }
 
     fn moon_mod(name: &str) -> MoonMod {
         MoonMod {
             name: name.to_string(),
             version: None,
+            private: None,
             deps: Default::default(),
-            bin_deps: None,
             readme: None,
             repository: None,
             license: None,
@@ -404,13 +160,10 @@ mod tests {
             description: None,
             compile_flags: None,
             link_flags: None,
-            checksum: None,
             source: None,
             rule: None,
             ext: Default::default(),
             warn_list: None,
-            include: None,
-            exclude: None,
             preferred_target: None,
             supported_targets: None,
             scripts: None,
@@ -424,7 +177,8 @@ mod tests {
 
     fn moon_pkg(supported_targets: IndexSet<TargetBackend>) -> MoonPkg {
         MoonPkg {
-            name: None,
+            experimental: false,
+            allow_experimental_packages: None,
             is_main: false,
             force_link: false,
             sub_package: None,
@@ -439,8 +193,6 @@ mod tests {
             proof_enabled: false,
             targets: None,
             pre_build: None,
-            bin_name: None,
-            bin_target: None,
             supported_targets,
             native_stub: None,
             virtual_pkg: None,
@@ -478,16 +230,31 @@ mod tests {
             warn_list: None,
             specified_no_mi: false,
             patch_file: None,
-            why3_config: None,
             check_mi_against: None,
             value_tracing: false,
         }
     }
 
-    fn single_package_resolve_output() -> (ResolveOutput, BuildTarget) {
+    fn single_package_resolve_output() -> (ResolvedProject, BuildTarget) {
+        single_package_resolve_output_with_module(moon_mod("username/hello"))
+    }
+
+    fn connect_artifact(
+        plan: &mut BuildPlan,
+        consumer: BuildPlanNode,
+        provider: BuildPlanNode,
+        artifact: ArtifactKey,
+    ) {
+        plan.test_require_artifact(consumer, artifact.clone());
+        plan.test_provide_artifact(provider, artifact);
+    }
+
+    fn single_package_resolve_output_with_module(
+        module_info: MoonMod,
+    ) -> (ResolvedProject, BuildTarget) {
         let module_source = module("username/hello");
         let (modules, module_id) =
-            ResolvedEnv::only_one_module(module_source.clone(), moon_mod("username/hello"));
+            ModuleDependencyGraph::only_one_module(module_source.clone(), module_info.clone());
         let package_path = PackagePath::new("main").expect("test package path should parse");
         let supported_targets = supported_targets();
         let package = DiscoveredPackage {
@@ -500,28 +267,32 @@ mod tests {
             supported_targets_decl: SupportedTargetsDeclKind::Omitted,
             effective_supported_targets: supported_targets,
             source_files: Vec::new(),
-            mbt_lex_files: vec![PathBuf::from("main/lexer.mbl")],
-            mbt_yacc_files: vec![PathBuf::from("main/parser.mby")],
             mbt_md_files: Vec::new(),
             mbtp_files: Vec::new(),
             c_stub_files: vec![PathBuf::from("main/native/stub.c")],
             c_stub_header_files: vec![PathBuf::from("main/native/stub.h")],
-            virtual_mbti: None,
+            virtual_mbti_files: Vec::new(),
             is_stdlib: false,
         };
 
         let mut packages = DiscoverResult::default();
-        packages.test_register_module(module_id, moon_mod("username/hello"));
+        packages.test_register_module(module_id, module_info);
         let package_id = packages.test_add_package(module_id, package_path, package);
         let mut module_dirs = DirSyncResult::default();
         module_dirs.insert(module_id, PathBuf::from("/tmp/username/hello"));
 
         (
-            ResolveOutput {
-                module_rel: modules,
-                module_dirs,
-                pkg_dirs: packages,
-                pkg_rel: DepRelationship::default(),
+            ResolvedProject {
+                discovered: crate::resolve::DiscoveredProject {
+                    module_graph: modules,
+                    module_dirs,
+                    pkg_dirs: packages,
+                    enable_coverage: false,
+                },
+                package_relations: moonutil::target::TargetBackend::all()
+                    .iter()
+                    .map(|&b| (b, PackageRelations::default()))
+                    .collect(),
             },
             package_id.build_target(TargetKind::Source),
         )
@@ -533,195 +304,221 @@ mod tests {
             .any(|arg| arg.replace('\\', "/").ends_with(suffix))
     }
 
-    fn n2_input_paths_for_command(
-        lowered: &LoweringResult,
+    fn input_paths_for_command(
+        plan: &crate::execution_plan::ExecutionPlan,
         matches: impl Fn(&[String]) -> bool,
     ) -> Vec<PathBuf> {
-        let output = lowered
-            .command_args_by_output
-            .iter()
-            .find_map(|(output, args)| matches(args).then_some(output))
-            .expect("matching lowered command should have an output");
-        let build = lowered
-            .build_graph
-            .builds
-            .iter()
-            .find(|build| {
-                build.outs.ids.iter().any(|id| {
-                    Path::new(&lowered.build_graph.files.by_id[*id].name) == output.as_path()
-                })
-            })
-            .expect("matching output should belong to an n2 build");
-
-        build
-            .ins
-            .ids
-            .iter()
-            .map(|id| PathBuf::from(&lowered.build_graph.files.by_id[*id].name))
-            .collect()
+        let action = plan
+            .action_ids()
+            .map(|id| plan.action(id))
+            .find(|action| matches(action.command().args()))
+            .expect("matching lowered command should be present");
+        action.inputs().to_vec()
     }
 
     #[test]
-    fn lowered_generator_actions_track_host_and_payload_executables() {
-        let (resolve_output, target) = single_package_resolve_output();
+    fn stdlib_interface_inputs_are_exact_per_action_and_backend() {
+        let (mut project, target) = single_package_resolve_output();
+        let template = project.pkg_dirs.get_package(target.package).clone();
+        let [a, b, shared, unrelated] = ["a", "b", "shared", "unrelated"].map(|name| {
+            let path = PackagePath::new(name).expect("valid fixture package name");
+            let mut package = template.clone();
+            package.fqn = PackageFQN::new(template.fqn.module().clone(), path.clone());
+            package.is_stdlib = true;
+            project
+                .discovered
+                .pkg_dirs
+                .test_add_package(template.module, path, package)
+                .build_target(TargetKind::Source)
+        });
+        let smaller = target.package.build_target(TargetKind::WhiteboxTest);
+        let empty = target.package.build_target(TargetKind::BlackboxTest);
         let mut plan = BuildPlan::default();
-        plan.test_add_node(BuildPlanNode::RunMoonLexPrebuild(target.package, 0));
-        plan.test_add_node(BuildPlanNode::RunMoonYaccPrebuild(target.package, 0));
+        for target in [target, smaller, empty] {
+            let node = BuildPlanNode::Check(target);
+            plan.test_add_node(node);
+            plan.test_insert_build_target_info(target, build_target_info());
+            plan.test_provide_artifact(
+                node,
+                ArtifactKey::CheckMi {
+                    package: target.package,
+                    target_kind: target.kind,
+                },
+            );
+        }
+        // A diamond, an overlapping but smaller import set, and no stdlib
+        // imports. Reusing a previous action's union would over-observe files.
+        for backend in [BackendConfig::WasmGc { use_wat: false }, BackendConfig::Js] {
+            let relations = project
+                .package_relations
+                .get_mut(&backend.target_backend())
+                .expect("fixture supplies relations for each backend");
+            relations.dep_graph.add_node(unrelated);
+            for (from, to, alias) in [
+                (target, a, "a"),
+                (target, b, "b"),
+                (smaller, a, "a"),
+                (a, shared, "shared"),
+                (b, shared, "shared"),
+            ] {
+                relations.dep_graph.add_edge(
+                    from,
+                    to,
+                    crate::pkg_solve::DepEdge {
+                        alias: Some(arcstr::Substr::from(alias)),
+                        import_all: false,
+                        declaration: None,
+                        kind: TargetKind::Source,
+                    },
+                );
+            }
+            let stdlib = PathBuf::from("toolchain/core");
+            let options = {
+                let configuration =
+                    crate::BuildConfiguration::new(backend.target_backend(), OptLevel::Debug);
+                CompileConfig::new(
+                    configuration,
+                    backend,
+                    RunMode::Check,
+                    ArtifactPathResolver::new(
+                        TargetLayout::new(
+                            PathBuf::from("_build"),
+                            TargetLayoutMode::Workspace,
+                            configuration,
+                            RunMode::Check,
+                        ),
+                        Some(stdlib.clone()),
+                    ),
+                )
+            };
+            let mut context = LoweringContext::new(&project, &plan, &options, &[]);
+            let mut execution = ExecutionPlanBuilder::default();
+            let mut observations = Vec::new();
+            for (target, expected) in [
+                (target, vec![a, b, shared]),
+                (smaller, vec![a, shared]),
+                (empty, vec![]),
+            ] {
+                let action = context
+                    .lower_action(
+                        &BuildPlanActionKey::Backend(BuildPlanNode::Check(target)),
+                        &mut execution,
+                    )
+                    .expect("check action should lower");
+                let mut expected = expected
+                    .iter()
+                    .map(|target| {
+                        options
+                            .artifact_paths()
+                            .mi_of_build_target(&project.pkg_dirs, target)
+                    })
+                    .collect::<Vec<_>>();
+                expected.sort();
+                observations.push((action, expected));
+            }
+            let lowered = execution.finish([]);
+            for (action, expected) in observations {
+                // Inspect the compiler action's actual file observations,
+                // including transitive interfaces and excluding unrelated ones.
+                let mut inputs = lowered
+                    .action(action)
+                    .inputs()
+                    .iter()
+                    .filter(|path| path.starts_with(&stdlib))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                inputs.sort();
+                assert_eq!(inputs, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_module_flags_make_compiler_actions_ineligible() {
+        let mut module_info = moon_mod("username/hello");
+        module_info.compile_flags = Some(vec!["-include".to_string(), "config.mbt".to_string()]);
+        module_info.link_flags = Some(vec!["-custom-link-input=layout.txt".to_string()]);
+        let (resolved_project, target) = single_package_resolve_output_with_module(module_info);
+        let check_node = BuildPlanNode::Check(target);
+        let link_core_node = BuildPlanNode::LinkCore(target);
+        let mut plan = BuildPlan::default();
+        plan.test_add_node(check_node);
+        plan.test_add_node(link_core_node);
+        plan.test_insert_build_target_info(target, build_target_info());
+        plan.test_provide_artifact(
+            check_node,
+            ArtifactKey::CheckMi {
+                package: target.package,
+                target_kind: target.kind,
+            },
+        );
+        plan.test_provide_artifact(
+            link_core_node,
+            ArtifactKey::LinkedCore {
+                package: target.package,
+                target_kind: target.kind,
+            },
+        );
+        plan.test_insert_link_core_info(
+            target,
+            LinkCoreInfo {
+                linked_order: Vec::new(),
+            },
+        );
 
         let artifact_paths = ArtifactPathResolver::new(
             TargetLayout::new(
                 PathBuf::from("_build"),
                 TargetLayoutMode::Workspace,
-                OptLevel::Debug,
-                RunMode::Check,
+                crate::BuildConfiguration::new(TargetBackend::WasmGC, OptLevel::Debug),
+                RunMode::Build,
             ),
             None,
         );
-        let options = BuildOptions {
-            artifact_paths,
-            backend: BackendConfig::WasmGc { use_wat: false },
-            opt_level: OptLevel::Debug,
-            action: RunMode::Check,
-            debug_symbols: false,
-            enable_coverage: false,
-            moonc_output_json: false,
-            docs_serve: false,
-            warning_condition: WarningCondition::Default,
-            info_no_alias: false,
-            stdlib_path: None,
-            lowering_environment: LoweringEnvironment::default(),
+        let options = {
+            let backend = BackendConfig::WasmGc { use_wat: false };
+            let configuration =
+                crate::BuildConfiguration::new(backend.target_backend(), OptLevel::Debug);
+            CompileConfig::new(
+                configuration,
+                backend,
+                RunMode::Build,
+                artifact_paths.clone(),
+            )
         };
 
-        let action_plan = plan.build_action_plan();
-        let lowered = lower_build_plan(&resolve_output, &action_plan, &options)
-            .expect("lowering should succeed");
-
-        for (payload, source) in [
-            (BINARIES.moonlex.as_path(), Path::new("main/lexer.mbl")),
-            (BINARIES.moonyacc.as_path(), Path::new("main/parser.mby")),
-        ] {
-            let inputs = n2_input_paths_for_command(&lowered, |command| {
-                command.get(1).map(Path::new) == Some(payload)
-            });
+        let mut context = LoweringContext::new(&resolved_project, &plan, &options, &[]);
+        let mut execution = ExecutionPlanBuilder::default();
+        let nodes = [check_node, link_core_node];
+        let actions = nodes
+            .into_iter()
+            .map(|node| {
+                let action = BuildPlanActionKey::Backend(node);
+                context
+                    .lower_action(&action, &mut execution)
+                    .expect("lowering should succeed")
+            })
+            .collect::<Vec<_>>();
+        let execution = execution.finish([]);
+        for (node, action) in nodes.into_iter().zip(actions) {
             assert!(
-                inputs
-                    .iter()
-                    .any(|input| input == BINARIES.moonrun.as_path())
+                !execution.action(action).is_cache_eligible(),
+                "{node:?} should be ineligible"
             );
-            assert!(inputs.iter().any(|input| input == payload));
-            assert!(inputs.iter().any(|input| input == source));
         }
     }
 
     #[test]
-    fn standalone_projection_uses_dependency_closure_for_shared_actions() {
-        let script_package = PackageId::from(KeyData::from_ffi(1));
-        let dependency_package = PackageId::from(KeyData::from_ffi(2));
-        let script_target = script_package.build_target(TargetKind::Source);
-        let script_node = BuildPlanNode::MakeExecutable(script_target);
-        let dependency_node = BuildPlanNode::ArchiveOrLinkCStubs(dependency_package);
-        let runtime_node = BuildPlanNode::BuildRuntimeLib;
-
-        let mut plan = BuildPlan::default();
-        plan.test_add_node(script_node);
-        plan.test_add_node(dependency_node);
-        plan.test_add_node(runtime_node);
-        plan.test_add_edge(script_node, dependency_node, FileDependencyKind::AllFiles);
-        plan.test_add_edge(script_node, runtime_node, FileDependencyKind::AllFiles);
-        plan.test_add_edge(dependency_node, runtime_node, FileDependencyKind::AllFiles);
-        plan.test_insert_c_stubs_info(
-            dependency_package,
-            BuildCStubsInfo {
-                effective_native_toolchain: msvc_toolchain(),
-                cc_flags: Vec::new(),
-                link_flags: Vec::new(),
-            },
-        );
-        plan.test_insert_runtime_info(BuildRuntimeInfo {
-            effective_native_toolchain: msvc_toolchain(),
-            source_files: vec![PathBuf::from("runtime.c")],
-            simdutf_objects: Vec::new(),
-            static_archive_fingerprint: Some("runtime-test".to_string()),
-        });
-
-        let action_plan = plan.build_action_plan();
-        let (dependency_actions, script_actions) =
-            action_plan.partition_standalone_actions(script_package);
-        let dependency_nodes = dependency_actions
-            .into_iter()
-            .map(|action| action_plan.build_plan_node(action))
-            .collect::<HashSet<_>>();
-        let script_nodes = script_actions
-            .into_iter()
-            .map(|action| action_plan.build_plan_node(action))
-            .collect::<HashSet<_>>();
-
-        assert_eq!(
-            dependency_nodes,
-            HashSet::from([dependency_node, runtime_node])
-        );
-        assert_eq!(script_nodes, HashSet::from([script_node]));
-    }
-
-    #[test]
-    fn standalone_projection_keeps_script_only_shared_actions_with_script() {
-        let script_package = PackageId::from(KeyData::from_ffi(1));
-        let script_target = script_package.build_target(TargetKind::Source);
-        let script_node = BuildPlanNode::MakeExecutable(script_target);
-        let runtime_node = BuildPlanNode::BuildRuntimeLib;
-
-        let mut plan = BuildPlan::default();
-        plan.test_add_node(script_node);
-        plan.test_add_node(runtime_node);
-        plan.test_add_edge(script_node, runtime_node, FileDependencyKind::AllFiles);
-        plan.test_insert_runtime_info(BuildRuntimeInfo {
-            effective_native_toolchain: msvc_toolchain(),
-            source_files: vec![PathBuf::from("runtime.c")],
-            simdutf_objects: Vec::new(),
-            static_archive_fingerprint: Some("runtime-test".to_string()),
-        });
-
-        let action_plan = plan.build_action_plan();
-        let (dependency_actions, script_actions) =
-            action_plan.partition_standalone_actions(script_package);
-        let script_nodes = script_actions
-            .into_iter()
-            .map(|action| action_plan.build_plan_node(action))
-            .collect::<HashSet<_>>();
-
-        assert!(dependency_actions.is_empty());
-        assert_eq!(script_nodes, HashSet::from([script_node, runtime_node]));
-    }
-
-    #[test]
-    #[should_panic(expected = "depends on script action")]
-    fn standalone_projection_rejects_dependency_work_requiring_script_action() {
-        let script_package = PackageId::from(KeyData::from_ffi(1));
-        let dependency_package = PackageId::from(KeyData::from_ffi(2));
-        let script_node =
-            BuildPlanNode::MakeExecutable(script_package.build_target(TargetKind::Source));
-        let dependency_node = BuildPlanNode::ArchiveOrLinkCStubs(dependency_package);
-
-        let mut plan = BuildPlan::default();
-        plan.test_add_node(script_node);
-        plan.test_add_node(dependency_node);
-        plan.test_add_edge(dependency_node, script_node, FileDependencyKind::AllFiles);
-        plan.test_insert_c_stubs_info(
-            dependency_package,
-            BuildCStubsInfo {
-                effective_native_toolchain: msvc_toolchain(),
-                cc_flags: Vec::new(),
-                link_flags: Vec::new(),
-            },
-        );
-
-        let action_plan = plan.build_action_plan();
-        action_plan.partition_standalone_actions(script_package);
-    }
-
-    #[test]
     fn lowered_windows_msvc_native_graph_contains_complete_commands_and_tool_inputs() {
-        let (resolve_output, target) = single_package_resolve_output();
+        let toolchain_dir = tempfile::tempdir().expect("create test toolchain");
+        let include_dir = toolchain_dir.path().join("include");
+        // The supplied paths deliberately do not exist: lowering must consume
+        // the observation from preparation rather than repeat it.
+        let toolchain_headers = [
+            include_dir.join("moonbit.h"),
+            include_dir.join("internal/runtime.h"),
+        ];
+        let (resolved_project, target) = single_package_resolve_output();
         let runtime_node = BuildPlanNode::BuildRuntimeLib;
         let runtime_object_node = BuildPlanNode::BuildRuntimeObject(0);
         let c_stub_node = BuildPlanNode::BuildCStub(target.package, 0);
@@ -739,96 +536,172 @@ mod tests {
         plan.test_add_node(build_core_node);
         plan.test_add_node(link_core_node);
         plan.test_add_node(exe_node);
-        plan.test_add_edge(c_stubs_node, c_stub_node, FileDependencyKind::AllFiles);
-        plan.test_add_edge(
+        connect_artifact(
+            &mut plan,
+            c_stubs_node,
+            c_stub_node,
+            ArtifactKey::CStubObject {
+                package: target.package,
+                source: PathBuf::from("native/stub.c"),
+            },
+        );
+        connect_artifact(
+            &mut plan,
             runtime_node,
             runtime_object_node,
-            FileDependencyKind::AllFiles,
+            ArtifactKey::RuntimeObject {
+                source: PathBuf::from("runtime.c"),
+            },
         );
-        plan.test_add_edge(
+        let core_ir = ArtifactKey::CoreIr {
+            package: target.package,
+            target_kind: target.kind,
+        };
+        connect_artifact(&mut plan, link_core_node, build_core_node, core_ir);
+        connect_artifact(
+            &mut plan,
+            exe_node,
             link_core_node,
-            build_core_node,
-            FileDependencyKind::Artifacts(PlanArtifactNeed::CoreIr),
+            ArtifactKey::LinkedCore {
+                package: target.package,
+                target_kind: target.kind,
+            },
         );
-        plan.test_add_edge(exe_node, link_core_node, FileDependencyKind::AllFiles);
-        plan.test_add_edge(exe_node, runtime_node, FileDependencyKind::AllFiles);
-        plan.test_add_edge(exe_node, c_stubs_node, FileDependencyKind::AllFiles);
+        connect_artifact(
+            &mut plan,
+            exe_node,
+            runtime_node,
+            ArtifactKey::RuntimeLibrary,
+        );
+        connect_artifact(
+            &mut plan,
+            exe_node,
+            c_stubs_node,
+            ArtifactKey::CStubLibrary {
+                package: target.package,
+            },
+        );
+        plan.test_provide_artifact(
+            exe_node,
+            ArtifactKey::Executable {
+                package: target.package,
+                target_kind: target.kind,
+            },
+        );
         plan.test_insert_build_target_info(target, build_target_info());
         plan.test_insert_link_core_info(
             target,
             LinkCoreInfo {
                 linked_order: vec![target],
-                abort_overridden: false,
             },
         );
         plan.test_insert_c_stubs_info(
             target.package,
             BuildCStubsInfo {
                 effective_native_toolchain: toolchain.clone(),
-                cc_flags: Vec::new(),
-                link_flags: Vec::new(),
+                debug_info: false,
+                opt_level: crate::model::CCOptLevel::None,
+                cc_flags: vec!["/FIgenerated-config.h".to_string()],
             },
         );
         plan.test_insert_runtime_info(BuildRuntimeInfo {
             effective_native_toolchain: toolchain.clone(),
+            enable_backtrace: false,
             source_files: vec![PathBuf::from("runtime.c")],
             simdutf_objects: Vec::new(),
-            static_archive_fingerprint: Some("runtime-test".to_string()),
+            native_allocator: NativeAllocator::Default,
         });
         plan.test_insert_make_executable_info(
             target,
             MakeExecutableInfo {
-                effective_native_toolchain: toolchain.clone(),
-                c_flags: Vec::new(),
-                link_flags: vec!["dep.lib".to_string(), "/LIBPATH:pkg/lib".to_string()],
+                native: PackageNativeConfig {
+                    effective_native_toolchain: toolchain.clone(),
+                    driver_debug_info: false,
+                    driver_opt_level: crate::model::CCOptLevel::Debug,
+                    cc_flags: Vec::new(),
+                    native_allocator: NativeAllocator::Default,
+                },
+                link_args: vec![
+                    crate::model::NativeLinkArg::Library("dep".into()),
+                    crate::model::NativeLinkArg::SearchPath("pkg/lib".into()),
+                ],
                 link_c_stubs: vec![target.package],
             },
         );
 
-        let lowering_environment = LoweringEnvironment::default();
-        lowering_environment
-            .os
-            .set(OperatingSystem::Windows)
-            .expect("test OS should be set once");
+        let configuration = crate::BuildConfiguration {
+            target_os: OperatingSystem::Windows,
+            ..crate::BuildConfiguration::new(TargetBackend::Native, OptLevel::Debug)
+        };
         let artifact_paths = ArtifactPathResolver::new(
             TargetLayout::new(
                 PathBuf::from("_build"),
                 TargetLayoutMode::Workspace,
-                OptLevel::Debug,
+                configuration,
                 RunMode::Build,
             ),
             None,
         );
-        let native_mode = NativeBackendMode::DirectObject(DirectNativeMode::Target(
-            NativeTarget::X86_64PcWindowsMsvc,
-        ));
-        let options = BuildOptions {
-            artifact_paths: artifact_paths.clone(),
-            backend: BackendConfig::Native(native_mode),
-            opt_level: OptLevel::Debug,
-            action: RunMode::Build,
-            debug_symbols: false,
-            enable_coverage: false,
-            moonc_output_json: false,
-            docs_serve: false,
-            warning_condition: WarningCondition::Default,
-            info_no_alias: false,
-            stdlib_path: None,
-            lowering_environment,
+        let native_mode = NativeBackendMode::DirectObject(DirectObjectTarget::X86_64PcWindowsMsvc);
+        plan.test_backend_plan_mut()
+            .test_set_native_mode(Some(native_mode));
+        let options = {
+            let backend = BackendConfig::Native {
+                direct_object_candidate: Some(DirectObjectTarget::X86_64PcWindowsMsvc),
+                collect_ref_cycle: false,
+                allocator: NativeAllocator::Default,
+                compiler_paths: CompilerPaths {
+                    include_path: include_dir.display().to_string(),
+                    lib_path: toolchain_dir.path().join("lib").display().to_string(),
+                },
+            };
+            CompileConfig::new(
+                configuration,
+                backend,
+                RunMode::Build,
+                artifact_paths.clone(),
+            )
         };
 
-        let action_plan = plan.build_action_plan();
-        let lowered = lower_build_plan(&resolve_output, &action_plan, &options)
-            .expect("lowering should succeed");
+        assert!(plan.requires_toolchain_headers());
+        let execution = lower_build_plan(&resolved_project, &plan, &options, &toolchain_headers)
+            .expect("lowering should use supplied paths even when the include tree is absent");
+        let custom_input_actions = execution
+            .action_ids()
+            .filter(|id| {
+                execution.action(*id).outputs().iter().any(|path| {
+                    matches!(
+                        execution
+                            .declared_output(path)
+                            .and_then(|output| output.artifact()),
+                        Some(ArtifactKey::CStubObject { .. } | ArtifactKey::Executable { .. })
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(custom_input_actions.len(), 2);
+        for action in custom_input_actions {
+            assert!(
+                !execution.action(action).is_cache_eligible(),
+                "C stub flags and native link inputs can refer to undeclared files"
+            );
+        }
+
+        let lowered = execution;
         let exe_path = artifact_paths.target_layout().executable_of_build_target(
-            &resolve_output.pkg_dirs,
+            &resolved_project.pkg_dirs,
             &target,
             ExecutableArtifact::NativeExecutable,
         );
         let command = lowered
-            .command_args_by_output
-            .get(&exe_path)
-            .expect("executable command args should be captured");
+            .action(
+                lowered
+                    .declared_output(&exe_path)
+                    .expect("output should have a producer")
+                    .producer(),
+            )
+            .command()
+            .args();
 
         assert!(command.iter().any(|arg| arg == "msvc/bin/cl.exe"));
         assert!(command.iter().any(|arg| arg == "/subsystem:console"));
@@ -842,7 +715,7 @@ mod tests {
         ));
         assert!(command_arg_has_normalized_suffix(
             command,
-            "native/debug/build/libruntime-runtime-test.lib"
+            "debug/build/libruntime.lib"
         ));
         let c_stub_position = command
             .iter()
@@ -855,44 +728,46 @@ mod tests {
             .iter()
             .position(|arg| {
                 arg.replace('\\', "/")
-                    .ends_with("native/debug/build/libruntime-runtime-test.lib")
+                    .ends_with("debug/build/libruntime.lib")
             })
             .expect("runtime archive should be linked");
         assert!(c_stub_position < runtime_position);
 
         let runtime_compile_command = lowered
-            .command_args_by_output
-            .values()
+            .action_ids()
+            .map(|id| lowered.action(id).command().args())
             .find(|command| command_arg_has_normalized_suffix(command, "runtime.c"))
             .expect("runtime compile command args should be captured");
         assert!(command_arg_has_normalized_suffix(
             runtime_compile_command,
-            "native/debug/build/runtime-runtime.obj"
+            "debug/build/runtime-runtime.obj"
         ));
+        assert!(
+            runtime_compile_command
+                .iter()
+                .any(|arg| arg == moonutil::compiler_flags::WINDOWS_MSVC_C_STANDARD_FLAG)
+        );
 
         let runtime_archive_command = lowered
-            .command_args_by_output
-            .values()
+            .action_ids()
+            .map(|id| lowered.action(id).command().args())
             .find(|command| {
                 command.iter().any(|arg| arg == "msvc/bin/lib.exe")
-                    && command_arg_has_normalized_suffix(
-                        command,
-                        "native/debug/build/libruntime-runtime-test.lib",
-                    )
+                    && command_arg_has_normalized_suffix(command, "debug/build/libruntime.lib")
             })
             .expect("runtime archive command args should be captured");
         assert!(command_arg_has_normalized_suffix(
             runtime_archive_command,
-            "native/debug/build/libruntime-runtime-test.lib"
+            "debug/build/libruntime.lib"
         ));
         assert!(command_arg_has_normalized_suffix(
             runtime_archive_command,
-            "native/debug/build/runtime-runtime.obj"
+            "debug/build/runtime-runtime.obj"
         ));
 
         let stub_compile_command = lowered
-            .command_args_by_output
-            .values()
+            .action_ids()
+            .map(|id| lowered.action(id).command().args())
             .find(|command| command_arg_has_normalized_suffix(command, "main/native/stub.c"))
             .expect("C stub compile command args should be captured");
         assert!(
@@ -900,19 +775,24 @@ mod tests {
                 .iter()
                 .any(|arg| arg == moonutil::compiler_flags::WINDOWS_MSVC_STATIC_RUNTIME_FLAG)
         );
+        assert!(
+            stub_compile_command
+                .iter()
+                .any(|arg| arg == moonutil::compiler_flags::WINDOWS_MSVC_C_STANDARD_FLAG)
+        );
 
-        let moonc_inputs = n2_input_paths_for_command(&lowered, |command| {
+        let moonc_inputs = input_paths_for_command(&lowered, |command| {
             command.get(1).map(String::as_str) == Some("build-package")
         });
         assert_eq!(
             moonc_inputs
                 .iter()
-                .filter(|input| input.as_path() == BINARIES.moonc.as_path())
+                .filter(|input| input.as_path() == dunce::simplified(&BINARIES.moonc))
                 .count(),
             1
         );
 
-        let compiler_inputs = n2_input_paths_for_command(&lowered, |command| {
+        let compiler_inputs = input_paths_for_command(&lowered, |command| {
             command_arg_has_normalized_suffix(command, "main/native/stub.c")
         });
         assert_eq!(
@@ -928,8 +808,15 @@ mod tests {
                 .any(|input| input == Path::new("main/native/stub.h")),
             "package-local C headers should be inputs of every C-stub action"
         );
+        for header in toolchain_headers {
+            assert!(
+                compiler_inputs.contains(&header),
+                "Moon toolchain header should be a native compiler input: {}",
+                header.display()
+            );
+        }
 
-        let archiver_inputs = n2_input_paths_for_command(&lowered, |command| {
+        let archiver_inputs = input_paths_for_command(&lowered, |command| {
             command.first().map(String::as_str) == Some(toolchain.cc().ar_path.as_str())
         });
         assert_eq!(
@@ -941,135 +828,188 @@ mod tests {
         );
 
         let msvc_env_build = lowered
-            .build_graph
-            .builds
-            .iter()
-            .find(|build| build.env.iter().any(|(key, _)| key == "INCLUDE"))
+            .action_ids()
+            .map(|id| lowered.action(id).command())
+            .find(|command| command.env().iter().any(|(key, _)| key == "INCLUDE"))
             .expect("MSVC build should carry command environment");
         assert!(
             msvc_env_build
-                .env
+                .env()
                 .iter()
                 .any(|(key, value)| key == "LIB" && value == "crt/lib;sdk/lib")
         );
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // File writes only set up the supplied test toolchain.
     fn macos_debug_link_and_dsymutil_are_separate_structured_actions() {
-        let (resolve_output, target) = single_package_resolve_output();
+        let toolchain_dir = tempfile::tempdir().expect("create test toolchain");
+        let libbacktrace = toolchain_dir.path().join("libbacktrace.a");
+        std::fs::write(&libbacktrace, "").expect("write test runtime library");
+        let compiler_paths = CompilerPaths {
+            include_path: "/toolchain/include".into(),
+            lib_path: toolchain_dir.path().display().to_string(),
+        };
+        let (resolved_project, target) = single_package_resolve_output();
         let executable_node = BuildPlanNode::MakeExecutable(target);
         let dsym_node = BuildPlanNode::GenerateDsym(target);
         let dsymutil = PathBuf::from("/toolchain/bin/dsymutil");
 
         let mut plan = BuildPlan::default();
-        plan.test_add_input_node(executable_node);
+        plan.test_add_node(executable_node);
         plan.test_add_node(dsym_node);
-        plan.test_add_edge(dsym_node, executable_node, FileDependencyKind::AllFiles);
+        connect_artifact(
+            &mut plan,
+            dsym_node,
+            executable_node,
+            ArtifactKey::Executable {
+                package: target.package,
+                target_kind: target.kind,
+            },
+        );
+        plan.test_request_artifact(ArtifactKey::Executable {
+            package: target.package,
+            target_kind: target.kind,
+        });
         plan.test_insert_make_executable_info(
             target,
             MakeExecutableInfo {
-                effective_native_toolchain: Toolchain::from_path_probe(CC {
-                    cc_kind: CCKind::Clang,
-                    cc_path: "/toolchain/bin/clang".to_string(),
-                    ar_kind: ARKind::AppleLibtool,
-                    ar_path: "/toolchain/bin/libtool".to_string(),
-                    target_triple: Some("arm64-apple-darwin".to_string()),
-                    is_env_override: false,
-                }),
-                c_flags: Vec::new(),
-                link_flags: Vec::new(),
+                native: PackageNativeConfig {
+                    driver_debug_info: true,
+                    driver_opt_level: crate::model::CCOptLevel::Debug,
+                    effective_native_toolchain: Toolchain::from_path_probe(CC {
+                        cc_kind: CCKind::Clang,
+                        cc_path: "/toolchain/bin/clang".to_string(),
+                        ar_kind: ARKind::AppleLibtool,
+                        ar_path: "/toolchain/bin/libtool".to_string(),
+                        // An unprobed target counts as the host, so the host-only
+                        // libbacktrace.a is linked on every test host.
+                        target_triple: None,
+                        is_env_override: false,
+                    }),
+                    cc_flags: Vec::new(),
+                    native_allocator: NativeAllocator::Default,
+                },
+                link_args: Vec::new(),
                 link_c_stubs: Vec::new(),
             },
         );
         plan.test_insert_dsymutil(dsymutil.clone());
 
         for backend in [
-            BackendConfig::Llvm,
-            BackendConfig::Native(NativeBackendMode::DirectObject(DirectNativeMode::Target(
-                NativeTarget::Aarch64AppleDarwin,
-            ))),
+            BackendConfig::Llvm {
+                allocator: NativeAllocator::Default,
+                compiler_paths: compiler_paths.clone(),
+            },
+            BackendConfig::Native {
+                direct_object_candidate: Some(DirectObjectTarget::Aarch64AppleDarwin),
+                collect_ref_cycle: false,
+                allocator: NativeAllocator::Default,
+                compiler_paths: compiler_paths.clone(),
+            },
         ] {
-            let lowering_environment = LoweringEnvironment::default();
-            lowering_environment
-                .os
-                .set(OperatingSystem::MacOS)
-                .expect("test OS should be set once");
+            plan.test_backend_plan_mut().test_set_native_mode(
+                matches!(backend, BackendConfig::Native { .. }).then_some(
+                    NativeBackendMode::DirectObject(DirectObjectTarget::Aarch64AppleDarwin),
+                ),
+            );
+            let configuration = crate::BuildConfiguration {
+                target_os: OperatingSystem::MacOS,
+                ..crate::BuildConfiguration::new(backend.target_backend(), OptLevel::Debug)
+            };
             let artifact_paths = ArtifactPathResolver::new(
                 TargetLayout::new(
                     PathBuf::from("_build"),
                     TargetLayoutMode::Workspace,
-                    OptLevel::Debug,
+                    configuration,
                     RunMode::Build,
                 ),
                 None,
             );
-            let options = BuildOptions {
-                artifact_paths: artifact_paths.clone(),
+            let options = CompileConfig::new(
+                configuration,
                 backend,
-                opt_level: OptLevel::Debug,
-                action: RunMode::Build,
-                debug_symbols: true,
-                enable_coverage: false,
-                moonc_output_json: false,
-                docs_serve: false,
-                warning_condition: WarningCondition::Default,
-                info_no_alias: false,
-                stdlib_path: None,
-                lowering_environment,
-            };
+                RunMode::Build,
+                artifact_paths.clone(),
+            );
 
-            let action_plan = plan.build_action_plan();
-            let lowered = lower_build_plan(&resolve_output, &action_plan, &options)
+            let lowered = lower_build_plan(&resolved_project, &plan, &options, &[])
                 .expect("lowering should succeed");
+            let context = LoweringContext::new(&resolved_project, &plan, &options, &[]);
             let executable = artifact_paths.target_layout().executable_of_build_target(
-                &resolve_output.pkg_dirs,
+                &resolved_project.pkg_dirs,
                 &target,
-                options.artifact_path_options().executable,
+                context.artifact_path_options().executable,
             );
             let dsym_bundle = artifact_paths.target_layout().dsym_bundle_of_build_target(
-                &resolve_output.pkg_dirs,
+                &resolved_project.pkg_dirs,
                 &target,
-                options.artifact_path_options().executable,
+                context.artifact_path_options().executable,
             );
 
             let link_args = lowered
-                .command_args_by_output
-                .get(&executable)
-                .expect("link command should retain structured argv");
+                .action(
+                    lowered
+                        .declared_output(&executable)
+                        .expect("output should have a producer")
+                        .producer(),
+                )
+                .command()
+                .args();
             assert_eq!(
                 link_args.first().map(String::as_str),
                 Some("/toolchain/bin/clang")
             );
             assert!(!link_args.iter().any(|arg| arg == "&&"));
-            assert_eq!(
-                lowered.command_args_by_output.get(&dsym_bundle),
-                Some(&vec![
-                    dsymutil.display().to_string(),
-                    executable.display().to_string(),
-                ])
+            assert!(link_args.contains(&libbacktrace.display().to_string()));
+            let link_inputs = input_paths_for_command(&lowered, |command| {
+                command.first().map(String::as_str) == Some("/toolchain/bin/clang")
+            });
+            assert!(
+                link_inputs.contains(&libbacktrace),
+                "the library from the supplied compiler paths must be a linker input"
             );
-
-            let dsym_file_id = lowered
-                .build_graph
-                .files
-                .lookup(&dsym_bundle.to_string_lossy())
-                .expect("dSYM bundle should be registered");
-            let dsym_build_id = lowered.build_graph.files.by_id[dsym_file_id]
-                .input
-                .expect("dSYM bundle should have a producer");
-            let dsym_inputs = lowered.build_graph.builds[dsym_build_id]
-                .ins
-                .ids
+            let dsym_output = lowered
+                .declared_output(&dsym_bundle)
+                .expect("dSYM bundle should be declared");
+            let dsym_action = lowered.action(dsym_output.producer());
+            assert_eq!(
+                dsym_action.command().args(),
+                [
+                    dsymutil.display().to_string(),
+                    executable.display().to_string()
+                ],
+            );
+            assert!(
+                lowered
+                    .default_output_paths()
+                    .contains(&dsym_bundle.as_path()),
+                "an unconsumed dSYM output should remain an execution root"
+            );
+            let dsym_inputs = dsym_action
+                .inputs()
                 .iter()
-                .map(|id| Path::new(&lowered.build_graph.files.by_id[*id].name))
+                .map(PathBuf::as_path)
                 .collect::<HashSet<_>>();
+
             assert_eq!(
                 dsym_inputs,
                 HashSet::from([dsymutil.as_path(), executable.as_path()])
             );
 
-            assert_eq!(lowered.artifacts.len(), 1);
-            assert_eq!(lowered.artifacts[0].1, vec![executable, dsym_bundle]);
+            assert_eq!(
+                lowered
+                    .requested_artifact_paths()
+                    .map(|(artifact, paths)| (artifact.clone(), paths.to_vec()))
+                    .collect::<Vec<_>>(),
+                vec![(
+                    ArtifactKey::Executable {
+                        package: target.package,
+                        target_kind: target.kind,
+                    },
+                    vec![executable]
+                )]
+            );
         }
     }
 }

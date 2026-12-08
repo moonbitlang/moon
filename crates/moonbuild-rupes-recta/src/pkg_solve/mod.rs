@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -22,32 +22,137 @@ mod model;
 mod solve;
 mod verify;
 
-use crate::{
-    discover::DiscoverResult,
-    pkg_solve::verify::{compute_realizable_supported_targets, verify},
-};
+use crate::{discover::DiscoverResult, pkg_solve::verify::verify_and_compute_support};
 use log::info;
-use moonutil::{resolution::ResolvedEnv, user_log::UserLog};
+use moonutil::{resolution::ModuleDependencyGraph, target::TargetBackend};
 use tracing::{Level, instrument};
 
-pub use model::{DepEdge, DepRelationship, SolveError};
+pub use model::{DepEdge, PackageRelations, PackageResolutionError, PackageWarning};
 use solve::solve_only;
 
-/// Solves the dependency relationship between packages, and validate the graph
-/// is valid for compilation.
+/// Resolve package imports and virtual-package references, validate their
+/// relationships, and check dependency support for the selected backend.
+/// Warnings remain available even if a later resolution or validation step fails.
 #[instrument(level = Level::DEBUG, skip_all)]
-pub fn solve(
-    modules: &ResolvedEnv,
+pub(crate) fn resolve_packages(
+    modules: &ModuleDependencyGraph,
     packages: &DiscoverResult,
     enable_coverage: bool,
-    user_log: &UserLog,
-) -> Result<DepRelationship, SolveError> {
+    backend: TargetBackend,
+    warnings: &mut Vec<PackageWarning>,
+) -> Result<PackageRelations, PackageResolutionError> {
     info!("Starting dependency resolution");
 
-    let mut res = solve_only(modules, packages, enable_coverage, user_log)?;
-    verify(&res, packages, user_log)?;
-    res.realizable_supported_targets = compute_realizable_supported_targets(&res, packages);
+    let mut res = solve_only(modules, packages, enable_coverage, backend, warnings)?;
+    res.unsupported_targets = verify_and_compute_support(
+        &res,
+        packages,
+        modules.input_module_ids(),
+        backend,
+        warnings,
+    )?;
 
     info!("Dependency resolution completed successfully");
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DiscoveryConfig, discover_synced_project, model::TargetKind};
+    use moonutil::{
+        manifest::read_module_desc_file_in_dir,
+        resolution::{DirSyncResult, ModuleSource},
+    };
+
+    #[test]
+    #[allow(clippy::disallowed_methods)] // Discovery supplies the solver's declarations.
+    fn warnings_remain_available_on_success_and_validation_failure() -> anyhow::Result<()> {
+        for invalid in [false, true] {
+            let dir = tempfile::tempdir()?;
+            std::fs::write(dir.path().join("moon.mod"), "name = \"test/warnings\"\n")?;
+            let mut app = String::from(
+                "import { \"test/warnings/entry\" }\n\
+                 import { \"test/warnings/other/app\" @app } for \"test\"\n",
+            );
+            if invalid {
+                app.push_str("import { \"test/warnings/other/app\" @entry }\n");
+            }
+            for (path, manifest) in [
+                ("app", app.as_str()),
+                (
+                    "entry",
+                    "pkgtype(kind: \"executable\")\nexperimental = true\n",
+                ),
+                ("other/app", ""),
+            ] {
+                let root = dir.path().join(path);
+                std::fs::create_dir_all(&root)?;
+                std::fs::write(root.join("moon.pkg"), manifest)?;
+            }
+            let module = read_module_desc_file_in_dir(dir.path())?;
+            let source = ModuleSource::from_local_module(&module, dir.path())?;
+            let (module_graph, mid) = ModuleDependencyGraph::only_one_module(source, module);
+            let mut module_dirs = DirSyncResult::new();
+            module_dirs.insert(mid, dir.path().to_owned());
+            let project = discover_synced_project(
+                &DiscoveryConfig::default(),
+                (module_graph, module_dirs),
+                None,
+                &mut Vec::new(),
+            )?;
+            // Resolution only needs declarations, even when producing located warnings.
+            dir.close()?;
+
+            let mut warnings = Vec::new();
+            let result = resolve_packages(
+                &project.module_graph,
+                &project.pkg_dirs,
+                false,
+                TargetBackend::Js,
+                &mut warnings,
+            );
+            if invalid {
+                assert!(matches!(result, Err(PackageResolutionError::Multiple(_))));
+            } else {
+                result?;
+            }
+            let [
+                PackageWarning::ImplicitBlackboxAlias {
+                    importer,
+                    dependency,
+                    span: Some(span),
+                },
+                PackageWarning::ExecutableDependency {
+                    importer: executable_importer,
+                    dependency: executable_dependency,
+                    import_kind: TargetKind::Source,
+                },
+                PackageWarning::ExperimentalDependency {
+                    importer: experimental_importer,
+                    dependency: experimental_dependency,
+                },
+            ] = warnings.as_slice()
+            else {
+                panic!("unexpected warnings: {warnings:?}");
+            };
+            assert_eq!(
+                project.pkg_dirs.fqn(*importer).to_string(),
+                "test/warnings/app"
+            );
+            assert_eq!(
+                project.pkg_dirs.fqn(*dependency).to_string(),
+                "test/warnings/other/app"
+            );
+            assert_eq!(&app[span.bytes.clone()], "@app");
+            assert_eq!(executable_importer, importer);
+            assert_eq!(experimental_importer, importer);
+            assert_eq!(
+                project.pkg_dirs.fqn(*executable_dependency).to_string(),
+                "test/warnings/entry"
+            );
+            assert_eq!(experimental_dependency, executable_dependency);
+        }
+        Ok(())
+    }
 }

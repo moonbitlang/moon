@@ -1,29 +1,28 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! Runtime-facing `moonbitlang/async` import adapter.
+//! Backend-neutral `moonbitlang/async` import definitions and ABI validation.
 //!
-//! This layer owns the canonical wasm import list, decodes wasm ABI values from
-//! callback arguments, acquires guest memory, sets return values, and reports
-//! traps. Callback implementations are written against `ImportContext` so the
-//! host behavior stays separate from runtime-specific memory access.
-//! Ported native-stub behavior belongs in `async_sys`; shared runtime state
-//! belongs in `async_host`.
+//! This layer owns the canonical import list and typed registrations. Backend
+//! adapters decode arguments, acquire guest memory, convert results and traps.
+//! Implementations use `ImportContext` independently of the selected engine.
+//! Host Domains own operation semantics and delegate mechanisms to their OS
+//! modules. Upstream source tracking is independent of the import registry.
 
 mod c_buffer;
 mod context;
@@ -47,27 +46,10 @@ mod thread_pool;
 mod time;
 mod tls;
 
-use std::any::Any;
-use std::sync::Arc;
+pub(crate) const MOONBIT_ASYNC_MODULE: &str = "moonbitlang/async";
+pub(crate) use registry::register;
 
-use crate::async_host::AsyncHost;
-use crate::async_policy::AsyncPolicy;
-
-pub(crate) use registry::MOONBIT_ASYNC_MODULE;
-
-pub(crate) fn init_env<'s>(
-    obj: v8::Local<'s, v8::Object>,
-    scope: &mut v8::PinScope<'s, '_>,
-    dtors: &mut Vec<Box<dyn Any>>,
-    policy: Arc<AsyncPolicy>,
-) {
-    let context = Box::new(context::AsyncContext::new(
-        scope,
-        obj,
-        AsyncHost::new(policy),
-    ));
-    let context_ptr = &*context as *const context::AsyncContext;
-    dtors.push(context);
-
-    registry::register_imports(obj, scope, context_ptr);
-}
+#[cfg(test)]
+pub(crate) use os_error::{
+    COMPAT_SYMBOLS as OS_ERROR_COMPAT_SYMBOLS, PORTED_SYMBOLS as OS_ERROR_PORTED_SYMBOLS,
+};

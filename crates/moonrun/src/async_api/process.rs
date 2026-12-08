@@ -1,184 +1,221 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-#[cfg(unix)]
-use std::ffi::OsString;
-#[cfg(unix)]
-use std::os::fd::AsRawFd;
+#[cfg(target_os = "linux")]
+use crate::async_host::AsyncHostError;
+use crate::async_host::AsyncHostResult;
 #[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
-
-use crate::async_host::{
-    AsyncHostError, AsyncHostResult, GuestMemory, INVALID_HOST_HANDLE, read_u16,
-};
-use crate::async_sys::process;
+use crate::async_host::read_u16;
+use crate::guest_memory::GuestMemory;
 
 use super::context::ImportContext;
+use super::os_string::read_guest as read_guest_os_string;
 use super::provenance::ported_imports;
 
 ported_imports! {
 #[ported(source = "src/process/unix.c", original = "moonbitlang_async_get_curr_env")]
 #[cfg(unix)]
-pub(super) fn get_curr_env(context: &mut ImportContext<'_, '_, '_>) -> u64 {
-    let env = if context.host.policy().has_env_policy() {
-        context
-            .host
-            .policy()
-            .env_vars()
-            .into_iter()
-            .map(|(key, value)| Some(OsString::from(format!("{key}={value}"))))
-            .collect()
-    } else {
-        current_unix_env()
-    };
-    context.host.insert_process_env(env)
+pub(super) fn get_curr_env(context: &mut ImportContext<'_>) -> u64 {
+    context.host.process_inputs().capture_legacy_env()
 }
 
 #[ported(source = "src/process/windows.c", original = "moonbitlang_async_get_curr_env")]
 #[cfg(windows)]
-pub(super) fn get_curr_env(context: &mut ImportContext<'_, '_, '_>) -> AsyncHostResult<u64> {
-    let env = if context.host.policy().has_env_policy() {
-        let mut block = Vec::new();
-        for (key, value) in context.host.policy().env_vars() {
-            block.extend(format!("{key}={value}").encode_utf16());
-            block.push(0);
-        }
-        if block.is_empty() {
-            block.push(0);
-        }
-        block.push(0);
-        block
-    } else {
-        current_windows_env()?
-    };
-    Ok(context.host.insert_process_env(env))
+pub(super) fn get_curr_env(context: &mut ImportContext<'_>) -> AsyncHostResult<u64> {
+    Ok(context.host.process_inputs().capture_legacy_env())
 }
 
 #[ported(source = "src/process/unix.c", original = "moonbitlang_async_env_block_length")]
 #[cfg(unix)]
 pub(super) fn env_block_length(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     env: u64,
-) -> AsyncHostResult<i32> {
-    context.host.process_env_length(env)
+) -> AsyncHostResult<u32> {
+    context.host.process_inputs().legacy_env_length(env)
 }
 
 #[ported(source = "src/process/windows.c", original = "moonbitlang_async_env_block_length")]
 #[cfg(windows)]
 pub(super) fn env_block_length(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     env: u64,
-) -> AsyncHostResult<i32> {
-    context.host.process_env_length(env)
+) -> AsyncHostResult<u32> {
+    context.host.process_inputs().legacy_env_length(env)
 }
 
 #[ported(source = "src/process/unix.c", original = "moonbitlang_async_allocate_env_block")]
 #[cfg(unix)]
 pub(super) fn allocate_env_block(
-    context: &mut ImportContext<'_, '_, '_>,
-    size: i32,
+    context: &mut ImportContext<'_>,
+    size: u32,
 ) -> AsyncHostResult<u64> {
-    let size = usize::try_from(size).map_err(|_| AsyncHostError::Fault)?;
-    Ok(context.host.insert_process_env(vec![None; size]))
+    context.host.process_inputs().allocate_legacy_env(size)
 }
 
 #[ported(source = "src/process/windows.c", original = "moonbitlang_async_allocate_env_block")]
 #[cfg(windows)]
 pub(super) fn allocate_env_block(
-    context: &mut ImportContext<'_, '_, '_>,
-    size: i32,
+    context: &mut ImportContext<'_>,
+    size: u32,
 ) -> AsyncHostResult<u64> {
-    let size = usize::try_from(size).map_err(|_| AsyncHostError::Fault)?;
-    let size = size.checked_add(1).ok_or(AsyncHostError::Fault)?;
-    Ok(context.host.insert_process_env(vec![0; size]))
+    context.host.process_inputs().allocate_legacy_env(size)
 }
 
-// Deprecated. We'll remove it later.
-pub(super) fn free_env(_context: &mut ImportContext<'_, '_, '_>, _env: u64) -> AsyncHostResult<()> {
+#[compat(
+    source = "src/process/wasm.mbt",
+    original = "process/free_env",
+    upstream_pr = 511,
+    replacement = "spawn ownership transfer",
+    no_op = true
+)]
+pub(super) fn free_env(_context: &mut ImportContext<'_>, _env: u64) -> AsyncHostResult<()> {
     Ok(())
 }
 
+#[compat(
+    source = "src/process/wasm.mbt",
+    original = "process/free_argv",
+    upstream_pr = 511,
+    replacement = "spawn ownership transfer",
+    no_op = true
+)]
 #[cfg(unix)]
-// Deprecated. We'll remove it later.
-pub(super) fn free_argv(_context: &mut ImportContext<'_, '_, '_>, _argv: u64) -> AsyncHostResult<()> {
+pub(super) fn free_argv(_context: &mut ImportContext<'_>, _argv: u64) -> AsyncHostResult<()> {
     Ok(())
 }
 
 #[ported(source = "src/process/unix.c", original = "moonbitlang_async_write_env_block")]
 #[cfg(unix)]
 pub(super) fn write_env_block(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     dst: u64,
     src: u64,
 ) -> AsyncHostResult<()> {
-    context.host.transfer_process_env_block(dst, src)
+    context.host.process_inputs().transfer_legacy_env(dst, src)
 }
 
 #[ported(source = "src/process/windows.c", original = "moonbitlang_async_write_env_block")]
 #[cfg(windows)]
 pub(super) fn write_env_block(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     dst: u64,
     src: u64,
 ) -> AsyncHostResult<()> {
-    context.host.transfer_process_env_block(dst, src)
+    context.host.process_inputs().transfer_legacy_env(dst, src)
 }
 
 #[ported(source = "src/process/unix.c", original = "moonbitlang_async_env_block_add_entry")]
 #[cfg(unix)]
 pub(super) fn env_block_add_entry(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     env: u64,
-    index: i32,
-    key: i32,
-    key_len: i32,
-    value: i32,
-    value_len: i32,
+    index: u32,
+    key: u32,
+    key_len: u32,
+    value: u32,
+    value_len: u32,
 ) -> AsyncHostResult<()> {
-    let entry = unix_env_entry(context, key, key_len, value, value_len)?;
-    context.host.process_env_add_entry(env, index, entry)
+    let key = read_guest_os_string(context, key, key_len)?;
+    let value = read_guest_os_string(context, value, value_len)?;
+    context.host.process_inputs().add_legacy_env(env, index, key, value)
 }
 
 #[ported(source = "src/process/windows.c", original = "moonbitlang_async_env_block_add_entry")]
 #[cfg(windows)]
 pub(super) fn env_block_add_entry(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     env: u64,
-    offset: i32,
-    key: i32,
-    key_len: i32,
-    value: i32,
-    value_len: i32,
+    offset: u32,
+    key: u32,
+    key_len: u32,
+    value: u32,
+    value_len: u32,
 ) -> AsyncHostResult<()> {
     let key = read_guest_u16(context, key, key_len)?;
     let value = read_guest_u16(context, value, value_len)?;
     context
-        .host
-        .process_env_add_entry(env, offset, &key, &value)
+        .host.process_inputs()
+        .add_legacy_env(env, offset, &key, &value)
+}
+
+#[ported(source = "src/process/wasm.mbt", original = "process/make_env")]
+#[cfg(unix)]
+pub(super) fn make_env(
+    context: &mut ImportContext<'_>,
+    inherit_env: i32,
+) -> AsyncHostResult<u64> {
+    Ok(context.host.process_inputs().make_env(inherit_env != 0))
+}
+
+#[ported(source = "src/process/wasm.mbt", original = "process/make_env")]
+#[cfg(windows)]
+pub(super) fn make_env(
+    context: &mut ImportContext<'_>,
+    inherit_env: i32,
+) -> AsyncHostResult<u64> {
+    Ok(context.host.process_inputs().make_env(inherit_env != 0))
+}
+
+#[ported(
+    source = "src/process/unix.c",
+    original = "moonbitlang_async_env_block_add_entry"
+)]
+#[cfg(unix)]
+pub(super) fn env_add_entry(
+    context: &mut ImportContext<'_>,
+    env: u64,
+    key: u32,
+    key_len: u32,
+    value: u32,
+    value_len: u32,
+) -> AsyncHostResult<()> {
+    let key = read_guest_os_string(context, key, key_len)?;
+    let value = read_guest_os_string(context, value, value_len)?;
+    context.host.process_inputs().add_env(env, key, value)
+}
+
+#[ported(
+    source = "src/process/windows.c",
+    original = "moonbitlang_async_env_block_add_entry"
+)]
+#[cfg(windows)]
+pub(super) fn env_add_entry(
+    context: &mut ImportContext<'_>,
+    env: u64,
+    key: u32,
+    key_len: u32,
+    value: u32,
+    value_len: u32,
+) -> AsyncHostResult<()> {
+    let key = read_guest_os_string(context, key, key_len)?;
+    let value = read_guest_os_string(context, value, value_len)?;
+    context
+        .host.process_inputs()
+        .add_env(env, key, value)
 }
 
 #[ported(source = "src/process/unix.c", original = "moonbitlang_async_make_argv_array")]
 #[cfg(unix)]
 pub(super) fn make_argv_array_unix(
-    context: &mut ImportContext<'_, '_, '_>,
-    len: i32,
+    context: &mut ImportContext<'_>,
+    len: u32,
 ) -> AsyncHostResult<u64> {
-    context.host.insert_process_argv(len)
+    context.host.process_inputs().allocate_argv(len)
 }
 
 #[ported(
@@ -187,78 +224,45 @@ pub(super) fn make_argv_array_unix(
 )]
 #[cfg(unix)]
 pub(super) fn argv_array_add_encoded_entry_unix(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     argv: u64,
-    index: i32,
-    arg: i32,
-    arg_len: i32,
+    index: u32,
+    arg: u32,
+    arg_len: u32,
 ) -> AsyncHostResult<()> {
     let arg = read_guest_os_string(context, arg, arg_len)?;
-    context.host.process_argv_add_entry(argv, index, arg)
+    context.host.process_inputs().add_argv(argv, index, arg)
 }
 
 #[ported(source = "src/process/unix.c", original = "moonbitlang_async_argv_array_add_entry")]
 #[cfg(unix)]
 pub(super) fn argv_array_add_entry_unix(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     argv: u64,
-    index: i32,
-    arg: i32,
-    arg_len: i32,
+    index: u32,
+    arg: u32,
+    arg_len: u32,
 ) -> AsyncHostResult<()> {
     let arg = read_guest_os_string(context, arg, arg_len)?;
-    context.host.process_argv_add_entry(argv, index, arg)
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-pub(super) fn open_pid_handle(
-    context: &mut ImportContext<'_, '_, '_>,
-    pid: i32,
-) -> AsyncHostResult<u64> {
-    let handle = context
-        .host
-        .with_owned_child_pid(pid, || Ok(context.host.invalid_fd()))?;
-    // The invalid handle selects the kqueue fallback rather than reporting an
-    // error. Match the native C implementation by clearing any stale errno.
-    context.host.set_errno(0);
-    Ok(handle)
+    context.host.process_inputs().add_argv(argv, index, arg)
 }
 
 #[ported(
     source = "src/internal/event_loop/process.c",
     original = "moonbitlang_async_open_pid_handle"
 )]
-#[cfg(target_os = "linux")]
 pub(super) fn open_pid_handle(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     pid: i32,
 ) -> AsyncHostResult<u64> {
-    let handle = context.host.with_owned_child_pid(pid, || {
-        match process::open_pid_handle(pid) {
-            Ok(handle) => Ok(Some(handle)),
-            Err(error) if process::pidfd_open_is_unsupported(error) => Ok(None),
-            Err(error) => Err(error),
-        }
-    })?;
-    match handle {
-        Some(handle) => Ok(context.host.insert_host_process_handle(handle, pid)),
-        None => Ok(context.host.invalid_fd()),
+    let result = context.host.open_process_handle(pid);
+    // Preserve the existing Linux ABI fallback without recording the pidfd
+    // error. Other successful PID-only targets clear errno in AsyncHost.
+    #[cfg(target_os = "linux")]
+    if matches!(result, Err(AsyncHostError::Native(errno)) if errno == libc::ENOSYS || errno == libc::EPERM) {
+        return Ok(context.host.invalid_fd());
     }
-}
-
-#[ported(
-    source = "src/internal/event_loop/process.c",
-    original = "moonbitlang_async_open_pid_handle"
-)]
-#[cfg(windows)]
-pub(super) fn open_pid_handle(
-    context: &mut ImportContext<'_, '_, '_>,
-    pid: i32,
-) -> AsyncHostResult<u64> {
-    let handle = context
-        .host
-        .with_owned_child_pid(pid, || process::open_pid_handle(pid))?;
-    Ok(context.host.insert_host_process_handle(handle, pid))
+    result
 }
 
 #[ported(
@@ -266,52 +270,14 @@ pub(super) fn open_pid_handle(
     original = "moonbitlang_async_get_process_result"
 )]
 pub(super) fn get_process_result(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     handle: u64,
     pid: i32,
-    out: i32,
+    out: u32,
 ) -> i32 {
-    let result = (|| {
-        let handle_id = if handle == INVALID_HOST_HANDLE || handle == context.host.invalid_fd() {
-            None
-        } else {
-            Some(handle)
-        };
-        #[cfg(unix)]
-        let raw_handle = handle_id
-            .map(|handle| {
-                context
-                    .host
-                    .with_resource(handle, |resource| Ok(resource.as_fd()?.as_raw_fd()))
-            })
-            .transpose()?;
-        #[cfg(windows)]
-        let raw_handle = handle_id
-            .map(|handle| {
-                context.host.with_resource(handle, |resource| {
-                    Ok(resource.as_handle()?.as_raw_handle())
-                })
-            })
-            .transpose()?;
-        #[cfg(unix)]
-        let code = context.host.finish_owned_child(pid, handle_id, || {
-            process::get_process_result(raw_handle, pid)
-        })?;
-        #[cfg(windows)]
-        let code = {
-            let handle_id = handle_id.ok_or(AsyncHostError::Badf)?;
-            let raw_handle = raw_handle.ok_or(AsyncHostError::Badf)?;
-            context.host.finish_process_handle(pid, handle_id, || {
-                if context.host.policy().has_process_policy()
-                    && process::process_id_from_handle(raw_handle)? != pid
-                {
-                    return Err(AsyncHostError::PermissionDenied);
-                }
-                process::get_process_result(Some(raw_handle), pid)
-            })?
-        };
-        context.with_memory_mut(|memory| memory.write_exact(out, &code.to_le_bytes()))
-    })();
+    let result = context.host.read_process_exit(handle, pid, |code| {
+        context.with_memory_mut(|memory| Ok(memory.write_exact(out, &code.to_le_bytes())?))
+    });
     match result {
         Ok(()) => 0,
         Err(error) => {
@@ -327,14 +293,11 @@ pub(super) fn get_process_result(
 )]
 #[cfg(unix)]
 pub(super) fn terminate(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     pid: i32,
     signal: i32,
 ) -> AsyncHostResult<()> {
-    context.host.with_owned_child_pid(pid, || {
-        let _ = process::terminate_process(pid, signal);
-        Ok(())
-    })
+    context.host.process().terminate(pid, signal)
 }
 
 #[ported(
@@ -343,14 +306,11 @@ pub(super) fn terminate(
 )]
 #[cfg(windows)]
 pub(super) fn terminate(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     pid: i32,
     signal: i32,
 ) -> AsyncHostResult<()> {
-    context.host.with_owned_child_pid(pid, || {
-        let _ = process::terminate_process(pid, signal);
-        Ok(())
-    })
+    context.host.process().terminate(pid, signal)
 }
 
 #[ported(
@@ -358,11 +318,8 @@ pub(super) fn terminate(
     original = "moonbitlang_async_kill_process"
 )]
 #[cfg(unix)]
-pub(super) fn kill(context: &mut ImportContext<'_, '_, '_>, pid: i32) -> AsyncHostResult<()> {
-    context.host.with_owned_child_pid(pid, || {
-        let _ = process::kill_process(pid);
-        Ok(())
-    })
+pub(super) fn kill(context: &mut ImportContext<'_>, pid: i32) -> AsyncHostResult<()> {
+    context.host.process().kill(pid)
 }
 
 #[ported(
@@ -370,119 +327,16 @@ pub(super) fn kill(context: &mut ImportContext<'_, '_, '_>, pid: i32) -> AsyncHo
     original = "moonbitlang_async_kill_process"
 )]
 #[cfg(windows)]
-pub(super) fn kill(context: &mut ImportContext<'_, '_, '_>, pid: i32) -> AsyncHostResult<()> {
-    context.host.with_owned_child_pid(pid, || {
-        let _ = process::kill_process(pid);
-        Ok(())
-    })
+pub(super) fn kill(context: &mut ImportContext<'_>, pid: i32) -> AsyncHostResult<()> {
+    context.host.process().kill(pid)
 }
-}
-
-#[cfg(unix)]
-fn current_unix_env() -> Vec<Option<OsString>> {
-    use std::ffi::CStr;
-    use std::os::unix::ffi::OsStringExt;
-
-    unsafe extern "C" {
-        static mut environ: *mut *mut libc::c_char;
-    }
-
-    let mut entries = Vec::new();
-    let mut cursor = unsafe { environ };
-    while !cursor.is_null() {
-        let entry = unsafe { *cursor };
-        if entry.is_null() {
-            break;
-        }
-        entries.push(Some(OsString::from_vec(
-            unsafe { CStr::from_ptr(entry) }.to_bytes().to_vec(),
-        )));
-        cursor = unsafe { cursor.add(1) };
-    }
-    entries
-}
-
-#[cfg(windows)]
-fn current_windows_env() -> AsyncHostResult<Vec<u16>> {
-    use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::System::Environment::{
-        FreeEnvironmentStringsW, GetEnvironmentStringsW,
-    };
-
-    let block = unsafe { GetEnvironmentStringsW() };
-    if block.is_null() {
-        return Err(AsyncHostError::Native(unsafe { GetLastError() } as i32));
-    }
-
-    let mut entries = Vec::new();
-    let mut cursor = block;
-    loop {
-        let mut len = 0usize;
-        while unsafe { *cursor.add(len) } != 0 {
-            len += 1;
-        }
-        if len == 0 {
-            break;
-        }
-        if unsafe { *cursor } != b'=' as u16 {
-            let entry = unsafe { std::slice::from_raw_parts(cursor, len) };
-            entries.extend_from_slice(entry);
-            entries.push(0);
-        }
-        cursor = unsafe { cursor.add(len + 1) };
-    }
-    unsafe {
-        FreeEnvironmentStringsW(block);
-    }
-
-    if entries.is_empty() {
-        entries.push(0);
-    }
-    entries.push(0);
-    Ok(entries)
-}
-
-#[cfg(unix)]
-fn unix_env_entry(
-    context: &mut ImportContext<'_, '_, '_>,
-    key: i32,
-    key_len: i32,
-    value: i32,
-    value_len: i32,
-) -> AsyncHostResult<OsString> {
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
-
-    let key = read_guest_os_string(context, key, key_len)?;
-    let value = read_guest_os_string(context, value, value_len)?;
-    let mut entry = key.as_os_str().as_bytes().to_vec();
-    entry.push(b'=');
-    entry.extend_from_slice(value.as_os_str().as_bytes());
-    Ok(OsString::from_vec(entry))
-}
-
-#[cfg(unix)]
-fn read_guest_os_string(
-    context: &mut ImportContext<'_, '_, '_>,
-    ptr: i32,
-    len: i32,
-) -> AsyncHostResult<OsString> {
-    context.with_memory_mut(|memory| {
-        let units = read_u16(memory, ptr, len)?;
-
-        use std::os::unix::ffi::OsStringExt;
-
-        let value = char::decode_utf16(units)
-            .map(Result::unwrap)
-            .collect::<String>();
-        Ok(OsString::from_vec(value.into_bytes()))
-    })
 }
 
 #[cfg(windows)]
 fn read_guest_u16(
-    context: &mut ImportContext<'_, '_, '_>,
-    ptr: i32,
-    len: i32,
+    context: &mut ImportContext<'_>,
+    ptr: u32,
+    len: u32,
 ) -> AsyncHostResult<Vec<u16>> {
     context.with_memory_mut(|memory| read_u16(memory, ptr, len))
 }

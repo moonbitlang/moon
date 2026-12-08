@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -21,12 +21,10 @@ use super::*;
 #[test]
 fn test_bad_version() {
     let dir = TestDir::new("general.in");
-    let content = std::fs::read_to_string(dir.join("moon.mod.json")).unwrap();
-    let mut moon_mod: MoonModJSON = serde_json::from_str(&content).unwrap();
-    moon_mod.version = Some("0.0".to_string());
+    let content = std::fs::read_to_string(dir.join("moon.mod")).unwrap();
     std::fs::write(
-        dir.join("moon.mod.json"),
-        serde_json::to_string(&moon_mod).unwrap(),
+        dir.join("moon.mod"),
+        content.replace(r#"version = "0.1.0""#, r#"version = "0.0""#),
     )
     .unwrap();
 
@@ -68,13 +66,21 @@ fn test_supported_backends_in_pkg_json() {
 #[test]
 fn test_native_stub_in_pkg_json() {
     let dir = TestDir::new("native_stub.in");
+    // These snapshots assert raw stdout order across test executables.
+    let test_args = [
+        "test",
+        "--target",
+        "native",
+        "--sort-input",
+        "--no-parallelize",
+    ];
 
     let native_1 = dir.join("native_1.in");
     let native_2 = dir.join("native_2.in");
     let native_3 = dir.join("native_3.in");
 
     check(
-        get_stdout(&native_1, ["test", "--target", "native", "--sort-input"]),
+        get_stdout(&native_1, test_args),
         expect![[r#"
             Hello world from native_1/lib/stub.c!!!
             Total tests: 1, passed: 1, failed: 0.
@@ -88,11 +94,12 @@ fn test_native_stub_in_pkg_json() {
     );
 
     check(
-        get_stdout(&native_2, ["test", "--target", "native", "--sort-input"]),
+        get_stdout(&native_2, test_args),
         expect![[r#"
             Hello world from native_1/lib/stub.c!!!
+            Hello world from native_1/lib/stub.c!!!
             Hello world from native_2/libb/stub.c!!!
-            Total tests: 1, passed: 1, failed: 0.
+            Total tests: 2, passed: 2, failed: 0.
         "#]],
     );
     check(
@@ -103,12 +110,15 @@ fn test_native_stub_in_pkg_json() {
     );
 
     check(
-        get_stdout(&native_3, ["test", "--target", "native", "--sort-input"]),
+        get_stdout(&native_3, test_args),
         expect![[r#"
+            Hello world from native_1/lib/stub.c!!!
+            Hello world from native_1/lib/stub.c!!!
+            Hello world from native_2/libb/stub.c!!!
             Hello world from native_1/lib/stub.c!!!
             Hello world from native_2/libb/stub.c!!!
             Hello world from native_3/libbb/stub.c!!!
-            Total tests: 1, passed: 1, failed: 0.
+            Total tests: 3, passed: 3, failed: 0.
         "#]],
     );
     check(

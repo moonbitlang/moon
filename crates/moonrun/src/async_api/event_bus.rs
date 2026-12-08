@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -20,7 +20,7 @@ use crate::async_host::AsyncHostResult;
 
 use super::context::ImportContext;
 #[cfg(test)]
-use super::provenance::{PortedImport, SourceLocation, SourceRoot};
+use super::provenance::{CompatImport, PortedImport, SourceLocation, SourceRoot};
 
 #[cfg(all(test, target_os = "linux"))]
 const EVENT_BUS_SOURCE: &str = "src/internal/event_loop/epoll.c";
@@ -55,7 +55,7 @@ pub(super) const PORTED_IMPORTS: &[PortedImport] = &[
     ),
     ported_from(
         EVENT_BUS_SOURCES,
-        "register",
+        "try_register",
         "moonbitlang_async_event_bus_register",
     ),
     #[cfg(target_os = "macos")]
@@ -106,6 +106,18 @@ pub(super) const PORTED_IMPORTS: &[PortedImport] = &[
 ];
 
 #[cfg(test)]
+pub(super) const COMPAT_IMPORTS: &[CompatImport] = &[CompatImport {
+    rust_module: module_path!(),
+    rust_symbol: "register_legacy",
+    original_symbol: "event_bus/register",
+    historical_source: "src/internal/event_loop/event_bus.wasm.mbt",
+    upstream_pr: 548,
+    replacement: "event_bus/try_register",
+    no_op: false,
+    api_only: true,
+}];
+
+#[cfg(test)]
 const fn ported_from(
     sources: &'static [SourceLocation],
     rust_symbol: &'static str,
@@ -119,25 +131,48 @@ const fn ported_from(
     }
 }
 
-pub(super) fn create(context: &mut ImportContext<'_, '_, '_>) -> AsyncHostResult<u64> {
+pub(super) fn create(context: &mut ImportContext<'_>) -> AsyncHostResult<u64> {
     context.host.poll_create()
 }
 
-pub(super) fn destroy(context: &mut ImportContext<'_, '_, '_>, bus: u64) -> AsyncHostResult<()> {
+pub(super) fn destroy(context: &mut ImportContext<'_>, bus: u64) -> AsyncHostResult<()> {
     context.host.poll_destroy(bus)
 }
 
-pub(super) fn register(
-    context: &mut ImportContext<'_, '_, '_>,
+pub(super) fn try_register(
+    context: &mut ImportContext<'_>,
     bus: u64,
     fd: u64,
     read_only: i32,
 ) -> i32 {
-    poll_errno_result(context, context.host.poll_register(bus, fd, read_only != 0))
+    match context.host.poll_register(bus, fd, read_only != 0) {
+        Ok(result) => result,
+        Err(error) => {
+            context.host.record_error(error);
+            -1
+        }
+    }
+}
+
+// Older Wasm guests interpret every nonnegative result as successful
+// registration. Keep their 0/-1 contract separate from the tri-state import.
+pub(super) fn register_legacy(
+    context: &mut ImportContext<'_>,
+    bus: u64,
+    fd: u64,
+    read_only: i32,
+) -> i32 {
+    match context.host.poll_register_legacy(bus, fd, read_only != 0) {
+        Ok(()) => 0,
+        Err(error) => {
+            context.host.record_error(error);
+            -1
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn register_pid(context: &mut ImportContext<'_, '_, '_>, bus: u64, pid: i32) -> i32 {
+pub(super) fn register_pid(context: &mut ImportContext<'_>, bus: u64, pid: i32) -> i32 {
     match context.host.poll_register_pid(bus, pid) {
         Ok(result) => result,
         Err(error) => {
@@ -147,8 +182,11 @@ pub(super) fn register_pid(context: &mut ImportContext<'_, '_, '_>, bus: u64, pi
     }
 }
 
-pub(super) fn wait(context: &mut ImportContext<'_, '_, '_>, bus: u64, timeout_ms: i32) -> i32 {
-    match context.host.poll_wait(bus, timeout_ms) {
+pub(super) fn wait(context: &mut ImportContext<'_>, bus: u64, timeout_ms: i32) -> i32 {
+    match context
+        .host
+        .poll_wait(bus, timeout_ms, context.termination_request)
+    {
         Ok(n) => n,
         Err(error) => {
             context.host.record_error(error);
@@ -158,58 +196,36 @@ pub(super) fn wait(context: &mut ImportContext<'_, '_, '_>, bus: u64, timeout_ms
 }
 
 pub(super) fn get_event(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     bus: u64,
-    index: i32,
+    index: u32,
 ) -> AsyncHostResult<u64> {
     context.host.poll_get_event(bus, index)
 }
 
-pub(super) fn event_fd(
-    context: &mut ImportContext<'_, '_, '_>,
-    event: u64,
-) -> AsyncHostResult<u64> {
+pub(super) fn event_fd(context: &mut ImportContext<'_>, event: u64) -> AsyncHostResult<u64> {
     context.host.poll_event_fd(event)
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn event_pid(
-    context: &mut ImportContext<'_, '_, '_>,
-    event: u64,
-) -> AsyncHostResult<i32> {
+pub(super) fn event_pid(context: &mut ImportContext<'_>, event: u64) -> AsyncHostResult<i32> {
     context.host.poll_event_pid(event)
 }
 
 #[cfg(unix)]
-pub(super) fn event_events(
-    context: &mut ImportContext<'_, '_, '_>,
-    event: u64,
-) -> AsyncHostResult<i32> {
+pub(super) fn event_events(context: &mut ImportContext<'_>, event: u64) -> AsyncHostResult<i32> {
     context.host.poll_event_events(event)
 }
 
 #[cfg(windows)]
-pub(super) fn event_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
-    event: u64,
-) -> AsyncHostResult<u64> {
+pub(super) fn event_io_result(context: &mut ImportContext<'_>, event: u64) -> AsyncHostResult<u64> {
     context.host.poll_event_io_result(event)
 }
 
 #[cfg(windows)]
 pub(super) fn event_bytes_transferred(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     event: u64,
-) -> AsyncHostResult<i32> {
+) -> AsyncHostResult<u32> {
     context.host.poll_event_bytes_transferred(event)
-}
-
-fn poll_errno_result(context: &ImportContext<'_, '_, '_>, result: AsyncHostResult<()>) -> i32 {
-    match result {
-        Ok(()) => 0,
-        Err(error) => {
-            context.host.record_error(error);
-            -1
-        }
-    }
 }

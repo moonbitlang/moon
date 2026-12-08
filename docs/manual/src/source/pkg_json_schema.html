@@ -42,15 +42,21 @@
   "description": "A package of MoonBit language",
   "type": "object",
   "properties": {
-    "bin-name": {
-      "type": [
-        "string",
-        "null"
+    "allow-experimental-packages": {
+      "description": "Acknowledge all experimental dependencies, or only the listed full package names.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/AllowExperimentalPackages"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
-    "bin-target": {
+    "experimental": {
+      "description": "Mark this package as experimental, warning packages that depend on it.",
       "type": [
-        "string",
+        "boolean",
         "null"
       ]
     },
@@ -106,12 +112,6 @@
       ],
       "format": "uint32",
       "minimum": 0.0
-    },
-    "name": {
-      "type": [
-        "string",
-        "null"
-      ]
     },
     "native-stub": {
       "type": [
@@ -169,17 +169,6 @@
         }
       ]
     },
-    "sub-package": {
-      "description": "Specify whether this package is a sub package or not",
-      "anyOf": [
-        {
-          "$ref": "#/definitions/SubPackageInMoonPkgJSON"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "supported-targets": {
       "description": "Supported backend set for this package.\n\nThis accepts either expression syntax (for example: `\"js\"` or `\"all-js+wasm-gc\"`) or legacy array syntax.",
       "anyOf": [
@@ -212,13 +201,6 @@
         }
       ]
     },
-    "test-import-all": {
-      "description": "Whether to import all definitions from the package being tested",
-      "type": [
-        "boolean",
-        "null"
-      ]
-    },
     "virtual": {
       "anyOf": [
         {
@@ -249,6 +231,19 @@
     }
   },
   "definitions": {
+    "AllowExperimentalPackages": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
     "BoolOrLink": {
       "anyOf": [
         {
@@ -395,7 +390,7 @@
       ]
     },
     "NativeLinkConfig": {
-      "description": "Native C/C++ compilation and linking configuration for MoonBit packages.\n\nControls how C stub files and main executables are compiled and linked. The build system uses these flags differently depending on compilation mode: normal mode creates static libraries, while TCC mode creates dynamic libraries.",
+      "description": "Native C/C++ compilation and linking configuration for MoonBit packages.\n\nControls how C stub files and main executables are compiled and linked. C stub object files are collected into static archives.",
       "type": "object",
       "properties": {
         "cc": {
@@ -413,7 +408,7 @@
           ]
         },
         "cc-link-flags": {
-          "description": "Linker flags for main executable (also used for stub dynamic libraries in TCC mode)",
+          "description": "Linker flags for the main executable",
           "type": [
             "string",
             "null"
@@ -442,18 +437,11 @@
             "string",
             "null"
           ]
-        },
-        "stub-cc-link-flags": {
-          "description": "Linker flags for C stub linking (only used in TCC mode for dynamic libraries)",
-          "type": [
-            "string",
-            "null"
-          ]
         }
       }
     },
     "PackageKind": {
-      "description": "The kind of a package, declared via `pkgtype(kind: \"...\")` in `moon.pkg`.\n\nThis supersedes the deprecated `is-main` and `link: true` flags: - `library` (the default): a normal library, emits a `.core` consumed by other MoonBit packages. - `executable`: has a `main` and links to a runnable artifact (equivalent to the deprecated `is-main: true`). - `foreign_library`: a non-main library force-linked into a standalone, foreign-consumable artifact (equivalent to the deprecated `link: true`). Not yet supported on the native/LLVM backends.",
+      "description": "The kind of a package, declared via `pkgtype(kind: \"...\")` in `moon.pkg`.\n\nThis supersedes the deprecated `is-main` and `link: true` flags: - `library` (the default): a normal library, emits a `.core` consumed by other MoonBit packages. - `executable`: has a `main` and links to a runnable artifact (equivalent to the deprecated `is-main: true`). - `foreign_library`: a non-main library force-linked into a standalone, foreign-consumable artifact (equivalent to the deprecated `link: true`). The native/LLVM backends build it as a static library.",
       "type": "string",
       "enum": [
         "library",
@@ -498,14 +486,14 @@
                 "null"
               ]
             },
-            "path": {
-              "type": "string"
-            },
-            "sub-package": {
+            "import-all": {
               "type": [
                 "boolean",
                 "null"
               ]
+            },
+            "path": {
+              "type": "string"
             },
             "value": {
               "type": [
@@ -536,6 +524,7 @@
       "type": "string",
       "enum": [
         "auto",
+        "direct",
         "block",
         "table",
         "runtime"
@@ -553,30 +542,6 @@
           }
         }
       ]
-    },
-    "SubPackageInMoonPkgJSON": {
-      "type": "object",
-      "required": [
-        "files"
-      ],
-      "properties": {
-        "files": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "import": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/PkgJSONImport"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      }
     },
     "SupportedTargetsConfig": {
       "anyOf": [

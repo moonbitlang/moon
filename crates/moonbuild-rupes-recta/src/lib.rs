@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -21,17 +21,20 @@
 
     ## Quickstart
 
-    You can find high-level abstractions in modules [`resolve`] and [`compile`],
-    which splits the compilation process in two parts:
+    Dependency and script preparation live in `moonbuild::prepare`, and build
+    orchestration lives in `moonbuild::compile`. RR consumes synchronized
+    modules and exposes the individual compilation stages:
 
-    - [`resolve`] Builds an in-memory representation of all modules and packages
-      that needs to be used during the compile process, as well as the
-      dependency relationship between them. This part is always performed
-      without affected by the user input.
+    - [`resolve`] discovers packages in supplied modules as [`DiscoveredProject`], then
+      resolves the requested target backends. [`resolve::PackageResolution`] retains
+      domain warnings and their declaration context on success and failure. Only
+      a successful attempt produces a [`ResolvedProject`] with complete
+      [`pkg_solve::PackageRelations`] for each requested backend.
 
-    - [`compile`] takes in the resolved environment, and builds a [`n2`] build
-      graph for execution. This part converts the intent of the user into the
-      actual build commands.
+    - [`build_plan`] converts requested artifacts into a semantic Build Plan.
+      After orchestration prepares the required external inputs, [`build_lower`]
+      produces an [`execution_plan::ExecutionPlan`] with concrete actions and
+      declared outputs. Both stages borrow the same [`CompileConfig`].
 
     Of all intents of the user, one is so different from the rest: `moon fmt`.
     The formatter only needs the list of files to run, regardless of whether the
@@ -55,32 +58,26 @@
 
     1. Read the local registry index (usually populated from `mooncakes.io`
        by `moon update`) and resolve the *module* dependency graph
-       (via `mooncake`'s internal resolver).
-    2. Download the required dependency to local cache folders
-       ([`mooncake::pkg::install`]).
+       (`moonbuild::prepare` delegates module resolution to `mooncake`).
+    2. Synchronize the required dependency sources through `mooncake` before
+       entering RR. RR does not depend on the registry or downloader.
     3. Discover packages within modules ([`crate::discover`]). This is different
        from many package managers -- the package distribution unit ("module")
        is different from the compile unit ("package").
-    4. Resolve the *package* dependency graph ([`crate::pkg_solve`]).
+    4. Select the build configuration and resolve its active *package*
+       dependency graph ([`crate::pkg_solve`]).
     5. Get the list of top-level build actions from user input.
-    6. From this list of build actions, resolve the whole abstract build graph
-       that represents the list of actions to be executed
+    6. From this list of requested artifacts, resolve the semantic build graph
        ([`crate::build_plan`]).
-    7. Convert the abstract build graph into the action-level build plan consumed
-       by backend lowering ([`crate::build_action_plan`]).
-    8. Lower the action-level build plan to a concrete graph acceptable by [`n2`]
-       (which is an in-process `ninja` equivalent) ([`crate::build_lower`]).
-    9. Execute the build graph using `n2`.
+    7. Lower the semantic graph into a concrete, executor-neutral action and
+       output graph ([`crate::execution_plan`], via [`crate::build_lower`]).
+    8. Return the Execution Plan to the caller. `moonbuild` owns execution,
+       incremental state, and diagnostic collection; CLI dry-run consumes the
+       plan directly.
 
     Additional information about the build process, project layout, special
     cases, and random quirks of build systems can be found in the repository's
     documentation, at `/docs/dev/reference`.
-
-    ## Alternative design
-
-    An alternative is proposed, but not implemented, with replacing `n2` with
-    a hand-rolled, in-process executor that directly works on the abstract build
-    graph instead of requiring to lower every command beforehand.
 
     ## Logging
 
@@ -101,16 +98,16 @@
 
 #![warn(clippy::unwrap_used)] // We prefer clear panic messages
 
-pub mod build_action_plan;
 pub mod build_lower;
 pub mod build_plan;
 pub mod discover;
+pub mod execution_plan;
 pub mod model;
 pub mod pkg_name;
 pub mod pkg_solve;
 
 // High-level actions
-pub mod compile;
+mod compile;
 pub mod resolve;
 pub mod target_layout;
 
@@ -121,14 +118,11 @@ pub mod fmt;
 pub mod all_pkgs;
 pub mod cond_comp;
 pub mod intent;
-mod mbtx;
 pub mod metadata;
 pub mod prebuild;
 mod special_cases;
 pub mod util;
 
 // Reexports
-pub use compile::{
-    CompileConfig, CompileOutput, StandaloneCompileOutput, compile, compile_standalone,
-};
-pub use resolve::{ResolveConfig, ResolveOutput, resolve_synced_project, sync_dependencies};
+pub use compile::{BuildConfiguration, CompileConfig, RunMode};
+pub use resolve::{DiscoveredProject, DiscoveryConfig, ResolvedProject, discover_synced_project};

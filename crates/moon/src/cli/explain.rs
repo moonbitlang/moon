@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -21,11 +21,12 @@ mod warning_index;
 
 use std::process::{Command, Stdio};
 
+use crate::cli::UniversalFlags;
 use anyhow::{Context, bail};
 use moonutil::error_code_docs::{
     get_all_attribute_docs, get_all_error_code_docs, get_error_code_doc,
 };
-use moonutil::{cli_support::UniversalFlags, toolchain::BINARIES};
+use moonutil::toolchain::BINARIES;
 
 /// Explain compiler diagnostics and language topics.
 #[derive(Debug, clap::Parser)]
@@ -38,7 +39,7 @@ use moonutil::{cli_support::UniversalFlags, toolchain::BINARIES};
     ),
     after_help = "Resources:\n    Docs: https://docs.moonbitlang.com\n    Skills: https://github.com/moonbitlang/skills\n\n    Use `moon explain --diagnostic` to list diagnostic codes and names.\n    Use `moon explain --attribute` to list attributes."
 )]
-pub(crate) struct ExplainSubcommand {
+pub(super) struct ExplainSubcommand {
     /// Explain diagnostics. Without a query, list diagnostic codes and names.
     #[clap(
         long,
@@ -59,7 +60,7 @@ pub(crate) struct ExplainSubcommand {
     pub attribute: Option<String>,
 }
 
-pub(crate) fn run_explain(_cli: &UniversalFlags, cmd: ExplainSubcommand) -> anyhow::Result<i32> {
+pub(super) fn run_explain(_cli: &UniversalFlags, cmd: ExplainSubcommand) -> anyhow::Result<i32> {
     if let Some(query) = cmd.diagnostic.as_deref() {
         return match query {
             "" => list_diagnostics(),

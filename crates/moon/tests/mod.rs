@@ -1,38 +1,40 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 mod support;
 mod test_cases;
 
-use moonbuild_debug::graph::ENV_VAR;
 use std::path::{Path, PathBuf};
 use util::*;
 
 pub(crate) use support::{build_graph, dry_run_utils, process, util};
+
+const TEST_CASES_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_cases");
 
 pub(crate) struct TestDir(moon_test_util::test_dir::TestDir);
 
 impl TestDir {
     // create a new TestDir with the test directory in tests/test_cases/<sub>
     fn new(sub: &str) -> Self {
-        let case_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/test_cases");
         Self(moon_test_util::test_dir::TestDir::from_case_root(
-            case_root, sub, true,
+            TEST_CASES_ROOT,
+            sub,
+            true,
         ))
     }
 
@@ -52,18 +54,115 @@ impl AsRef<Path> for TestDir {
     }
 }
 
-pub fn moon_cmd(dir: &impl AsRef<Path>) -> snapbox::cmd::Command {
-    snapbox::cmd::Command::new(moon_bin())
-        .env("MOON_TOOLCHAIN_ROOT", toolchain_root_for_tests())
-        .env("MOONRUN_OVERRIDE", moonrun_bin())
-        .current_dir(dir)
+pub(crate) struct Fixture {
+    cwd: PathBuf,
+    target_dir: Option<PathBuf>,
+    // Owns the temporary directory for the lifetime of the fixture's commands.
+    _workspace: TestDir,
 }
 
-pub fn moon_process_cmd(dir: &impl AsRef<Path>) -> std::process::Command {
+impl Fixture {
+    /// Share checked-in sources. Only build outputs may be written by the test.
+    fn readonly(sub: &str) -> Self {
+        let workspace = TestDir::new_empty();
+        Self {
+            cwd: Path::new(TEST_CASES_ROOT).join(sub),
+            target_dir: Some(workspace.join("_build")),
+            _workspace: workspace,
+        }
+    }
+
+    /// Copy the sources into a private workspace and let Moon choose its normal build path.
+    fn copied(sub: &str) -> Self {
+        let workspace = TestDir::new(sub);
+        Self {
+            cwd: workspace.as_ref().to_owned(),
+            target_dir: None,
+            _workspace: workspace,
+        }
+    }
+
+    fn join(&self, sub: impl AsRef<Path>) -> PathBuf {
+        self.cwd.join(sub)
+    }
+
+    /// Change the command's working directory while keeping the fixture alive.
+    fn in_subdir(mut self, sub: &str) -> Self {
+        self.cwd.push(sub);
+        self
+    }
+}
+
+/// Working directory and optional build target for the Moon command helpers.
+pub trait TestCommandDir {
+    fn cwd(&self) -> &Path;
+    fn target_dir(&self) -> Option<&Path> {
+        None
+    }
+}
+
+impl<T: AsRef<Path> + ?Sized> TestCommandDir for T {
+    fn cwd(&self) -> &Path {
+        self.as_ref()
+    }
+}
+
+impl TestCommandDir for Fixture {
+    fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+    fn target_dir(&self) -> Option<&Path> {
+        self.target_dir.as_deref()
+    }
+}
+
+fn packages_selector_path(dir: impl AsRef<Path>) -> PathBuf {
+    target_packages_selector_path(dir.as_ref().join("_build"))
+}
+
+fn packages_index_path(dir: impl AsRef<Path>) -> PathBuf {
+    target_packages_index_path(dir.as_ref().join("_build"))
+}
+
+fn scoped_packages_json_path(dir: impl AsRef<Path>, backend: &str, profile: &str) -> PathBuf {
+    target_scoped_packages_json_path(dir.as_ref().join("_build"), backend, profile)
+}
+
+fn target_packages_selector_path(target_dir: impl AsRef<Path>) -> PathBuf {
+    target_dir.as_ref().join("packages.json")
+}
+
+fn target_packages_index_path(target_dir: impl AsRef<Path>) -> PathBuf {
+    target_dir.as_ref().join("index.json")
+}
+
+fn target_scoped_packages_json_path(
+    target_dir: impl AsRef<Path>,
+    backend: &str,
+    profile: &str,
+) -> PathBuf {
+    target_dir
+        .as_ref()
+        .join(format!("{backend}/{profile}/check/packages.json"))
+}
+
+fn standalone_target_dir(dir: impl AsRef<Path>, source_filename: &str) -> PathBuf {
+    dir.as_ref().join("_build").join(source_filename)
+}
+
+pub fn moon_cmd(dir: &impl TestCommandDir) -> snapbox::cmd::Command {
+    snapbox::cmd::Command::from_std(moon_process_cmd(dir))
+}
+
+pub fn moon_process_cmd(dir: &impl TestCommandDir) -> std::process::Command {
     let mut cmd = std::process::Command::new(moon_bin());
     cmd.env("MOON_TOOLCHAIN_ROOT", toolchain_root_for_tests())
         .env("MOONRUN_OVERRIDE", moonrun_bin())
-        .current_dir(dir);
+        .env("MOON_DEP_CACHE", "off")
+        .current_dir(dir.cwd());
+    if let Some(target) = dir.target_dir() {
+        cmd.arg("--target-dir").arg(target);
+    }
     cmd
 }
 
@@ -79,7 +178,7 @@ enum OutputStream {
 
 #[track_caller]
 fn get_output_without_replace(
-    dir: &impl AsRef<std::path::Path>,
+    dir: &impl TestCommandDir,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     envs: impl IntoIterator<Item = (impl AsRef<std::ffi::OsStr>, impl AsRef<std::ffi::OsStr>)>,
     status: ExpectedStatus,
@@ -101,7 +200,7 @@ fn get_output_without_replace(
 
 #[track_caller]
 pub fn get_stdout(
-    dir: &impl AsRef<std::path::Path>,
+    dir: &impl TestCommandDir,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
 ) -> String {
     let s = get_output_without_replace(
@@ -111,12 +210,12 @@ pub fn get_stdout(
         ExpectedStatus::Success,
         OutputStream::Stdout,
     );
-    replace_dir(&s, dir)
+    replace_dir(&s, dir.cwd())
 }
 
 #[track_caller]
 pub fn get_stdout_with_envs(
-    dir: &impl AsRef<std::path::Path>,
+    dir: &impl TestCommandDir,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     envs: impl IntoIterator<Item = (impl AsRef<std::ffi::OsStr>, impl AsRef<std::ffi::OsStr>)>,
 ) -> String {
@@ -127,40 +226,12 @@ pub fn get_stdout_with_envs(
         ExpectedStatus::Success,
         OutputStream::Stdout,
     );
-    replace_dir(&s, dir)
-}
-
-/// Snapshot the dry run graph output to a file, returning the regular stdout
-/// and outputting the graph to the specified file via an environment variable.
-///
-/// Note: You must pass a dry-run related command in `args`.
-#[track_caller]
-pub fn snap_dry_run_graph(
-    dir: &impl AsRef<std::path::Path>,
-    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
-    to_file: &impl AsRef<std::path::Path>,
-) -> String {
-    get_stdout_with_envs(
-        dir,
-        args,
-        [(ENV_VAR, to_file.as_ref().to_string_lossy().into_owned())],
-    )
-}
-
-#[track_caller]
-pub(crate) fn assert_dry_run_graph(
-    dir: &impl AsRef<std::path::Path>,
-    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
-    expected: impl build_graph::IExpect,
-) {
-    let graph = tempfile::NamedTempFile::new().expect("dry-run graph temp file should create");
-    snap_dry_run_graph(dir, args, &graph.path());
-    build_graph::compare_graphs(graph.path(), expected);
+    replace_dir(&s, dir.cwd())
 }
 
 #[track_caller]
 pub fn get_stderr(
-    dir: &impl AsRef<std::path::Path>,
+    dir: &impl TestCommandDir,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
 ) -> String {
     let s = get_output_without_replace(
@@ -170,12 +241,12 @@ pub fn get_stderr(
         ExpectedStatus::Success,
         OutputStream::Stderr,
     );
-    replace_dir(&s, dir)
+    replace_dir(&s, dir.cwd())
 }
 
 #[track_caller]
 pub fn get_stderr_with_envs(
-    dir: &impl AsRef<std::path::Path>,
+    dir: &impl TestCommandDir,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     envs: impl IntoIterator<Item = (impl AsRef<std::ffi::OsStr>, impl AsRef<std::ffi::OsStr>)>,
 ) -> String {
@@ -186,12 +257,12 @@ pub fn get_stderr_with_envs(
         ExpectedStatus::Success,
         OutputStream::Stderr,
     );
-    replace_dir(&s, dir)
+    replace_dir(&s, dir.cwd())
 }
 
 #[track_caller]
 pub fn assert_success(
-    dir: &impl AsRef<std::path::Path>,
+    dir: &impl TestCommandDir,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
 ) {
     moon_cmd(dir).args(args).assert().success();
@@ -199,7 +270,7 @@ pub fn assert_success(
 
 #[track_caller]
 pub fn get_err_stdout(
-    dir: &impl AsRef<std::path::Path>,
+    dir: &impl TestCommandDir,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
 ) -> String {
     let s = get_output_without_replace(
@@ -209,12 +280,12 @@ pub fn get_err_stdout(
         ExpectedStatus::Failure,
         OutputStream::Stdout,
     );
-    replace_dir(&s, dir)
+    replace_dir(&s, dir.cwd())
 }
 
 #[track_caller]
 pub fn get_err_stderr(
-    dir: &impl AsRef<std::path::Path>,
+    dir: &impl TestCommandDir,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
 ) -> String {
     let s = get_output_without_replace(
@@ -224,12 +295,12 @@ pub fn get_err_stderr(
         ExpectedStatus::Failure,
         OutputStream::Stderr,
     );
-    replace_dir(&s, dir)
+    replace_dir(&s, dir.cwd())
 }
 
 #[track_caller]
 pub fn get_err_stderr_with_envs(
-    dir: &impl AsRef<std::path::Path>,
+    dir: &impl TestCommandDir,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     envs: impl IntoIterator<Item = (impl AsRef<std::ffi::OsStr>, impl AsRef<std::ffi::OsStr>)>,
 ) -> String {
@@ -240,5 +311,5 @@ pub fn get_err_stderr_with_envs(
         ExpectedStatus::Failure,
         OutputStream::Stderr,
     );
-    replace_dir(&s, dir)
+    replace_dir(&s, dir.cwd())
 }

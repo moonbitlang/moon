@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -21,7 +21,7 @@
 //! [`TargetLayout`] owns paths under the selected target directory. It does not
 //! know about installed toolchain artifacts. [`ArtifactPathResolver`] composes a
 //! target layout with optional stdlib/toolchain artifacts for callers that need
-//! to resolve logical build products to physical paths.
+//! to resolve logical build artifacts to physical paths.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -29,17 +29,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use moonutil::{
-    build_options::RunMode,
-    cond_expr::OptLevel,
-    resolution::{ModuleName, ModuleSource, ResolvedEnv},
-    target::TargetBackend,
-};
+use crate::RunMode;
+use moonutil::{resolution::ModuleSource, target::TargetBackend};
 
 use crate::{
-    ResolveOutput,
-    build_action_plan::{BuildAction, BuildProduct},
-    discover::{DiscoverResult, DiscoveredLocalProject},
+    ResolvedProject,
+    build_plan::{ArtifactKey, BuildAction},
+    discover::{DiscoverResult, DiscoveredPackage},
     model::{BuildTarget, OperatingSystem, PackageId, TargetKind},
     pkg_name::PackageFQN,
 };
@@ -51,45 +47,46 @@ const MI_EXTENSION: &str = ".mi";
 /// Implementation packages generate a dummy mi file so they are not rebuilt every time.
 const IMPL_MI_EXTENSION: &str = ".impl.mi";
 pub const GENERATED_TEST_DRIVER_PREFIX: &str = "__generated_driver_for";
+const PACKAGES_JSON: &str = "packages.json";
+const PACKAGES_INDEX_JSON: &str = "index.json";
 
 #[derive(Clone, Copy, Debug)]
 pub enum ExecutableArtifact {
-    Wasm { use_wat: bool },
+    Wasm,
     WasmGC { use_wat: bool },
     Js,
     NativeExecutable,
-    TccRunResponseFile,
     LlvmExecutable,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum LinkedCoreArtifact {
-    Wasm { use_wat: bool },
+    Wasm,
     WasmGC { use_wat: bool },
     Js,
     NativeC,
-    NativeObject { os: OperatingSystem },
-    LlvmObject { os: OperatingSystem },
+    NativeObject,
+    LlvmObject,
 }
 
 impl LinkedCoreArtifact {
     fn target_backend(self) -> TargetBackend {
         match self {
-            Self::Wasm { .. } => TargetBackend::Wasm,
+            Self::Wasm => TargetBackend::Wasm,
             Self::WasmGC { .. } => TargetBackend::WasmGC,
             Self::Js => TargetBackend::Js,
-            Self::NativeC | Self::NativeObject { .. } => TargetBackend::Native,
-            Self::LlvmObject { .. } => TargetBackend::LLVM,
+            Self::NativeC | Self::NativeObject => TargetBackend::Native,
+            Self::LlvmObject => TargetBackend::LLVM,
         }
     }
 
-    fn extension(self) -> &'static str {
+    fn extension(self, os: OperatingSystem) -> &'static str {
         match self {
-            Self::Wasm { use_wat } | Self::WasmGC { use_wat } if use_wat => ".wat",
-            Self::Wasm { .. } | Self::WasmGC { .. } => ".wasm",
+            Self::WasmGC { use_wat: true } => ".wat",
+            Self::Wasm | Self::WasmGC { .. } => ".wasm",
             Self::Js => ".js",
             Self::NativeC => ".c",
-            Self::NativeObject { os } | Self::LlvmObject { os } => object_file_ext(os),
+            Self::NativeObject | Self::LlvmObject => object_file_ext(os),
         }
     }
 }
@@ -97,26 +94,21 @@ impl LinkedCoreArtifact {
 impl ExecutableArtifact {
     fn target_backend(self) -> TargetBackend {
         match self {
-            Self::Wasm { .. } => TargetBackend::Wasm,
+            Self::Wasm => TargetBackend::Wasm,
             Self::WasmGC { .. } => TargetBackend::WasmGC,
             Self::Js => TargetBackend::Js,
-            Self::NativeExecutable | Self::TccRunResponseFile => TargetBackend::Native,
+            Self::NativeExecutable => TargetBackend::Native,
             Self::LlvmExecutable => TargetBackend::LLVM,
         }
     }
 
     fn extension(self) -> &'static str {
         match self {
-            Self::Wasm { use_wat } | Self::WasmGC { use_wat } if use_wat => ".wat",
-            Self::Wasm { .. } | Self::WasmGC { .. } => ".wasm",
+            Self::WasmGC { use_wat: true } => ".wat",
+            Self::Wasm | Self::WasmGC { .. } => ".wasm",
             Self::Js => ".js",
             Self::NativeExecutable | Self::LlvmExecutable => ".exe",
-            Self::TccRunResponseFile => ".rspfile",
         }
-    }
-
-    fn uses_tcc_run(self) -> bool {
-        matches!(self, Self::TccRunResponseFile)
     }
 }
 
@@ -131,96 +123,20 @@ pub enum TargetLayoutMode {
 }
 
 impl TargetLayoutMode {
-    pub fn from_resolve_output(resolve_output: &ResolveOutput) -> Self {
-        match resolve_output.local_modules() {
+    pub fn from_resolved_project(resolved_project: &ResolvedProject) -> Self {
+        match resolved_project.local_modules() {
             &[module_id] => Self::Mono {
-                main_module: resolve_output.module_rel.module_source(module_id).clone(),
+                main_module: resolved_project
+                    .module_graph
+                    .module_source(module_id)
+                    .clone(),
             },
             _ => Self::Workspace,
         }
     }
 
-    pub fn from_fmt_resolve_output(resolved: &DiscoveredLocalProject) -> Self {
-        match resolved.root_module_ids.as_slice() {
-            &[module_id] => Self::Mono {
-                main_module: resolved.root_modules[module_id].source().clone(),
-            },
-            _ => Self::Workspace,
-        }
-    }
-}
-
-/// Target folder layout for generated artifacts.
-#[derive(Clone, Debug)]
-pub struct TargetLayout {
-    /// The base target directory, usually `<project-root>/_build`.
-    target_base_dir: PathBuf,
-    mode: TargetLayoutMode,
-    /// The optimization level, debug or release.
-    opt_level: OptLevel,
-    /// The operation done.
-    run_mode: RunMode,
-}
-
-impl TargetLayout {
-    pub fn new(
-        target_base_dir: PathBuf,
-        mode: TargetLayoutMode,
-        opt_level: OptLevel,
-        run_mode: RunMode,
-    ) -> Self {
-        Self {
-            target_base_dir,
-            mode,
-            opt_level,
-            run_mode,
-        }
-    }
-
-    pub fn from_resolve_output(
-        target_base_dir: PathBuf,
-        resolve_output: &ResolveOutput,
-        opt_level: OptLevel,
-        run_mode: RunMode,
-    ) -> Self {
-        Self::new(
-            target_base_dir,
-            TargetLayoutMode::from_resolve_output(resolve_output),
-            opt_level,
-            run_mode,
-        )
-    }
-
-    pub fn from_fmt_resolve_output(
-        target_base_dir: PathBuf,
-        resolved: &DiscoveredLocalProject,
-        opt_level: OptLevel,
-    ) -> Self {
-        Self::new(
-            target_base_dir,
-            TargetLayoutMode::from_fmt_resolve_output(resolved),
-            opt_level,
-            RunMode::Format,
-        )
-    }
-
-    pub fn target_base_dir(&self) -> &Path {
-        &self.target_base_dir
-    }
-
-    /// Returns the directory the given package resides in.
-    ///
-    /// In the mono compatibility layout, packages from the selected main module
-    /// are flattened to `_build/<backend>[/<opt_level>/build]/<...package>/`
-    /// and all others go under
-    /// `_build/<backend>[/<opt_level>/build]/.mooncakes/<...module>/<...package>`.
-    ///
-    /// In the workspace layout, all packages go under
-    /// `_build/<backend>[/<opt_level>/build]/<...module>/<...package>`.
-    pub fn package_dir(&self, pkg: &PackageFQN, backend: TargetBackend) -> PathBuf {
-        let mut dir = self.run_mode_dir(backend);
-
-        match &self.mode {
+    fn package_dir(&self, mut dir: PathBuf, pkg: &PackageFQN) -> PathBuf {
+        match self {
             TargetLayoutMode::Mono { main_module } if pkg.module() == main_module => {
                 // no nested directory for the working module
             }
@@ -236,31 +152,120 @@ impl TargetLayout {
 
         dir
     }
+}
 
-    pub fn run_mode_dir(&self, backend: TargetBackend) -> PathBuf {
-        let mut dir = self.target_base_dir.clone();
-        self.push_opt_and_run_mode(backend, &mut dir);
-        dir
-    }
+/// Formatting has no build configuration. Keep its historical output directory
+/// without making it participate in backend/profile selection.
+pub struct FormatLayout {
+    root: PathBuf,
+    mode: TargetLayoutMode,
+}
 
-    fn push_opt_and_run_mode(&self, backend: TargetBackend, dir: &mut PathBuf) {
-        push_backend(dir, backend);
-
-        match self.opt_level {
-            OptLevel::Release => dir.push("release"),
-            OptLevel::Debug => dir.push("debug"),
+impl FormatLayout {
+    pub fn new(target_dir: &Path, mode: TargetLayoutMode) -> Self {
+        Self {
+            root: target_dir.join("wasm-gc/release/format"),
+            mode,
         }
-        dir.push(self.run_mode.to_dir_name());
     }
 
-    pub fn core_of_build_target(
-        &self,
-        pkg_list: &DiscoverResult,
-        target: &BuildTarget,
-        backend: TargetBackend,
-    ) -> PathBuf {
+    pub fn format_artifact_path(&self, pkg: &PackageFQN, filename: &OsStr) -> PathBuf {
+        self.mode.package_dir(self.root.clone(), pkg).join(filename)
+    }
+
+    pub fn format_root_artifact_path(&self, filename: &OsStr) -> PathBuf {
+        self.root.join(filename)
+    }
+}
+
+/// Target folder layout for generated artifacts.
+#[derive(Clone, Debug)]
+pub struct TargetLayout {
+    // Production callers prepare this root through moonutil's project directory
+    // resolution. Preserve its Windows verbatim prefix throughout path assembly;
+    // output paths cannot be filesystem-canonicalized before they are produced.
+    /// The base target directory, usually `<project-root>/_build` or
+    /// `<source-dir>/_build/<file-name>` for a standalone file.
+    target_base_dir: PathBuf,
+    mode: TargetLayoutMode,
+    /// Semantic selection shared with resolution and planning.
+    configuration: crate::BuildConfiguration,
+    /// The operation done.
+    run_mode: RunMode,
+}
+
+impl TargetLayout {
+    pub fn new(
+        target_base_dir: PathBuf,
+        mode: TargetLayoutMode,
+        configuration: crate::BuildConfiguration,
+        run_mode: RunMode,
+    ) -> Self {
+        Self {
+            target_base_dir,
+            mode,
+            configuration,
+            run_mode,
+        }
+    }
+
+    pub fn from_resolved_project(
+        target_base_dir: PathBuf,
+        resolved_project: &ResolvedProject,
+        configuration: crate::BuildConfiguration,
+        run_mode: RunMode,
+    ) -> Self {
+        Self::new(
+            target_base_dir,
+            TargetLayoutMode::from_resolved_project(resolved_project),
+            configuration,
+            run_mode,
+        )
+    }
+
+    pub fn configuration(&self) -> crate::BuildConfiguration {
+        self.configuration
+    }
+
+    pub(crate) fn run_mode(&self) -> RunMode {
+        self.run_mode
+    }
+
+    pub fn target_base_dir(&self) -> &Path {
+        &self.target_base_dir
+    }
+
+    /// Returns the directory the given package resides in.
+    ///
+    /// In the mono compatibility layout, packages from the selected main module
+    /// are flattened to `_build/<backend>[/<opt_level>/build]/<...package>/`
+    /// and all others go under
+    /// `_build/<backend>[/<opt_level>/build]/.mooncakes/<...module>/<...package>`.
+    ///
+    /// In the workspace layout, all packages go under
+    /// `_build/<backend>[/<opt_level>/build]/<...module>/<...package>`.
+    pub fn package_dir(&self, pkg: &PackageFQN) -> PathBuf {
+        self.mode.package_dir(self.artifact_root(), pkg)
+    }
+
+    /// Artifact root for the selected backend, profile, and run mode.
+    pub fn artifact_root(&self) -> PathBuf {
+        // FIXME: Distinguish targets within one Windows predicate when the
+        // configuration also identifies architecture and ABI.
+        let backend_dir = match self.configuration.windows_cfg_override() {
+            Some(true) => "native-windows",
+            Some(false) => "native-unix",
+            None => self.configuration.backend.to_dir_name(),
+        };
+        self.target_base_dir
+            .join(backend_dir)
+            .join(self.configuration.profile.as_str())
+            .join(self.run_mode.to_dir_name())
+    }
+
+    pub fn core_of_build_target(&self, pkg_list: &DiscoverResult, target: &BuildTarget) -> PathBuf {
         let pkg_fqn = &pkg_list.get_package(target.package).fqn;
-        let mut base_dir = self.package_dir(pkg_fqn, backend);
+        let mut base_dir = self.package_dir(pkg_fqn);
         base_dir.push(format!(
             "{}{}",
             artifact(pkg_fqn, target.kind),
@@ -269,37 +274,26 @@ impl TargetLayout {
         base_dir
     }
 
-    pub fn mi_of_build_target(
-        &self,
-        pkg_list: &DiscoverResult,
-        target: &BuildTarget,
-        backend: TargetBackend,
-    ) -> PathBuf {
-        self.mi_of_build_target_aux(pkg_list, target, backend, false)
+    pub fn mi_of_build_target(&self, pkg_list: &DiscoverResult, target: &BuildTarget) -> PathBuf {
+        self.mi_of_build_target_aux(pkg_list, target, false)
     }
 
     pub fn mi_of_build_target_impl_virtual(
         &self,
         pkg_list: &DiscoverResult,
         target: &BuildTarget,
-        backend: TargetBackend,
     ) -> PathBuf {
-        self.mi_of_build_target_aux(pkg_list, target, backend, true)
+        self.mi_of_build_target_aux(pkg_list, target, true)
     }
 
     fn mi_of_build_target_aux(
         &self,
         pkg_list: &DiscoverResult,
         target: &BuildTarget,
-        backend: TargetBackend,
         is_implementing_virtual: bool,
     ) -> PathBuf {
-        if self.run_mode == RunMode::Prove {
-            return self.emit_proof_mi_path(pkg_list, target);
-        }
-
         let pkg_fqn = &pkg_list.get_package(target.package).fqn;
-        let mut base_dir = self.package_dir(pkg_fqn, backend);
+        let mut base_dir = self.package_dir(pkg_fqn);
         base_dir.push(format!(
             "{}{}",
             artifact(pkg_fqn, target.kind),
@@ -313,8 +307,8 @@ impl TargetLayout {
     }
 
     /// For each backend/opt_level/run_mode, there's a copy of all_pkgs.json.
-    pub fn all_pkgs_of_build_target(&self, backend: TargetBackend) -> PathBuf {
-        let mut dir = self.run_mode_dir(backend);
+    pub fn all_pkgs_of_build_target(&self) -> PathBuf {
+        let mut dir = self.artifact_root();
         dir.push(crate::all_pkgs::ALL_PKGS_JSON);
         dir
     }
@@ -326,15 +320,16 @@ impl TargetLayout {
         linked_core: LinkedCoreArtifact,
     ) -> PathBuf {
         let pkg_fqn = &pkg_list.get_package(target.package).fqn;
-        let backend = linked_core.target_backend();
-        let mut base_dir = self.package_dir(pkg_fqn, backend);
-        if matches!(linked_core, LinkedCoreArtifact::NativeObject { .. }) {
-            base_dir.push("__moonbit_link_core__");
+        assert_eq!(linked_core.target_backend(), self.configuration.backend);
+        let mut base_dir = self.package_dir(pkg_fqn);
+        // Keep main-package objects apart from the package's other objects.
+        if matches!(linked_core, LinkedCoreArtifact::NativeObject) {
+            base_dir.push(LINKED_CORE_OBJECT_DIR);
         }
         base_dir.push(format!(
             "{}{}",
             artifact(pkg_fqn, target.kind),
-            linked_core.extension()
+            linked_core.extension(self.configuration.target_os)
         ));
         base_dir
     }
@@ -345,12 +340,91 @@ impl TargetLayout {
         target: &BuildTarget,
         executable: ExecutableArtifact,
     ) -> PathBuf {
+        assert_eq!(executable.target_backend(), self.configuration.backend);
         let pkg_fqn = &pkg_list.get_package(target.package).fqn;
-        let mut base_dir = self.package_dir(pkg_fqn, executable.target_backend());
+        let mut base_dir = self.package_dir(pkg_fqn);
         base_dir.push(format!(
             "{}{}",
             artifact(pkg_fqn, target.kind),
             executable.extension(),
+        ));
+        base_dir
+    }
+
+    /// Returns the object compiled from a target's generated C. The extension
+    /// is `.o` on Linux and macOS, and `.obj` on Windows.
+    ///
+    /// Format: `_build/{backend}/{opt_level}/build/{package_path}/__moonbit_link_core__/{artifact}.{o,obj}`
+    pub fn generated_c_object_of_build_target(
+        &self,
+        pkg_list: &DiscoverResult,
+        target: &BuildTarget,
+    ) -> PathBuf {
+        let pkg_fqn = &pkg_list.get_package(target.package).fqn;
+        let mut base_dir = self.package_dir(pkg_fqn);
+        base_dir.push(LINKED_CORE_OBJECT_DIR);
+        base_dir.push(format!(
+            "{}{}",
+            artifact(pkg_fqn, target.kind),
+            object_file_ext(self.configuration.target_os)
+        ));
+        base_dir
+    }
+
+    /// Returns the wasm1 object of an executable's main package under Wasm
+    /// separate compilation, kept apart from the package's library object.
+    ///
+    /// Format: `_build/wasm/{opt_level}/build/{package_path}/__moonbit_link_core__/{artifact}.o`
+    pub fn wasm_main_object_path(
+        &self,
+        pkg_list: &DiscoverResult,
+        target: &BuildTarget,
+    ) -> PathBuf {
+        let pkg_fqn = &pkg_list.get_package(target.package).fqn;
+        let mut base_dir = self.package_dir(pkg_fqn);
+        base_dir.push(LINKED_CORE_OBJECT_DIR);
+        base_dir.push(format!(
+            "{}{}",
+            artifact(pkg_fqn, target.kind),
+            WASM_OBJECT_EXTENSION
+        ));
+        base_dir
+    }
+
+    /// Returns the wasm1 library object of a package under Wasm separate
+    /// compilation. `moonc` writes an object for a `.o` output on every host.
+    ///
+    /// Format: `_build/wasm/{opt_level}/build/{package_path}/{artifact}.o`
+    pub fn wasm_library_object_path(
+        &self,
+        pkg_list: &DiscoverResult,
+        package: PackageId,
+    ) -> PathBuf {
+        let pkg_fqn = &pkg_list.get_package(package).fqn;
+        let mut base_dir = self.package_dir(pkg_fqn);
+        base_dir.push(format!(
+            "{}{}",
+            artifact(pkg_fqn, TargetKind::Source),
+            WASM_OBJECT_EXTENSION
+        ));
+        base_dir
+    }
+
+    /// Returns the static library a foreign-library package produces.
+    ///
+    /// It shares its stem with the package's executable rather than the
+    /// `lib{package_name}` stem of the package's C stub archive. The extension
+    /// is the target OS's static library extension: `.a` on Linux and macOS,
+    /// and `.lib` on Windows.
+    ///
+    /// Format: `_build/{backend}/{opt_level}/build/{package_path}/{artifact}.{a,lib}`
+    pub fn foreign_library_path(&self, pkg_list: &DiscoverResult, package: PackageId) -> PathBuf {
+        let pkg_fqn = &pkg_list.get_package(package).fqn;
+        let mut base_dir = self.package_dir(pkg_fqn);
+        base_dir.push(format!(
+            "{}{}",
+            artifact(pkg_fqn, TargetKind::Source),
+            static_library_ext(self.configuration.target_os)
         ));
         base_dir
     }
@@ -371,10 +445,9 @@ impl TargetLayout {
         &self,
         pkg_list: &DiscoverResult,
         target: &BuildTarget,
-        backend: TargetBackend,
     ) -> PathBuf {
         let pkg_fqn = &pkg_list.get_package(target.package).fqn;
-        let mut base_dir = self.package_dir(pkg_fqn, backend);
+        let mut base_dir = self.package_dir(pkg_fqn);
         base_dir.push(generated_test_driver_filename(target.kind));
         base_dir
     }
@@ -385,7 +458,6 @@ impl TargetLayout {
         &self,
         pkg_list: &DiscoverResult,
         reported: &Path,
-        backend: TargetBackend,
     ) -> Option<PathBuf> {
         let filename = reported.file_name()?;
         if !filename
@@ -396,19 +468,24 @@ impl TargetLayout {
         }
 
         let package = pkg_list.all_packages(false).find_map(|(_, package)| {
-            (reported.parent()? == package.root_path).then_some(package)
+            // Compiler paths and canonical roots may spell drive/UNC prefixes
+            // differently. Containment in both directions requires the same
+            // directory, without shortening paths used for I/O.
+            let reported_root = reported.parent()?;
+            (moonutil::path::starts_with_equivalent_prefix(reported_root, &package.root_path)
+                && moonutil::path::starts_with_equivalent_prefix(&package.root_path, reported_root))
+            .then_some(package)
         })?;
-        Some(self.package_dir(&package.fqn, backend).join(filename))
+        Some(self.package_dir(&package.fqn).join(filename))
     }
 
     pub fn generated_test_driver_metadata(
         &self,
         pkg_list: &DiscoverResult,
         target: &BuildTarget,
-        backend: TargetBackend,
     ) -> PathBuf {
         let pkg_fqn = &pkg_list.get_package(target.package).fqn;
-        let mut base_dir = self.package_dir(pkg_fqn, backend);
+        let mut base_dir = self.package_dir(pkg_fqn);
         base_dir.push(format!(
             "_{}_info.json",
             build_kind_suffix_filename(target.kind)
@@ -416,94 +493,40 @@ impl TargetLayout {
         base_dir
     }
 
-    pub fn bundle_result_path(&self, backend: TargetBackend, module: &ModuleName) -> PathBuf {
-        let mut result = self.run_mode_dir(backend);
-        result.push(format!("{}.core", module.last_segment()));
-        result
-    }
-
-    pub fn runtime_output_dir(&self, backend: TargetBackend) -> PathBuf {
-        match backend {
+    pub fn runtime_output_dir(&self) -> PathBuf {
+        match self.configuration.backend {
             TargetBackend::WasmGC | TargetBackend::Wasm | TargetBackend::Js => {
                 panic!("Runtime output path is not applicable for non-native backends")
             }
-            TargetBackend::Native | TargetBackend::LLVM => self.run_mode_dir(backend),
+            TargetBackend::Native | TargetBackend::LLVM => self.artifact_root(),
         }
     }
 
-    pub fn runtime_object_path(
-        &self,
-        source: &Path,
-        backend: TargetBackend,
-        os: OperatingSystem,
-    ) -> PathBuf {
-        let mut result = self.runtime_output_dir(backend);
+    pub fn runtime_object_path(&self, source: &Path) -> PathBuf {
+        let mut result = self.runtime_output_dir();
         let stem = source
             .file_stem()
             .expect("runtime source should have a file stem")
             .to_os_string();
         let mut filename = OsString::from("runtime-");
         filename.push(stem);
-        filename.push(object_file_ext(os));
+        filename.push(object_file_ext(self.configuration.target_os));
         result.push(filename);
         result
     }
 
-    pub fn runtime_output_path(
-        &self,
-        executable: ExecutableArtifact,
-        os: OperatingSystem,
-        static_archive_fingerprint: Option<&str>,
-    ) -> PathBuf {
-        let backend = executable.target_backend();
-        let mut result = self.runtime_output_dir(backend);
-        match executable {
-            ExecutableArtifact::Wasm { .. }
-            | ExecutableArtifact::WasmGC { .. }
-            | ExecutableArtifact::Js => {
-                panic!("Runtime output path is not applicable for non-native backends")
-            }
-            ExecutableArtifact::TccRunResponseFile => {
-                result.push(format!("libruntime{}", dynamic_library_ext(os)))
-            }
-            ExecutableArtifact::NativeExecutable | ExecutableArtifact::LlvmExecutable => {
-                let fingerprint = static_archive_fingerprint
-                    .expect("static runtime archive should have a membership fingerprint");
-                result.push(format!(
-                    "libruntime-{fingerprint}{}",
-                    static_library_ext(os)
-                ))
-            }
-        }
+    pub fn runtime_archive_path(&self) -> PathBuf {
+        let mut result = self.runtime_output_dir();
+        result.push(format!(
+            "libruntime{}",
+            static_library_ext(self.configuration.target_os)
+        ));
         result
     }
 
-    /// The *artifact* of the format operation.
-    ///
-    /// At the time of writing, it should only be used as a stamp file to
-    /// indicate that formatting has been done. However, due to the way
-    /// `moonfmt` works, it actually produces a formatted copy of the input file
-    /// at this path.
-    pub fn format_artifact_path(&self, pkg: &PackageFQN, filename: &OsStr) -> PathBuf {
-        let mut result = self.package_dir(pkg, TargetBackend::WasmGC);
-        result.push(filename);
-        result
-    }
-
-    pub fn format_root_artifact_path(&self, filename: &OsStr) -> PathBuf {
-        let mut result = self.run_mode_dir(TargetBackend::WasmGC);
-        result.push(filename);
-        result
-    }
-
-    pub fn generated_mbti_path(
-        &self,
-        pkg_list: &DiscoverResult,
-        target: &BuildTarget,
-        backend: TargetBackend,
-    ) -> PathBuf {
+    pub fn generated_mbti_path(&self, pkg_list: &DiscoverResult, target: &BuildTarget) -> PathBuf {
         let pkg = &pkg_list.get_package(target.package).fqn;
-        let mut base_dir = self.package_dir(pkg, backend);
+        let mut base_dir = self.package_dir(pkg);
         base_dir.push(format!("{}.mbti", artifact(pkg, target.kind)));
         base_dir
     }
@@ -515,6 +538,10 @@ impl TargetLayout {
     pub fn verif_package_dir(&self, pkg_list: &DiscoverResult, target: &BuildTarget) -> PathBuf {
         let pkg_fqn = &pkg_list.get_package(target.package).fqn;
         let mut dir = self.verif_root();
+        // Workspace packages can share a short name, including module roots.
+        if matches!(self.mode, TargetLayoutMode::Workspace) {
+            dir.extend(pkg_fqn.module().name().segments());
+        }
         dir.extend(pkg_fqn.package().segments());
         dir
     }
@@ -557,69 +584,36 @@ impl TargetLayout {
 
     /// Returns the path for a C stub object file.
     ///
-    /// Format: `_build/{backend}/{opt_level}/build/{package_path}/{stub_name}.o`
+    /// Format: `_build/{backend}/{opt_level}/build/{package_path}/{stub_name}.{o,obj}`
     pub fn c_stub_object_path(
         &self,
         pkg_list: &DiscoverResult,
         package: PackageId,
         stub_name: &OsStr,
-        backend: TargetBackend,
-        os: OperatingSystem,
     ) -> PathBuf {
         let pkg_fqn = &pkg_list.get_package(package).fqn;
-        let mut base_dir = self.package_dir(pkg_fqn, backend);
+        let mut base_dir = self.package_dir(pkg_fqn);
         let mut stub_name = stub_name.to_os_string();
-        stub_name.push(object_file_ext(os));
+        stub_name.push(object_file_ext(self.configuration.target_os));
         base_dir.push(stub_name);
         base_dir
     }
 
-    pub fn c_stub_library_dir(
-        &self,
-        pkg_list: &DiscoverResult,
-        package: PackageId,
-        backend: TargetBackend,
-    ) -> PathBuf {
+    pub fn c_stub_library_dir(&self, pkg_list: &DiscoverResult, package: PackageId) -> PathBuf {
         let pkg_fqn = &pkg_list.get_package(package).fqn;
-        self.package_dir(pkg_fqn, backend)
+        self.package_dir(pkg_fqn)
     }
 
     /// Returns the path for a C stub static library archive.
     ///
-    /// Format: `_build/{backend}/{opt_level}/build/{package_path}/lib{package_name}.a`
-    pub fn c_stub_archive_path(
-        &self,
-        pkg_list: &DiscoverResult,
-        package: PackageId,
-        backend: TargetBackend,
-        os: OperatingSystem,
-    ) -> PathBuf {
+    /// Format: `_build/{backend}/{opt_level}/build/{package_path}/lib{package_name}.{a,lib}`
+    pub fn c_stub_archive_path(&self, pkg_list: &DiscoverResult, package: PackageId) -> PathBuf {
         let pkg_fqn = &pkg_list.get_package(package).fqn;
-        let mut base_dir = self.package_dir(pkg_fqn, backend);
+        let mut base_dir = self.package_dir(pkg_fqn);
         base_dir.push(format!(
             "lib{}{}",
             pkg_fqn.short_alias(),
-            static_library_ext(os)
-        ));
-        base_dir
-    }
-
-    /// Returns the path for a C stub dynamic library.
-    ///
-    /// Format: `_build/{backend}/{opt_level}/build/{package_path}/lib{package_name}.{dylib_ext}`
-    pub fn c_stub_link_dylib_path(
-        &self,
-        pkg_list: &DiscoverResult,
-        package: PackageId,
-        backend: TargetBackend,
-        os: OperatingSystem,
-    ) -> PathBuf {
-        let pkg_fqn = &pkg_list.get_package(package).fqn;
-        let mut base_dir = self.package_dir(pkg_fqn, backend);
-        base_dir.push(format!(
-            "lib{}{}",
-            pkg_fqn.short_alias(),
-            dynamic_library_ext(os)
+            static_library_ext(self.configuration.target_os)
         ));
         base_dir
     }
@@ -633,30 +627,27 @@ impl TargetLayout {
         dir
     }
 
-    /// Returns the path of `packages.json`, the metadata file to be read by
-    /// IDE plugins and other tools.
+    /// Returns the universal `packages.json` selector path.
+    pub fn packages_selector_path(&self) -> PathBuf {
+        self.target_base_dir.join(PACKAGES_JSON)
+    }
+
+    /// Returns the backend inventory path shared by package metadata consumers.
+    pub fn packages_index_path(&self) -> PathBuf {
+        self.target_base_dir.join(PACKAGES_INDEX_JSON)
+    }
+
+    /// Returns the package inventory for this artifact root.
     pub fn packages_json_path(&self) -> PathBuf {
-        let mut path = self.target_base_dir.clone();
-        path.push("packages.json");
-        path
-    }
-
-    pub fn n2_db_path(&self, target_backend: TargetBackend) -> PathBuf {
-        let mut path = self.run_mode_dir(target_backend);
-        path.push(format!("{}.moon_db", self.run_mode.to_dir_name()));
-        path
-    }
-
-    pub fn standalone_dependency_n2_db_path(&self, target_backend: TargetBackend) -> PathBuf {
-        let mut path = self.run_mode_dir(target_backend);
-        path.push("standalone-dependencies.moon_db");
-        path
+        self.artifact_root().join(PACKAGES_JSON)
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct ArtifactPathResolver {
     target_layout: TargetLayout,
+    /// Selected prebuilt artifacts. `None` also covers injected core compiled
+    /// from source into the normal dependency artifact layout.
     stdlib_dir: Option<PathBuf>,
 }
 
@@ -672,40 +663,40 @@ impl ArtifactPathResolver {
         &self.target_layout
     }
 
-    fn stdlib_dir(&self) -> Option<&Path> {
+    pub(crate) fn stdlib_dir(&self) -> Option<&Path> {
         self.stdlib_dir.as_deref()
     }
 
-    pub fn core_of_build_target(
-        &self,
-        pkg_list: &DiscoverResult,
-        target: &BuildTarget,
-        backend: TargetBackend,
-    ) -> PathBuf {
-        // Special case: `abort` lives in core.
-        // Only redirect abort to prebuilt stdlib artifacts when stdlib is injected.
-        if let Some(stdlib_dir) = self.stdlib_dir()
-            && let Some(abort) = pkg_list.abort_pkg()
-            && abort == target.package
-        {
-            if target.kind == TargetKind::Source {
-                return moonutil::toolchain::abort_core_in(stdlib_dir, backend);
-            } else {
-                panic!("Cannot import `.mi` for moonbitlang/core/abort");
+    /// Injected core retains its dependency identity when missing toolchain
+    /// artifacts are built under the project target directory.
+    pub(crate) fn uses_prebuilt_stdlib(&self, package: &DiscoveredPackage) -> bool {
+        package.is_stdlib && self.stdlib_dir.is_some()
+    }
+
+    pub fn core_of_build_target(&self, pkg_list: &DiscoverResult, target: &BuildTarget) -> PathBuf {
+        // Use installed `.core` files only when prebuilt stdlib is selected.
+        if let Some(stdlib_dir) = self.stdlib_dir() {
+            let pkg = pkg_list.get_package(target.package);
+            if pkg.is_stdlib {
+                assert_eq!(
+                    target.kind,
+                    TargetKind::Source,
+                    "only the source target of injected stdlib package {} can be linked",
+                    pkg.fqn
+                );
+                return stdlib_core_path(
+                    stdlib_dir,
+                    self.target_layout.configuration.backend,
+                    &pkg.fqn,
+                );
             }
         }
 
-        self.target_layout
-            .core_of_build_target(pkg_list, target, backend)
+        self.target_layout.core_of_build_target(pkg_list, target)
     }
 
-    pub fn mi_of_build_target(
-        &self,
-        pkg_list: &DiscoverResult,
-        target: &BuildTarget,
-        backend: TargetBackend,
-    ) -> PathBuf {
-        self.mi_of_build_target_aux(pkg_list, target, backend, false)
+    pub fn mi_of_build_target(&self, pkg_list: &DiscoverResult, target: &BuildTarget) -> PathBuf {
+        self.mi_of_build_target_aux(pkg_list, target, false)
             .into_path()
     }
 
@@ -713,342 +704,238 @@ impl ArtifactPathResolver {
         &self,
         pkg_list: &DiscoverResult,
         target: &BuildTarget,
-        backend: TargetBackend,
     ) -> MiPathResult {
-        self.mi_of_build_target_aux(pkg_list, target, backend, true)
+        self.mi_of_build_target_aux(pkg_list, target, true)
     }
 
     fn mi_of_build_target_aux(
         &self,
         pkg_list: &DiscoverResult,
         target: &BuildTarget,
-        backend: TargetBackend,
         is_implementing_virtual: bool,
     ) -> MiPathResult {
-        // Special case: `abort` lives in core.
-        // Only redirect abort to prebuilt stdlib artifacts when stdlib is injected.
-        if let Some(stdlib_dir) = self.stdlib_dir()
-            && let Some(abort) = pkg_list.abort_pkg()
-            && abort == target.package
-        {
-            if target.kind == TargetKind::Source {
-                return MiPathResult::StdAbort(moonutil::toolchain::abort_mi_in(
-                    stdlib_dir,
-                    backend,
-                    is_implementing_virtual,
-                ));
-            } else {
-                panic!("Cannot import `.mi` for moonbitlang/core/abort");
-            }
-        }
-
-        // Stdlib packages use prebuilt .mi only when stdlib is injected.
-        if let Some(stdlib_dir) = self.stdlib_dir()
-            && pkg_list.get_package(target.package).is_stdlib
-        {
-            return MiPathResult::Std(stdlib_mi_path(
-                stdlib_dir,
-                backend,
-                &pkg_list.get_package(target.package).fqn,
-            ));
+        if let Some(prebuilt) = self.prebuilt_mi_of_build_target(pkg_list, target) {
+            return prebuilt;
         }
 
         MiPathResult::Regular(self.target_layout.mi_of_build_target_aux(
             pkg_list,
             target,
-            backend,
             is_implementing_virtual,
         ))
     }
 
-    pub(crate) fn paths_for_product(
+    pub(crate) fn metadata_mi_of_build_target(
         &self,
-        product: &BuildProduct,
+        pkg_list: &DiscoverResult,
+        target: &BuildTarget,
+        is_implementing_virtual: bool,
+    ) -> MiPathResult {
+        if let Some(prebuilt) = self.prebuilt_mi_of_build_target(pkg_list, target) {
+            return prebuilt;
+        }
+
+        let path = if self.target_layout.run_mode == RunMode::Prove
+            && !pkg_list.is_stdlib_package(target.package)
+        {
+            self.target_layout.emit_proof_mi_path(pkg_list, target)
+        } else {
+            self.target_layout
+                .mi_of_build_target_aux(pkg_list, target, is_implementing_virtual)
+        };
+        MiPathResult::Regular(path)
+    }
+
+    fn prebuilt_mi_of_build_target(
+        &self,
+        pkg_list: &DiscoverResult,
+        target: &BuildTarget,
+    ) -> Option<MiPathResult> {
+        // Stdlib packages use their installed contract `.mi` when stdlib is
+        // injected. An implementation check still reads that contract via
+        // `-check-mi`; its `.impl.mi` is a local check output, never an
+        // installed stdlib artifact.
+        if let Some(stdlib_dir) = self.stdlib_dir() {
+            let pkg = pkg_list.get_package(target.package);
+            if pkg.is_stdlib {
+                return Some(MiPathResult::Std(stdlib_mi_path(
+                    stdlib_dir,
+                    self.target_layout.configuration.backend,
+                    &pkg.fqn,
+                )));
+            }
+        }
+
+        None
+    }
+
+    pub(crate) fn paths_for_artifact(
+        &self,
+        key: &ArtifactKey,
         action_context: BuildAction<'_>,
         packages: &DiscoverResult,
-        modules: &ResolvedEnv,
         options: ArtifactPathOptions,
     ) -> Vec<PathBuf> {
-        Self::assert_product_matches_action(product, action_context);
-        match product {
-            BuildProduct::PackageInterface { target } => {
-                self.package_interface_paths(action_context, *target, packages, options)
+        match key {
+            ArtifactKey::CheckMi {
+                package,
+                target_kind,
             }
-            BuildProduct::PackageCoreIr { target } => {
-                vec![self.core_of_build_target(packages, target, options.target_backend())]
+            | ArtifactKey::BuildMi {
+                package,
+                target_kind,
+            } => self.package_interface_paths(
+                action_context,
+                package.build_target(*target_kind),
+                packages,
+            ),
+            ArtifactKey::CoreIr {
+                package,
+                target_kind,
+            } => vec![self.core_of_build_target(packages, &package.build_target(*target_kind))],
+            ArtifactKey::VirtualContractMi { package } => {
+                let target = package.build_target(TargetKind::Source);
+                vec![self.mi_of_build_target(packages, &target)]
             }
-            BuildProduct::ProofInterface { target } => match action_context {
-                BuildAction::EmitProof { .. } => {
-                    vec![self.target_layout.emit_proof_mi_path(packages, target)]
-                }
-                BuildAction::Prove { .. } => {
-                    vec![self.target_layout.prove_mi_path(packages, target)]
-                }
-                _ => panic!("proof interface action context should be a proof action"),
-            },
-            BuildProduct::ProofWhyml { target } => match action_context {
-                BuildAction::EmitProof { .. } => {
-                    vec![self.target_layout.emit_proof_whyml_path(packages, target)]
-                }
-                BuildAction::Prove { .. } => {
-                    vec![self.target_layout.prove_whyml_path(packages, target)]
-                }
-                _ => panic!("proof whyml action context should be a proof action"),
-            },
-            BuildProduct::ProofReport { target } => {
-                vec![self.target_layout.prove_report_path(packages, target)]
+            ArtifactKey::ProofMi {
+                package,
+                target_kind,
+            } => vec![
+                self.target_layout
+                    .emit_proof_mi_path(packages, &package.build_target(*target_kind)),
+            ],
+            ArtifactKey::ProofWhyml {
+                package,
+                target_kind,
+            } => vec![
+                self.target_layout
+                    .emit_proof_whyml_path(packages, &package.build_target(*target_kind)),
+            ],
+            ArtifactKey::CStubObject { package, source } => vec![
+                self.target_layout.c_stub_object_path(
+                    packages,
+                    *package,
+                    source
+                        .file_stem()
+                        .expect("C stub declaration should have a file name"),
+                ),
+            ],
+            ArtifactKey::CStubLibrary { package } => {
+                vec![self.target_layout.c_stub_archive_path(packages, *package)]
             }
-            BuildProduct::CStubObject { package, index } => {
-                let pkg = packages.get_package(*package);
-                let file_name = &pkg.c_stub_files[*index as usize];
-                vec![
-                    self.target_layout.c_stub_object_path(
-                        packages,
-                        *package,
-                        file_name
-                            .file_stem()
-                            .expect("c stub file should have a file name"),
-                        options.target_backend(),
-                        options.os,
-                    ),
-                ]
-            }
-            BuildProduct::CStubLibrary { package } => {
-                if options.executable.uses_tcc_run() {
-                    vec![self.target_layout.c_stub_link_dylib_path(
-                        packages,
-                        *package,
-                        options.target_backend(),
-                        options.os,
-                    )]
-                } else {
-                    vec![self.target_layout.c_stub_archive_path(
-                        packages,
-                        *package,
-                        options.target_backend(),
-                        options.os,
-                    )]
-                }
-            }
-            BuildProduct::LinkedCore { target } => {
+            ArtifactKey::LinkedCore {
+                package,
+                target_kind,
+            } => {
+                let target = package.build_target(*target_kind);
                 vec![self.target_layout.linked_core_of_build_target(
                     packages,
-                    target,
+                    &target,
                     options.linked_core,
                 )]
             }
-            BuildProduct::Executable { target } => {
-                vec![self.target_layout.executable_of_build_target(
-                    packages,
-                    target,
-                    options.executable,
-                )]
-            }
-            BuildProduct::DsymBundle { target } => {
-                vec![self.target_layout.dsym_bundle_of_build_target(
-                    packages,
-                    target,
-                    options.executable,
-                )]
-            }
-            BuildProduct::GeneratedTestDriver { target } => {
-                vec![self.target_layout.generated_test_driver(
-                    packages,
-                    target,
-                    options.target_backend(),
-                )]
-            }
-            BuildProduct::GeneratedTestMetadata { target } => {
-                vec![self.target_layout.generated_test_driver_metadata(
-                    packages,
-                    target,
-                    options.target_backend(),
-                )]
-            }
-            BuildProduct::BundleResult { module } => {
-                let module_name = modules.module_source(*module);
+            ArtifactKey::LinkedWasm {
+                package,
+                target_kind,
+            } => {
+                let fqn = &packages.get_package(*package).fqn;
+                // A visible intermediate could collide with a child package directory.
                 vec![
                     self.target_layout
-                        .bundle_result_path(options.target_backend(), module_name.name()),
+                        .package_dir(fqn)
+                        .join(format!(".{}.unoptimized.wasm", artifact(fqn, *target_kind))),
                 ]
             }
-            BuildProduct::RuntimeObject { index } => {
-                let BuildAction::BuildRuntimeObject { info, .. } = action_context else {
-                    unreachable!("runtime object products require runtime object actions")
-                };
-                vec![self.target_layout.runtime_object_path(
-                    &info.source_files[*index as usize],
-                    options.target_backend(),
-                    options.os,
-                )]
+            ArtifactKey::WasmText {
+                package,
+                target_kind,
+            } => vec![
+                self.target_layout
+                    .executable_of_build_target(
+                        packages,
+                        &package.build_target(*target_kind),
+                        ExecutableArtifact::Wasm,
+                    )
+                    .with_extension("wat"),
+            ],
+            ArtifactKey::WasmMainObject {
+                package,
+                target_kind,
+            } => vec![
+                self.target_layout
+                    .wasm_main_object_path(packages, &package.build_target(*target_kind)),
+            ],
+            ArtifactKey::WasmLibraryObject { package } => {
+                vec![
+                    self.target_layout
+                        .wasm_library_object_path(packages, *package),
+                ]
             }
-            BuildProduct::RuntimeLib => {
-                let BuildAction::BuildRuntimeLib { info } = action_context else {
-                    unreachable!("runtime library products require runtime library actions")
-                };
-                vec![self.target_layout.runtime_output_path(
-                    options.executable,
-                    options.os,
-                    info.static_archive_fingerprint.as_deref(),
-                )]
-            }
-            BuildProduct::GeneratedMbti { target } => {
-                vec![self.target_layout.generated_mbti_path(
+            ArtifactKey::GeneratedCObject {
+                package,
+                target_kind,
+            } => {
+                vec![self.target_layout.generated_c_object_of_build_target(
                     packages,
-                    target,
-                    options.target_backend(),
+                    &package.build_target(*target_kind),
                 )]
             }
-            BuildProduct::DocsDir => vec![self.target_layout.doc_dir()],
-            BuildProduct::VirtualPackageInterface { package } => {
-                let target = package.build_target(TargetKind::Source);
-                vec![self.mi_of_build_target(packages, &target, options.target_backend())]
+            ArtifactKey::Executable {
+                package,
+                target_kind,
+            } => {
+                let target = package.build_target(*target_kind);
+                vec![self.target_layout.executable_of_build_target(
+                    packages,
+                    &target,
+                    options.executable,
+                )]
             }
-            BuildProduct::MoonLexGeneratedSource { package, index } => {
-                let pkg_info = packages.get_package(*package);
-                let mbtlex_file = &pkg_info.mbt_lex_files[*index as usize];
-                vec![mbtlex_file.with_extension("mbt")]
+            ArtifactKey::ForeignLibrary { package } => {
+                vec![self.target_layout.foreign_library_path(packages, *package)]
             }
-            BuildProduct::MoonYaccGeneratedSource { package, index } => {
-                let pkg_info = packages.get_package(*package);
-                let mbtyacc_file = &pkg_info.mbt_yacc_files[*index as usize];
-                vec![mbtyacc_file.with_extension("mbt")]
+            ArtifactKey::GeneratedTestDriver {
+                package,
+                target_kind,
+            } => {
+                let target = package.build_target(*target_kind);
+                vec![self.target_layout.generated_test_driver(packages, &target)]
             }
-            BuildProduct::PrebuildOutputPath { path } => vec![path.clone()],
+            ArtifactKey::GeneratedTestMetadata {
+                package,
+                target_kind,
+            } => {
+                let target = package.build_target(*target_kind);
+                vec![
+                    self.target_layout
+                        .generated_test_driver_metadata(packages, &target),
+                ]
+            }
+            ArtifactKey::NodeTestPackageConfig { package } => {
+                let pkg = &packages.get_package(*package).fqn;
+                vec![self.target_layout.package_dir(pkg).join("package.json")]
+            }
+            ArtifactKey::RuntimeObject { .. } => {
+                let BuildAction::BuildRuntimeObject { index, info } = action_context else {
+                    unreachable!("runtime object artifacts require runtime object actions")
+                };
+                vec![
+                    self.target_layout
+                        .runtime_object_path(&info.source_files[index as usize]),
+                ]
+            }
+            ArtifactKey::RuntimeLibrary => {
+                vec![self.target_layout.runtime_archive_path()]
+            }
+            ArtifactKey::GeneratedMbti {
+                package,
+                target_kind,
+            } => {
+                let target = package.build_target(*target_kind);
+                vec![self.target_layout.generated_mbti_path(packages, &target)]
+            }
+            ArtifactKey::DocsDir { .. } => vec![self.target_layout.doc_dir()],
         }
-    }
-
-    fn assert_product_matches_action(product: &BuildProduct, action_context: BuildAction<'_>) {
-        let matches = match (product, action_context) {
-            (
-                BuildProduct::PackageInterface { target },
-                BuildAction::Check {
-                    target: action_target,
-                    ..
-                }
-                | BuildAction::BuildCore {
-                    target: action_target,
-                    ..
-                },
-            ) => *target == action_target,
-            (
-                BuildProduct::PackageCoreIr { target },
-                BuildAction::BuildCore {
-                    target: action_target,
-                    ..
-                },
-            ) => *target == action_target,
-            (
-                BuildProduct::ProofInterface { target } | BuildProduct::ProofWhyml { target },
-                BuildAction::EmitProof {
-                    target: action_target,
-                    ..
-                }
-                | BuildAction::Prove {
-                    target: action_target,
-                    ..
-                },
-            ) => *target == action_target,
-            (
-                BuildProduct::ProofReport { target },
-                BuildAction::Prove {
-                    target: action_target,
-                    ..
-                },
-            ) => *target == action_target,
-            (
-                BuildProduct::CStubObject { package, index },
-                BuildAction::BuildCStub {
-                    package: action_package,
-                    index: action_index,
-                    ..
-                },
-            ) => *package == action_package && *index == action_index,
-            (
-                BuildProduct::CStubLibrary { package },
-                BuildAction::ArchiveOrLinkCStubs {
-                    package: action_package,
-                    ..
-                },
-            ) => *package == action_package,
-            (
-                BuildProduct::LinkedCore { target },
-                BuildAction::LinkCore {
-                    target: action_target,
-                    ..
-                },
-            ) => *target == action_target,
-            (
-                BuildProduct::Executable { target },
-                BuildAction::MakeExecutable {
-                    target: action_target,
-                    ..
-                },
-            ) => *target == action_target,
-            (
-                BuildProduct::DsymBundle { target },
-                BuildAction::GenerateDsym {
-                    target: action_target,
-                    ..
-                },
-            ) => *target == action_target,
-            (
-                BuildProduct::GeneratedTestDriver { target }
-                | BuildProduct::GeneratedTestMetadata { target },
-                BuildAction::GenerateTestInfo {
-                    target: action_target,
-                    ..
-                },
-            ) => *target == action_target,
-            (
-                BuildProduct::BundleResult { module },
-                BuildAction::Bundle {
-                    module: action_module,
-                    ..
-                },
-            ) => *module == action_module,
-            (
-                BuildProduct::RuntimeObject { index },
-                BuildAction::BuildRuntimeObject {
-                    index: action_index,
-                    ..
-                },
-            ) => *index == action_index,
-            (BuildProduct::RuntimeLib, BuildAction::BuildRuntimeLib { .. }) => true,
-            (
-                BuildProduct::GeneratedMbti { target },
-                BuildAction::GenerateMbti {
-                    target: action_target,
-                },
-            ) => *target == action_target,
-            (BuildProduct::DocsDir, BuildAction::BuildDocs { .. }) => true,
-            (
-                BuildProduct::VirtualPackageInterface { package },
-                BuildAction::BuildVirtual {
-                    package: action_package,
-                },
-            ) => *package == action_package,
-            (
-                BuildProduct::MoonLexGeneratedSource { package, index },
-                BuildAction::RunMoonLexPrebuild {
-                    package: action_package,
-                    index: action_index,
-                },
-            ) => *package == action_package && *index == action_index,
-            (
-                BuildProduct::MoonYaccGeneratedSource { package, index },
-                BuildAction::RunMoonYaccPrebuild {
-                    package: action_package,
-                    index: action_index,
-                },
-            ) => *package == action_package && *index == action_index,
-            (BuildProduct::PrebuildOutputPath { .. }, BuildAction::RunPrebuild { .. }) => true,
-            _ => false,
-        };
-        assert!(
-            matches,
-            "build product should be resolved with matching action context: {product:?}, {action_context:?}"
-        );
     }
 
     fn package_interface_paths(
@@ -1056,33 +943,20 @@ impl ArtifactPathResolver {
         action_context: BuildAction<'_>,
         target: BuildTarget,
         packages: &DiscoverResult,
-        options: ArtifactPathOptions,
     ) -> Vec<PathBuf> {
         match action_context {
             BuildAction::Check { info, .. } if info.check_mi_against.is_some() => {
                 // Generate a `.mi` artifact in edge cases such as --no-mi and
-                // virtual implementation checks, but avoid declaring prebuilt
-                // stdlib artifacts as outputs of the check action.
-                match self.mi_of_build_target_impl_virtual(
-                    packages,
-                    &target,
-                    options.target_backend(),
-                ) {
-                    MiPathResult::StdAbort(_) => Vec::new(),
-                    MiPathResult::Std(p) => {
-                        // This should not happen because there is no
-                        // implementation package in stdlib other than abort.
-                        tracing::warn!(
-                            "stdlib mi should not be needed for check as an implementation package: {:?}",
-                            p
-                        );
-                        Vec::new()
-                    }
+                // virtual implementation checks.
+                match self.mi_of_build_target_impl_virtual(packages, &target) {
                     MiPathResult::Regular(p) => vec![p],
+                    MiPathResult::Std(_) => unreachable!(
+                        "checks of injected stdlib implementations must not be planned as providers"
+                    ),
                 }
             }
             BuildAction::Check { .. } | BuildAction::BuildCore { .. } => {
-                vec![self.mi_of_build_target(packages, &target, options.target_backend())]
+                vec![self.mi_of_build_target(packages, &target)]
             }
             _ => panic!("package interface action context should be Check or BuildCore"),
         }
@@ -1091,20 +965,12 @@ impl ArtifactPathResolver {
 
 #[derive(Clone, Copy, Debug)]
 pub struct ArtifactPathOptions {
-    pub os: OperatingSystem,
     pub executable: ExecutableArtifact,
     pub linked_core: LinkedCoreArtifact,
 }
 
-impl ArtifactPathOptions {
-    fn target_backend(self) -> TargetBackend {
-        self.executable.target_backend()
-    }
-}
-
 pub enum MiPathResult {
     Regular(PathBuf),
-    StdAbort(PathBuf),
     Std(PathBuf),
 }
 
@@ -1112,7 +978,6 @@ impl MiPathResult {
     pub fn into_path(self) -> PathBuf {
         match self {
             MiPathResult::Regular(p) => p,
-            MiPathResult::StdAbort(p) => p,
             MiPathResult::Std(p) => p,
         }
     }
@@ -1130,6 +995,10 @@ struct PackageArtifactName<'a> {
     pub fqn: &'a PackageFQN,
     pub kind: TargetKind,
 }
+
+/// The package-relative directory holding object-form linked Core payloads.
+const LINKED_CORE_OBJECT_DIR: &str = "__moonbit_link_core__";
+const WASM_OBJECT_EXTENSION: &str = ".o";
 
 fn artifact(fqn: &'_ PackageFQN, kind: TargetKind) -> PackageArtifactName<'_> {
     PackageArtifactName { fqn, kind }
@@ -1170,10 +1039,6 @@ impl Display for PackageArtifactName<'_> {
     }
 }
 
-fn push_backend(path: &mut PathBuf, backend: TargetBackend) {
-    path.push(backend.to_dir_name())
-}
-
 fn build_kind_suffix(kind: TargetKind) -> &'static str {
     match kind {
         TargetKind::Source => "",
@@ -1210,16 +1075,6 @@ fn static_library_ext(os: OperatingSystem) -> &'static str {
     }
 }
 
-/// Returns the file extension for dynamic libraries on the given OS.
-fn dynamic_library_ext(os: OperatingSystem) -> &'static str {
-    match os {
-        OperatingSystem::Windows => ".dll",
-        OperatingSystem::Linux => ".so",
-        OperatingSystem::MacOS => ".dylib",
-        OperatingSystem::None => panic!("No dynamic library extension for no-OS targets"),
-    }
-}
-
 /// Returns the file extension for object files on the given OS.
 fn object_file_ext(os: OperatingSystem) -> &'static str {
     match os {
@@ -1230,68 +1085,80 @@ fn object_file_ext(os: OperatingSystem) -> &'static str {
 }
 
 pub fn stdlib_mi_path(core_root: &Path, backend: TargetBackend, fqn: &PackageFQN) -> PathBuf {
-    let package_name = fqn.package().as_str();
+    let (package_name, package_last_segment) = stdlib_package_path_parts(fqn);
+    moonutil::toolchain::core_package_mi_in(core_root, backend, package_name, package_last_segment)
+}
+
+pub fn stdlib_core_path(core_root: &Path, backend: TargetBackend, fqn: &PackageFQN) -> PathBuf {
+    let (package_name, package_last_segment) = stdlib_package_path_parts(fqn);
+    moonutil::toolchain::core_package_core_in(
+        core_root,
+        backend,
+        package_name,
+        package_last_segment,
+    )
+}
+
+fn stdlib_package_path_parts(fqn: &PackageFQN) -> (&str, &str) {
     let package_last_segment = fqn
         .package()
         .segments()
         .next_back()
         .expect("Package must have at least one segment");
-    moonutil::toolchain::core_package_mi_in(core_root, backend, package_name, package_last_segment)
+    (fqn.package().as_str(), package_last_segment)
 }
 
 #[cfg(test)]
 mod tests {
+    use moonutil::cond_expr::OptLevel;
     use std::path::PathBuf;
 
     use indexmap::IndexSet;
     use moonutil::{
-        compiler_flags::{ARKind, CC, CCKind, Toolchain},
+        compiler_flags::{ARKind, CC, CCKind, NativeAllocator, Toolchain},
         manifest::MoonMod,
         package::{MoonPkg, MoonPkgFormatter, SupportedTargetsDeclKind},
-        resolution::{DEFAULT_VERSION, ModuleName, ModuleSource},
+        resolution::{ModuleDependencyGraph, ModuleSource},
     };
 
     use super::*;
     use crate::{
-        build_action_plan::{BuildAction, BuildProduct},
-        build_plan::{BuildCStubsInfo, BuildPlan, BuildRuntimeInfo, BuildTargetInfo, PrebuildInfo},
+        build_plan::{
+            ArtifactKey, BuildAction, BuildCStubsInfo, BuildRuntimeInfo, BuildTargetInfo,
+        },
         discover::DiscoveredPackage,
-        model::BuildPlanNode,
         pkg_name::{PackageFQN, PackagePath},
     };
 
     fn module(name: &str) -> ModuleSource {
-        ModuleSource::local_path(
-            name.parse::<ModuleName>()
-                .expect("test module name should parse"),
-            PathBuf::from(format!("/tmp/{name}")),
-            DEFAULT_VERSION.clone(),
+        ModuleSource::from_local_module(
+            &MoonMod {
+                name: name.to_owned(),
+                ..Default::default()
+            },
+            &PathBuf::from(format!("/tmp/{name}")),
         )
+        .expect("test module should have a valid version")
     }
 
-    fn layout(mode: TargetLayoutMode) -> TargetLayout {
+    fn layout(backend: TargetBackend, mode: TargetLayoutMode) -> TargetLayout {
         TargetLayout::new(
             PathBuf::from("_build"),
             mode,
-            OptLevel::Debug,
+            crate::BuildConfiguration::new(backend, OptLevel::Debug),
             RunMode::Build,
         )
     }
 
     fn artifact_options(executable: ExecutableArtifact) -> ArtifactPathOptions {
         let linked_core = match executable {
-            ExecutableArtifact::Wasm { use_wat } => LinkedCoreArtifact::Wasm { use_wat },
+            ExecutableArtifact::Wasm => LinkedCoreArtifact::Wasm,
             ExecutableArtifact::WasmGC { use_wat } => LinkedCoreArtifact::WasmGC { use_wat },
             ExecutableArtifact::Js => LinkedCoreArtifact::Js,
-            ExecutableArtifact::NativeExecutable | ExecutableArtifact::TccRunResponseFile => {
-                LinkedCoreArtifact::NativeC
-            }
-            ExecutableArtifact::LlvmExecutable => LinkedCoreArtifact::LlvmObject {
-                os: OperatingSystem::Linux,
-            },
+            ExecutableArtifact::NativeExecutable => LinkedCoreArtifact::NativeC,
+            ExecutableArtifact::LlvmExecutable => LinkedCoreArtifact::LlvmObject,
         };
         ArtifactPathOptions {
-            os: OperatingSystem::Linux,
             executable,
             linked_core,
         }
@@ -1303,7 +1170,8 @@ mod tests {
 
     fn moon_pkg(supported_targets: IndexSet<TargetBackend>) -> MoonPkg {
         MoonPkg {
-            name: None,
+            experimental: false,
+            allow_experimental_packages: None,
             is_main: false,
             force_link: false,
             sub_package: None,
@@ -1318,8 +1186,6 @@ mod tests {
             proof_enabled: false,
             targets: None,
             pre_build: None,
-            bin_name: None,
-            bin_target: None,
             supported_targets,
             native_stub: None,
             virtual_pkg: None,
@@ -1335,8 +1201,8 @@ mod tests {
         MoonMod {
             name: name.to_string(),
             version: None,
+            private: None,
             deps: Default::default(),
-            bin_deps: None,
             readme: None,
             repository: None,
             license: None,
@@ -1344,13 +1210,10 @@ mod tests {
             description: None,
             compile_flags: None,
             link_flags: None,
-            checksum: None,
             source: None,
             rule: None,
             ext: Default::default(),
             warn_list: None,
-            include: None,
-            exclude: None,
             preferred_target: None,
             supported_targets: None,
             scripts: None,
@@ -1367,7 +1230,6 @@ mod tests {
             warn_list: None,
             specified_no_mi: false,
             patch_file: None,
-            why3_config: None,
             check_mi_against: None,
             value_tracing: false,
         }
@@ -1376,8 +1238,9 @@ mod tests {
     fn c_stubs_info() -> BuildCStubsInfo {
         BuildCStubsInfo {
             effective_native_toolchain: system_cc_toolchain(),
+            debug_info: false,
+            opt_level: crate::model::CCOptLevel::None,
             cc_flags: Vec::new(),
-            link_flags: Vec::new(),
         }
     }
 
@@ -1395,25 +1258,20 @@ mod tests {
     fn runtime_info() -> BuildRuntimeInfo {
         BuildRuntimeInfo {
             effective_native_toolchain: system_cc_toolchain(),
+            enable_backtrace: false,
             source_files: vec![PathBuf::from("runtime.c")],
             simdutf_objects: Vec::new(),
-            static_archive_fingerprint: Some("runtime-test".to_string()),
+            native_allocator: NativeAllocator::Default,
         }
     }
 
-    fn prebuild_info(path: PathBuf) -> PrebuildInfo {
-        PrebuildInfo {
-            resolved_inputs: Vec::new(),
-            resolved_outputs: vec![path],
-            cwd: PathBuf::from("."),
-            command: "generate".to_string(),
-        }
-    }
-
-    fn package_fixture(package_path: &str) -> (DiscoverResult, ResolvedEnv, PackageId) {
-        let module_source = module("username/hello");
+    fn package_fixture(
+        module_name: &str,
+        package_path: &str,
+    ) -> (DiscoverResult, ModuleDependencyGraph, PackageId) {
+        let module_source = module(module_name);
         let (modules, module_id) =
-            ResolvedEnv::only_one_module(module_source.clone(), moon_mod("username/hello"));
+            ModuleDependencyGraph::only_one_module(module_source.clone(), moon_mod(module_name));
         let package_path =
             PackagePath::new(package_path).expect("test package path should be valid");
         let supported_targets = supported_targets();
@@ -1427,13 +1285,11 @@ mod tests {
             supported_targets_decl: SupportedTargetsDeclKind::Omitted,
             effective_supported_targets: supported_targets,
             source_files: Vec::new(),
-            mbt_lex_files: Vec::new(),
-            mbt_yacc_files: Vec::new(),
             mbt_md_files: Vec::new(),
             mbtp_files: Vec::new(),
             c_stub_files: vec![PathBuf::from("native/stub.c")],
             c_stub_header_files: vec![PathBuf::from("native/stub.h")],
-            virtual_mbti: None,
+            virtual_mbti_files: Vec::new(),
             is_stdlib: false,
         };
 
@@ -1446,9 +1302,12 @@ mod tests {
     fn mono_layout_flattens_main_module_packages() {
         let main_module = module("username/hello");
         let dep_module = module("username/world");
-        let layout = layout(TargetLayoutMode::Mono {
-            main_module: main_module.clone(),
-        });
+        let layout = layout(
+            TargetBackend::WasmGC,
+            TargetLayoutMode::Mono {
+                main_module: main_module.clone(),
+            },
+        );
 
         let main_pkg = PackageFQN::new(
             main_module,
@@ -1464,11 +1323,11 @@ mod tests {
         );
 
         assert_eq!(
-            layout.package_dir(&main_pkg, TargetBackend::WasmGC),
+            layout.package_dir(&main_pkg),
             PathBuf::from("_build/wasm-gc/debug/build/lib"),
         );
         assert_eq!(
-            layout.package_dir(&dep_pkg, TargetBackend::WasmGC),
+            layout.package_dir(&dep_pkg),
             PathBuf::from("_build/wasm-gc/debug/build/.mooncakes/username/world/lib"),
         );
     }
@@ -1477,7 +1336,7 @@ mod tests {
     fn workspace_layout_qualifies_all_packages_by_module() {
         let root_module = module("username/hello");
         let dep_module = module("username/world/v2");
-        let layout = layout(TargetLayoutMode::Workspace);
+        let layout = layout(TargetBackend::WasmGC, TargetLayoutMode::Workspace);
 
         let root_pkg = PackageFQN::new(
             root_module,
@@ -1493,28 +1352,56 @@ mod tests {
         );
 
         assert_eq!(
-            layout.package_dir(&root_pkg, TargetBackend::WasmGC),
+            layout.package_dir(&root_pkg),
             PathBuf::from("_build/wasm-gc/debug/build/username/hello/lib"),
         );
         assert_eq!(
-            layout.package_dir(&dep_pkg, TargetBackend::WasmGC),
+            layout.package_dir(&dep_pkg),
             PathBuf::from("_build/wasm-gc/debug/build/username/world/v2/lib"),
         );
     }
 
     #[test]
+    fn workspace_proof_artifacts_are_qualified_by_module() {
+        let layout = layout(TargetBackend::WasmGC, TargetLayoutMode::Workspace);
+        for (module, package_path, expected_dir, expected_report) in [
+            ("a/b", "", "_build/verif/a/b", "b.proof.json"),
+            ("a/b/v2", "", "_build/verif/a/b/v2", "b.proof.json"),
+            ("a/b", "lib", "_build/verif/a/b/lib", "lib.proof.json"),
+            ("a/b/v2", "lib", "_build/verif/a/b/v2/lib", "lib.proof.json"),
+        ] {
+            let (packages, _, package) = package_fixture(module, package_path);
+            let target = package.build_target(TargetKind::Source);
+            let expected_dir = Path::new(expected_dir);
+
+            assert_eq!(
+                layout.prove_report_path(&packages, &target),
+                expected_dir.join(expected_report),
+            );
+            assert_eq!(
+                layout.emit_proof_whyml_path(&packages, &target).parent(),
+                Some(expected_dir),
+            );
+            assert_eq!(
+                layout.emit_proof_mi_path(&packages, &target).parent(),
+                Some(expected_dir),
+            );
+            assert_eq!(layout.verif_package_dir(&packages, &target), expected_dir);
+        }
+    }
+
+    #[test]
     fn generated_test_driver_diagnostic_path_follows_the_target_layout() {
-        let (packages, modules, _) = package_fixture("ffi");
-        let layout = layout(TargetLayoutMode::Mono {
-            main_module: modules.module_source(modules.input_module_ids()[0]).clone(),
-        });
+        let (packages, modules, _) = package_fixture("username/hello", "ffi");
+        let layout = layout(
+            TargetBackend::WasmGC,
+            TargetLayoutMode::Mono {
+                main_module: modules.module_source(modules.input_module_ids()[0]).clone(),
+            },
+        );
         let reported = PathBuf::from("ffi/__generated_driver_for_internal_test.mbt");
 
-        let physical = layout.generated_test_driver_diagnostic_path(
-            &packages,
-            &reported,
-            TargetBackend::WasmGC,
-        );
+        let physical = layout.generated_test_driver_diagnostic_path(&packages, &reported);
 
         assert_eq!(
             physical,
@@ -1525,58 +1412,79 @@ mod tests {
     }
 
     #[test]
-    fn artifact_resolver_resolves_check_package_interface_product() {
-        let (packages, modules, package) = package_fixture("ffi");
-        let resolver = ArtifactPathResolver::new(
-            layout(TargetLayoutMode::Mono {
+    #[cfg(windows)]
+    fn generated_test_driver_diagnostics_match_windows_path_spellings() {
+        let (mut packages, modules, package) = package_fixture("username/hello", "ffi");
+        let layout = layout(
+            TargetBackend::WasmGC,
+            TargetLayoutMode::Mono {
                 main_module: modules.module_source(modules.input_module_ids()[0]).clone(),
-            }),
-            None,
+            },
         );
-        let target = package.build_target(TargetKind::Source);
-        let node = BuildPlanNode::Check(target);
-        let mut build_plan = BuildPlan::default();
-        build_plan.test_add_node(node);
-        build_plan.test_insert_build_target_info(target, build_target_info());
-        let action_plan = build_plan.build_action_plan();
-        let action_id = action_plan
-            .action_ids()
-            .next()
-            .expect("test plan should have an action");
+        let filename = "__generated_driver_for_internal_test.mbt";
+        let long_root = PathBuf::from(r"\\?\C:\project").join("segment\\".repeat(40));
 
-        assert_eq!(
-            resolver.paths_for_product(
-                &BuildProduct::PackageInterface { target },
-                action_plan.action(action_id),
-                &packages,
-                &modules,
-                artifact_options(ExecutableArtifact::WasmGC { use_wat: false }),
+        for (root, reported_root) in [
+            (
+                PathBuf::from(r"\\?\C:\project\ffi"),
+                PathBuf::from(r"C:\project\ffi"),
             ),
-            vec![PathBuf::from("_build/wasm-gc/debug/build/ffi/ffi.mi")],
-        );
+            (
+                PathBuf::from(r"C:\project\ffi"),
+                PathBuf::from(r"\\?\C:\project\ffi"),
+            ),
+            (
+                PathBuf::from(r"\\?\UNC\server\share\ffi"),
+                PathBuf::from(r"\\server\share\ffi"),
+            ),
+            (long_root.clone(), long_root),
+        ] {
+            packages.get_package_mut(package).root_path = root;
+            assert_eq!(
+                layout.generated_test_driver_diagnostic_path(
+                    &packages,
+                    &reported_root.join(filename),
+                ),
+                Some(PathBuf::from("_build/wasm-gc/debug/build/ffi").join(filename)),
+                "reported root {reported_root:?}, package root {:?}",
+                packages.get_package(package).root_path,
+            );
+            assert_eq!(
+                layout.generated_test_driver_diagnostic_path(
+                    &packages,
+                    &reported_root.join("other-package").join(filename),
+                ),
+                None,
+            );
+        }
     }
 
     #[test]
-    fn artifact_resolver_resolves_build_core_package_interface_product() {
-        let (packages, modules, package) = package_fixture("ffi");
+    fn artifact_resolver_resolves_check_package_interface() {
+        let (packages, modules, package) = package_fixture("username/hello", "ffi");
         let resolver = ArtifactPathResolver::new(
-            layout(TargetLayoutMode::Mono {
-                main_module: modules.module_source(modules.input_module_ids()[0]).clone(),
-            }),
+            layout(
+                TargetBackend::WasmGC,
+                TargetLayoutMode::Mono {
+                    main_module: modules.module_source(modules.input_module_ids()[0]).clone(),
+                },
+            ),
             None,
         );
         let target = package.build_target(TargetKind::Source);
         let info = build_target_info();
 
         assert_eq!(
-            resolver.paths_for_product(
-                &BuildProduct::PackageInterface { target },
-                BuildAction::BuildCore {
+            resolver.paths_for_artifact(
+                &ArtifactKey::CheckMi {
+                    package,
+                    target_kind: target.kind,
+                },
+                BuildAction::Check {
                     target,
                     info: &info,
                 },
                 &packages,
-                &modules,
                 artifact_options(ExecutableArtifact::WasmGC { use_wat: false }),
             ),
             vec![PathBuf::from("_build/wasm-gc/debug/build/ffi/ffi.mi")],
@@ -1584,12 +1492,47 @@ mod tests {
     }
 
     #[test]
-    fn artifact_resolver_resolves_impl_check_package_interface_product() {
-        let (packages, modules, package) = package_fixture("ffi");
+    fn artifact_resolver_resolves_build_core_package_interface() {
+        let (packages, modules, package) = package_fixture("username/hello", "ffi");
         let resolver = ArtifactPathResolver::new(
-            layout(TargetLayoutMode::Mono {
-                main_module: modules.module_source(modules.input_module_ids()[0]).clone(),
-            }),
+            layout(
+                TargetBackend::WasmGC,
+                TargetLayoutMode::Mono {
+                    main_module: modules.module_source(modules.input_module_ids()[0]).clone(),
+                },
+            ),
+            None,
+        );
+        let target = package.build_target(TargetKind::Source);
+        let info = build_target_info();
+
+        assert_eq!(
+            resolver.paths_for_artifact(
+                &ArtifactKey::BuildMi {
+                    package,
+                    target_kind: target.kind,
+                },
+                BuildAction::BuildCore {
+                    target,
+                    info: &info,
+                },
+                &packages,
+                artifact_options(ExecutableArtifact::WasmGC { use_wat: false }),
+            ),
+            vec![PathBuf::from("_build/wasm-gc/debug/build/ffi/ffi.mi")],
+        );
+    }
+
+    #[test]
+    fn artifact_resolver_resolves_impl_check_package_interface() {
+        let (packages, modules, package) = package_fixture("username/hello", "ffi");
+        let resolver = ArtifactPathResolver::new(
+            layout(
+                TargetBackend::WasmGC,
+                TargetLayoutMode::Mono {
+                    main_module: modules.module_source(modules.input_module_ids()[0]).clone(),
+                },
+            ),
             None,
         );
         let target = package.build_target(TargetKind::Source);
@@ -1597,14 +1540,16 @@ mod tests {
         info.check_mi_against = Some(target);
 
         assert_eq!(
-            resolver.paths_for_product(
-                &BuildProduct::PackageInterface { target },
+            resolver.paths_for_artifact(
+                &ArtifactKey::CheckMi {
+                    package,
+                    target_kind: target.kind,
+                },
                 BuildAction::Check {
                     target,
                     info: &info,
                 },
                 &packages,
-                &modules,
                 artifact_options(ExecutableArtifact::WasmGC { use_wat: false }),
             ),
             vec![PathBuf::from("_build/wasm-gc/debug/build/ffi/ffi.impl.mi")],
@@ -1612,21 +1557,44 @@ mod tests {
     }
 
     #[test]
-    fn artifact_resolver_resolves_proof_products_with_matching_context() {
-        let (packages, modules, package) = package_fixture("ffi");
-        let resolver = ArtifactPathResolver::new(layout(TargetLayoutMode::Workspace), None);
+    fn injected_stdlib_impl_check_reads_the_installed_contract() {
+        let (mut packages, _, package) = package_fixture("username/hello", "ffi");
+        packages.get_package_mut(package).is_stdlib = true;
+        let resolver = ArtifactPathResolver::new(
+            layout(TargetBackend::WasmGC, TargetLayoutMode::Workspace),
+            Some(PathBuf::from("toolchain/core")),
+        );
+        let target = package.build_target(TargetKind::Source);
+
+        assert_eq!(
+            resolver
+                .mi_of_build_target_impl_virtual(&packages, &target)
+                .into_path(),
+            PathBuf::from("toolchain/core/_build/wasm-gc/release/bundle/ffi/ffi.mi"),
+        );
+    }
+
+    #[test]
+    fn artifact_resolver_resolves_proof_artifacts_with_matching_context() {
+        let (packages, _, package) = package_fixture("username/hello", "ffi");
+        let resolver = ArtifactPathResolver::new(
+            layout(TargetBackend::WasmGC, TargetLayoutMode::Workspace),
+            None,
+        );
         let target = package.build_target(TargetKind::Source);
         let info = build_target_info();
 
         assert_eq!(
-            resolver.paths_for_product(
-                &BuildProduct::ProofWhyml { target },
+            resolver.paths_for_artifact(
+                &ArtifactKey::ProofWhyml {
+                    package,
+                    target_kind: target.kind,
+                },
                 BuildAction::EmitProof {
                     target,
                     info: &info,
                 },
                 &packages,
-                &modules,
                 artifact_options(ExecutableArtifact::WasmGC { use_wat: false }),
             ),
             vec![
@@ -1635,148 +1603,133 @@ mod tests {
                     .emit_proof_whyml_path(&packages, &target)
             ],
         );
-        assert_eq!(
-            resolver.paths_for_product(
-                &BuildProduct::ProofReport { target },
-                BuildAction::Prove {
-                    target,
-                    info: &info,
-                },
-                &packages,
-                &modules,
-                artifact_options(ExecutableArtifact::WasmGC { use_wat: false }),
-            ),
-            vec![resolver.target_layout.prove_report_path(&packages, &target)],
-        );
     }
 
     #[test]
-    #[should_panic(expected = "build product should be resolved with matching action context")]
-    fn artifact_resolver_rejects_mismatched_product_action_context() {
-        let (packages, modules, package) = package_fixture("ffi");
-        let resolver = ArtifactPathResolver::new(layout(TargetLayoutMode::Workspace), None);
+    fn prove_virtual_contract_and_proof_interfaces_have_distinct_paths() {
+        let (packages, _, package) = package_fixture("username/hello", "ffi");
+        let resolver = ArtifactPathResolver::new(
+            TargetLayout::new(
+                PathBuf::from("_build"),
+                TargetLayoutMode::Workspace,
+                crate::BuildConfiguration::new(TargetBackend::WasmGC, OptLevel::Debug),
+                RunMode::Prove,
+            ),
+            None,
+        );
         let target = package.build_target(TargetKind::Source);
         let info = build_target_info();
+        let options = artifact_options(ExecutableArtifact::WasmGC { use_wat: false });
 
-        let _ = resolver.paths_for_product(
-            &BuildProduct::PackageCoreIr { target },
-            BuildAction::Check {
+        let virtual_contract = resolver.paths_for_artifact(
+            &ArtifactKey::VirtualContractMi { package },
+            BuildAction::BuildVirtual {
+                package,
+                input: Path::new("pkg.mbti"),
+            },
+            &packages,
+            options,
+        );
+        let proof_interface = resolver.paths_for_artifact(
+            &ArtifactKey::ProofMi {
+                package,
+                target_kind: target.kind,
+            },
+            BuildAction::EmitProof {
                 target,
                 info: &info,
             },
             &packages,
-            &modules,
-            artifact_options(ExecutableArtifact::WasmGC { use_wat: false }),
+            options,
+        );
+
+        assert_eq!(
+            virtual_contract,
+            vec![PathBuf::from(
+                "_build/wasm-gc/debug/prove/username/hello/ffi/ffi.mi"
+            )]
+        );
+        assert_eq!(
+            proof_interface,
+            vec![PathBuf::from(
+                "_build/verif/username/hello/ffi/pkg_8_username_5_hello_3_ffi.mi"
+            )]
+        );
+        assert_eq!(
+            resolver
+                .metadata_mi_of_build_target(&packages, &target, false,)
+                .into_path(),
+            proof_interface[0],
         );
     }
 
     #[test]
     fn artifact_resolver_resolves_c_stub_library_artifacts() {
-        let (packages, modules, package) = package_fixture("ffi");
+        let (packages, modules, package) = package_fixture("username/hello", "ffi");
         let resolver = ArtifactPathResolver::new(
-            layout(TargetLayoutMode::Mono {
-                main_module: modules.module_source(modules.input_module_ids()[0]).clone(),
-            }),
+            layout(
+                TargetBackend::Native,
+                TargetLayoutMode::Mono {
+                    main_module: modules.module_source(modules.input_module_ids()[0]).clone(),
+                },
+            ),
             None,
         );
         let info = c_stubs_info();
         assert_eq!(
-            resolver.paths_for_product(
-                &BuildProduct::CStubLibrary { package },
+            resolver.paths_for_artifact(
+                &ArtifactKey::CStubLibrary { package },
                 BuildAction::ArchiveOrLinkCStubs {
                     package,
                     info: &info,
                 },
                 &packages,
-                &modules,
                 artifact_options(ExecutableArtifact::NativeExecutable),
             ),
-            vec![PathBuf::from("_build/native/debug/build/ffi/libffi.a")],
-        );
-        assert_eq!(
-            resolver.paths_for_product(
-                &BuildProduct::CStubLibrary { package },
-                BuildAction::ArchiveOrLinkCStubs {
-                    package,
-                    info: &info,
-                },
-                &packages,
-                &modules,
-                artifact_options(ExecutableArtifact::TccRunResponseFile),
-            ),
-            vec![PathBuf::from("_build/native/debug/build/ffi/libffi.so")],
+            vec![PathBuf::from(if cfg!(windows) {
+                "_build/native/debug/build/ffi/libffi.lib"
+            } else {
+                "_build/native/debug/build/ffi/libffi.a"
+            })],
         );
     }
 
     #[test]
-    fn artifact_resolver_handles_non_package_products() {
-        let resolver = ArtifactPathResolver::new(layout(TargetLayoutMode::Workspace), None);
-        let (packages, modules, package) = package_fixture("ffi");
+    fn artifact_resolver_handles_non_package_artifacts() {
+        let resolver = ArtifactPathResolver::new(
+            layout(TargetBackend::Native, TargetLayoutMode::Workspace),
+            None,
+        );
+        let (packages, modules, _) = package_fixture("username/hello", "ffi");
         let module = modules.input_module_ids()[0];
-        let prebuild_output = PathBuf::from("source/generated.mbt");
-        let prebuild = prebuild_info(prebuild_output.clone());
         let options = ArtifactPathOptions {
-            os: OperatingSystem::Linux,
-            executable: ExecutableArtifact::TccRunResponseFile,
+            executable: ExecutableArtifact::NativeExecutable,
             linked_core: LinkedCoreArtifact::NativeC,
         };
-        let static_options = ArtifactPathOptions {
-            executable: ExecutableArtifact::NativeExecutable,
-            ..options
-        };
 
         assert_eq!(
-            resolver.paths_for_product(
-                &BuildProduct::RuntimeLib,
+            resolver.paths_for_artifact(
+                &ArtifactKey::RuntimeLibrary,
                 BuildAction::BuildRuntimeLib {
                     info: &runtime_info(),
                 },
                 &packages,
-                &modules,
-                static_options,
-            ),
-            vec![PathBuf::from(
-                "_build/native/debug/build/libruntime-runtime-test.a"
-            )],
-        );
-
-        assert_eq!(
-            resolver.paths_for_product(
-                &BuildProduct::RuntimeLib,
-                BuildAction::BuildRuntimeLib {
-                    info: &runtime_info(),
-                },
-                &packages,
-                &modules,
                 options,
             ),
-            vec![PathBuf::from("_build/native/debug/build/libruntime.so")],
+            vec![PathBuf::from(if cfg!(windows) {
+                "_build/native/debug/build/libruntime.lib"
+            } else {
+                "_build/native/debug/build/libruntime.a"
+            })],
         );
         assert_eq!(
-            resolver.paths_for_product(
-                &BuildProduct::DocsDir,
+            resolver.paths_for_artifact(
+                &ArtifactKey::DocsDir { module },
                 BuildAction::BuildDocs { module },
                 &packages,
-                &modules,
                 options,
             ),
             vec![PathBuf::from("_build/doc")],
-        );
-        assert_eq!(
-            resolver.paths_for_product(
-                &BuildProduct::PrebuildOutputPath {
-                    path: prebuild_output.clone(),
-                },
-                BuildAction::RunPrebuild {
-                    package,
-                    index: 0,
-                    info: &prebuild,
-                },
-                &packages,
-                &modules,
-                options,
-            ),
-            vec![PathBuf::from("source/generated.mbt")],
         );
     }
 
@@ -1787,36 +1740,25 @@ mod tests {
     }
 
     #[test]
-    fn fmt_n2_db_path_uses_selected_profile() {
+    fn packages_metadata_paths_follow_the_compiler_contract() {
         let layout = TargetLayout::new(
             PathBuf::from("_build"),
             TargetLayoutMode::Workspace,
-            OptLevel::Debug,
-            RunMode::Format,
+            crate::BuildConfiguration::new(TargetBackend::WasmGC, OptLevel::Debug),
+            RunMode::Check,
         );
 
         assert_eq!(
-            layout.n2_db_path(TargetBackend::WasmGC),
-            PathBuf::from("_build/wasm-gc/debug/format/format.moon_db"),
+            layout.packages_selector_path(),
+            PathBuf::from("_build/packages.json")
         );
-    }
-
-    #[test]
-    fn standalone_dependency_db_is_separate_from_script_db() {
-        let layout = TargetLayout::new(
-            PathBuf::from("_build"),
-            TargetLayoutMode::Workspace,
-            OptLevel::Debug,
-            RunMode::Run,
-        );
-
         assert_eq!(
-            layout.standalone_dependency_n2_db_path(TargetBackend::Wasm),
-            PathBuf::from("_build/wasm/debug/build/standalone-dependencies.moon_db"),
+            layout.packages_index_path(),
+            PathBuf::from("_build/index.json")
         );
-        assert_ne!(
-            layout.standalone_dependency_n2_db_path(TargetBackend::Wasm),
-            layout.n2_db_path(TargetBackend::Wasm),
+        assert_eq!(
+            layout.packages_json_path(),
+            PathBuf::from("_build/wasm-gc/debug/check/packages.json")
         );
     }
 

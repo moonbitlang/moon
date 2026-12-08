@@ -40,7 +40,6 @@ fn test_backend_flag() {
         expect![[r#"
             moonc build-package ./lib/hello.mbt -o ./_build/js/release/bundle/lib/lib.core -pkg username/hello/lib -pkg-sources username/hello/lib:./lib
             moonc build-package ./main/main.mbt -o ./_build/js/release/bundle/main/main.core -pkg username/hello/main -is-main -i ./_build/js/release/bundle/lib/lib.mi:lib -pkg-sources username/hello/main:./main
-            moonc bundle-core ./_build/js/release/bundle/lib/lib.core ./_build/js/release/bundle/main/main.core -o ./_build/js/release/bundle/hello.core
         "#]],
     );
 }
@@ -50,14 +49,7 @@ fn test_js_format() {
     let dir = TestDir::new("backend/js_format");
     let stdout = get_stdout(
         &dir,
-        [
-            "build",
-            "--target",
-            "js",
-            "--sort-input",
-            "--dry-run",
-            "--nostd",
-        ],
+        ["build", "--target", "js", "--sort-input", "--dry-run"],
     );
     println!("{stdout}");
     let stdout_lines = stdout.lines().collect::<Vec<_>>();
@@ -83,12 +75,10 @@ fn test_js_format() {
     assert!(get_link_core_of("lib3").contains("-target js"));
     assert!(get_link_core_of("lib3").contains("-js-format iife"));
 
-    let _ = get_stdout(&dir, ["build", "--target", "js", "--release", "--nostd"]);
+    let _ = get_stdout(&dir, ["build", "--target", "js", "--release"]);
     let t = dir.join(BUILD_DIR).join("js").join("release").join("build");
     check(
-        std::fs::read_to_string(t.join("lib0").join("lib0.js"))
-            .unwrap()
-            .replace_crlf_to_lf(),
+        read(t.join("lib0").join("lib0.js")),
         expect![[r#"
             function _M0FP38username5hello4lib05hello() {
               return "Hello, world!";
@@ -97,9 +87,7 @@ fn test_js_format() {
         "#]],
     );
     check(
-        std::fs::read_to_string(t.join("lib1").join("lib1.js"))
-            .unwrap()
-            .replace_crlf_to_lf(),
+        read(t.join("lib1").join("lib1.js")),
         expect![[r#"
             function _M0FP38username5hello4lib15hello() {
               return "Hello, world!";
@@ -108,9 +96,7 @@ fn test_js_format() {
         "#]],
     );
     check(
-        std::fs::read_to_string(t.join("lib2").join("lib2.js"))
-            .unwrap()
-            .replace_crlf_to_lf(),
+        read(t.join("lib2").join("lib2.js")),
         expect![[r#"
             function _M0FP38username5hello4lib25hello() {
               return "Hello, world!";
@@ -119,9 +105,7 @@ fn test_js_format() {
         "#]],
     );
     check(
-        std::fs::read_to_string(t.join("lib3").join("lib3.js"))
-            .unwrap()
-            .replace_crlf_to_lf(),
+        read(t.join("lib3").join("lib3.js")),
         expect![[r#"
             (() => {
               function _M0FP38username5hello4lib35hello() {

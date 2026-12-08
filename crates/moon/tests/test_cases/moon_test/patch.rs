@@ -1,15 +1,14 @@
 use expect_test::{expect, expect_file};
 
-use crate::{TestDir, assert_dry_run_graph, get_stdout, util::check};
+use crate::{Fixture, build_graph, get_stdout, moon_cmd, util::check};
 
 #[test]
 fn test_moon_test_patch() {
-    let dir = TestDir::new("moon_test/patch");
+    let dir = Fixture::copied("moon_test/patch");
 
     // Apply patch to normal build
-    assert_dry_run_graph(
-        &dir,
-        [
+    build_graph::assert(
+        moon_cmd(&dir).args([
             "test",
             "--target",
             "wasm-gc",
@@ -21,8 +20,7 @@ fn test_moon_test_patch() {
             "./patch.json",
             "--dry-run",
             "--sort-input",
-            "--nostd",
-        ],
+        ]),
         expect_file!["patch_dry_run_graph.jsonl.snap"],
     );
     check(
@@ -48,9 +46,8 @@ fn test_moon_test_patch() {
     );
 
     // Apply patch to white box test
-    assert_dry_run_graph(
-        &dir,
-        [
+    build_graph::assert(
+        moon_cmd(&dir).args([
             "test",
             "--target",
             "wasm-gc",
@@ -62,8 +59,7 @@ fn test_moon_test_patch() {
             "./patch_wbtest.json",
             "--dry-run",
             "--sort-input",
-            "--nostd",
-        ],
+        ]),
         expect_file!["patch_wbtest_dry_run_graph.jsonl.snap"],
     );
 
@@ -90,9 +86,8 @@ fn test_moon_test_patch() {
     );
 
     // Apply patch to black box test
-    assert_dry_run_graph(
-        &dir,
-        [
+    build_graph::assert(
+        moon_cmd(&dir).args([
             "test",
             "--target",
             "wasm-gc",
@@ -104,8 +99,7 @@ fn test_moon_test_patch() {
             "./patch_test.json",
             "--dry-run",
             "--sort-input",
-            "--nostd",
-        ],
+        ]),
         expect_file!["patch_bbtest_dry_run_graph.jsonl.snap"],
     );
 
@@ -132,9 +126,8 @@ fn test_moon_test_patch() {
     );
 
     // no _test.mbt and _wbtest.mbt in original package
-    assert_dry_run_graph(
-        &dir,
-        [
+    build_graph::assert(
+        moon_cmd(&dir).args([
             "test",
             "--target",
             "wasm-gc",
@@ -146,8 +139,7 @@ fn test_moon_test_patch() {
             "./2.patch_test.json",
             "--dry-run",
             "--sort-input",
-            "--nostd",
-        ],
+        ]),
         expect_file!["patch_2_bbtest_dry_run_graph.jsonl.snap"],
     );
 
@@ -173,9 +165,8 @@ fn test_moon_test_patch() {
         "#]],
     );
 
-    assert_dry_run_graph(
-        &dir,
-        [
+    build_graph::assert(
+        moon_cmd(&dir).args([
             "test",
             "--target",
             "wasm-gc",
@@ -187,8 +178,7 @@ fn test_moon_test_patch() {
             "./2.patch_wbtest.json",
             "--dry-run",
             "--sort-input",
-            "--nostd",
-        ],
+        ]),
         expect_file!["patch_2_wbtest_dry_run_graph.jsonl.snap"],
     );
 
@@ -217,7 +207,7 @@ fn test_moon_test_patch() {
 
 #[test]
 fn test_moon_test_patch_content_change_regenerates_driver() {
-    let dir = TestDir::new("moon_test/patch");
+    let dir = Fixture::copied("moon_test/patch");
 
     check(
         get_stdout(

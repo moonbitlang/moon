@@ -1,80 +1,53 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use std::{collections::HashSet, path::PathBuf};
-
-use anyhow::bail;
-use colored::Colorize;
 use indexmap::{IndexMap, IndexSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json_lenient::Value;
+use serde_json_lenient::{Map, Value};
 
-pub use crate::supported_targets::resolve_supported_targets;
 use crate::{
-    cond_expr::{CompileCondition, CondExprs},
+    cond_expr::CondExprs,
     module::MoonModRule,
-    moon_pkg,
     target::TargetBackend::{self, Js, LLVM, Native, Wasm, WasmGC},
 };
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct PackageJSON {
-    pub is_main: bool,
-    pub is_third_party: bool,
-    pub root_path: String,
-    pub root: String,
-    pub rel: String,
-    pub files: IndexMap<PathBuf, CompileCondition>,
-    // white box test
-    pub wbtest_files: IndexMap<PathBuf, CompileCondition>,
-    // black box test
-    pub test_files: IndexMap<PathBuf, CompileCondition>,
-    // *.mbt.md
-    pub mbt_md_files: IndexMap<PathBuf, CompileCondition>,
-    pub deps: Vec<AliasJSON>,
-    pub wbtest_deps: Vec<AliasJSON>,
-    pub test_deps: Vec<AliasJSON>,
-    pub artifact: String,
-    pub check_command: Option<Vec<String>>,
-    pub wbtest_check_command: Option<Vec<String>>,
-    pub test_check_command: Option<Vec<String>>,
-    pub supported_targets: Vec<TargetBackend>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct AliasJSON {
-    pub path: String,
-    pub alias: String,
-    pub fspath: String,
-}
 
 #[derive(Debug, Serialize, Deserialize, Clone, JsonSchema, Default)]
 pub struct MoonPkgFormatterJSON {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<std::collections::HashSet<String>>")]
     pub ignore: Option<IndexSet<String>>,
+    #[serde(flatten, skip_serializing)]
+    #[schemars(skip)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct MoonPkgFormatter {
     pub ignore: IndexSet<String>,
+}
+
+impl From<MoonPkgFormatterJSON> for MoonPkgFormatter {
+    fn from(config: MoonPkgFormatterJSON) -> Self {
+        Self {
+            ignore: config.ignore.unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, JsonSchema)]
@@ -95,12 +68,15 @@ pub enum PkgJSONImportItem {
         #[serde(skip_serializing_if = "Option::is_none")]
         alias: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        value: Option<Vec<String>>,
+        #[serde(alias = "import-all")]
+        #[serde(rename(serialize = "import-all"))]
+        #[schemars(rename = "import-all")]
+        import_all: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(alias = "sub-package")]
-        #[serde(rename(serialize = "sub-package"))]
-        #[schemars(rename = "sub-package")]
-        sub_package: Option<bool>,
+        value: Option<Vec<String>>,
+        #[serde(flatten, skip_serializing)]
+        #[schemars(skip)]
+        extra: Map<String, Value>,
     },
 }
 
@@ -120,7 +96,7 @@ pub enum BoolOrLink {
 ///   (equivalent to the deprecated `is-main: true`).
 /// - `foreign_library`: a non-main library force-linked into a standalone,
 ///   foreign-consumable artifact (equivalent to the deprecated `link: true`).
-///   Not yet supported on the native/LLVM backends.
+///   The native/LLVM backends build it as a static library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PackageKind {
@@ -137,27 +113,15 @@ impl PackageKind {
             PackageKind::ForeignLibrary => "foreign_library",
         }
     }
-
-    /// The `(is_main, force_link)` this kind lowers to.
-    fn to_flags(self) -> (bool, bool) {
-        match self {
-            PackageKind::Library => (false, false),
-            PackageKind::Executable => (true, false),
-            PackageKind::ForeignLibrary => (false, true),
-        }
-    }
 }
 
 /// The `pkgtype(kind: "...")` declaration in `moon.pkg`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PkgType {
     pub kind: PackageKind,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct SubPackageInMoonPkgJSON {
-    pub files: Vec<String>,
-    pub import: Option<PkgJSONImport>,
+    #[serde(flatten, skip_serializing)]
+    #[schemars(skip)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, JsonSchema)]
@@ -180,8 +144,17 @@ pub enum SupportedTargetsDeclKind {
     description = "A package of MoonBit language"
 )]
 pub struct MoonPkgJSON {
+    /// Mark this package as experimental, warning packages that depend on it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
+    pub experimental: Option<bool>,
+
+    /// Acknowledge all experimental dependencies, or only the listed full package names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "allow-experimental-packages",
+        alias = "allow_experimental_packages"
+    )]
+    pub allow_experimental_packages: Option<AllowExperimentalPackages>,
 
     /// Specify whether this package is a main package or not.
     ///
@@ -198,13 +171,6 @@ pub struct MoonPkgJSON {
     /// supersedes the deprecated `is-main` and `link: true` flags.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pkgtype: Option<PkgType>,
-
-    /// Specify whether this package is a sub package or not
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(alias = "sub-package")]
-    #[serde(rename(serialize = "sub-package"))]
-    #[schemars(rename = "sub-package")]
-    pub sub_package: Option<SubPackageInMoonPkgJSON>,
 
     /// Imported packages of the package
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -224,12 +190,6 @@ pub struct MoonPkgJSON {
     #[schemars(rename = "test-import")]
     pub test_import: Option<PkgJSONImport>,
 
-    /// Whether to import all definitions from the package being tested
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(alias = "test-import-all")]
-    #[schemars(rename = "test-import-all")]
-    pub test_import_all: Option<bool>,
-
     /// Link configuration for the package.
     ///
     /// The boolean form `link: true` (force-link a non-main library) is
@@ -247,6 +207,11 @@ pub struct MoonPkgJSON {
     #[serde(alias = "warn_list")]
     #[schemars(rename = "warn-list")]
     pub warn_list: Option<String>,
+
+    // TODO: Remove recognition when moonc stops reading this deprecated option.
+    #[serde(rename = "test-import-all", skip_serializing)]
+    #[schemars(skip)]
+    pub legacy_test_import_all: Option<bool>,
 
     /// Whether this package participates in proof-oriented workflows.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -271,16 +236,6 @@ pub struct MoonPkgJSON {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub rule: Option<Vec<MoonModRule>>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(alias = "bin-name")]
-    #[schemars(rename = "bin-name")]
-    pub bin_name: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(alias = "bin-target")]
-    #[schemars(rename = "bin-target")]
-    pub bin_target: Option<String>,
 
     /// Supported backend set for this package.
     ///
@@ -316,6 +271,16 @@ pub struct MoonPkgJSON {
     #[serde(alias = "regex-backend")]
     #[schemars(rename = "regex-backend")]
     pub regex_backend: Option<RegexBackend>,
+    #[serde(flatten, skip_serializing)]
+    #[schemars(skip)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, JsonSchema)]
+#[serde(untagged)]
+pub enum AllowExperimentalPackages {
+    Bool(bool),
+    Packages(Vec<String>),
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, JsonSchema)]
@@ -323,6 +288,9 @@ pub struct VirtualPkg {
     #[serde(alias = "has-default")]
     #[schemars(rename = "has-default")]
     pub has_default: bool,
+    #[serde(flatten, skip_serializing)]
+    #[schemars(skip)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, JsonSchema)]
@@ -330,6 +298,9 @@ pub struct VirtualPkg {
 pub struct ImportMemory {
     pub module: String,
     pub name: String,
+    #[serde(flatten, skip_serializing)]
+    #[schemars(skip)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, JsonSchema)]
@@ -337,113 +308,9 @@ pub struct ImportMemory {
 pub struct MemoryLimits {
     pub min: u32,
     pub max: u32,
-}
-
-#[derive(Debug, Clone)]
-pub struct LinkDepItem {
-    pub out: String,
-    pub core_deps: Vec<String>, // need add parent's core files recursively
-    pub package_full_name: String,
-    pub package_sources: Vec<(String, String)>, // (pkgname, source_dir)
-    pub package_path: PathBuf,
-    pub link: Option<Link>,
-    pub install_path: Option<PathBuf>,
-    pub bin_name: Option<String>,
-
-    pub stub_lib: Option<Vec<String>>,
-}
-
-#[rustfmt::skip]
-impl LinkDepItem {
-    pub fn wasm_exports(&self) -> Option<&[String]> { self.link.as_ref()?.wasm.as_ref()?.exports.as_deref() }
-    pub fn wasm_export_memory_name(&self) -> Option<&str> { self.link.as_ref()?.wasm.as_ref()?.export_memory_name.as_deref() }
-    pub fn wasm_import_memory(&self) -> Option<&ImportMemory> { self.link.as_ref()?.wasm.as_ref()?.import_memory.as_ref() }
-    pub fn wasm_memory_limits(&self) -> Option<&MemoryLimits> { self.link.as_ref()?.wasm.as_ref()?.memory_limits.as_ref() }
-    pub fn wasm_shared_memory(&self) -> Option<bool> { self.link.as_ref()?.wasm.as_ref()?.shared_memory }
-    pub fn wasm_heap_start_address(&self) -> Option<u32> { self.link.as_ref()?.wasm.as_ref()?.heap_start_address }
-    pub fn wasm_link_flags(&self) -> Option<&[String]> { self.link.as_ref()?.wasm.as_ref()?.flags.as_deref() }
-
-    pub fn wasm_gc_exports(&self) -> Option<&[String]> { self.link.as_ref()?.wasm_gc.as_ref()?.exports.as_deref() }
-    pub fn wasm_gc_export_memory_name(&self) -> Option<&str> { self.link.as_ref()?.wasm_gc.as_ref()?.export_memory_name.as_deref() }
-    pub fn wasm_gc_import_memory(&self) -> Option<&ImportMemory> { self.link.as_ref()?.wasm_gc.as_ref()?.import_memory.as_ref() }
-    pub fn wasm_gc_memory_limits(&self) -> Option<&MemoryLimits> { self.link.as_ref()?.wasm_gc.as_ref()?.memory_limits.as_ref() }
-    pub fn wasm_gc_shared_memory(&self) -> Option<bool> { self.link.as_ref()?.wasm_gc.as_ref()?.shared_memory }
-    pub fn wasm_gc_link_flags(&self) -> Option<&[String]> { self.link.as_ref()?.wasm_gc.as_ref()?.flags.as_deref() }
-
-    pub fn js_exports(&self) -> Option<&[String]> { self.link.as_ref()?.js.as_ref()?.exports.as_deref() }
-
-    pub fn native_exports(&self) -> Option<&[String]> { self.link.as_ref()?.native.as_ref()?.exports.as_deref() }
-
-    pub fn exports(&self, b: TargetBackend) -> Option<&[String]> {
-        match b {
-            Wasm => self.wasm_exports(),
-            WasmGC => self.wasm_gc_exports(),
-            Js => self.js_exports(),
-            Native => self.native_exports(),
-            LLVM => None,
-        }
-    }
-
-    pub fn export_memory_name(&self, b: TargetBackend) -> Option<&str> {
-        match b {
-            Wasm => self.wasm_export_memory_name(),
-            WasmGC => self.wasm_gc_export_memory_name(),
-            Js => None,
-            Native => None,
-            LLVM => None,
-        }
-    }
-
-    pub fn heap_start_address(&self, b: TargetBackend) -> Option<u32> {
-        match b {
-            Wasm => self.wasm_heap_start_address(),
-            WasmGC => None,
-            Js => None,
-            Native => None,
-            LLVM => None,
-        }
-    }
-
-    pub fn import_memory(&self, b: TargetBackend) -> Option<&ImportMemory> {
-        match b {
-            Wasm => self.wasm_import_memory(),
-            WasmGC => self.wasm_gc_import_memory(),
-            Js => None,
-            Native => None,
-            LLVM => None,
-        }
-    }
-
-    pub fn memory_limits(&self, b:TargetBackend) -> Option<&MemoryLimits> {
-        match b {
-            Wasm => self.wasm_memory_limits(),
-            WasmGC => self.wasm_gc_memory_limits(),
-            Js => None,
-            Native => None,
-            LLVM => None,
-        }
-    }
-
-    pub fn shared_memory(&self, b: TargetBackend) -> Option<bool> {
-        match b {
-            Wasm => self.wasm_shared_memory(),
-            WasmGC => self.wasm_gc_shared_memory(),
-            Js => None,
-            Native => None,
-            LLVM => None,
-        }
-    }
-
-    pub fn link_flags(&self, b: TargetBackend) -> Option<&[String]> {
-        match b {
-            Wasm => self.wasm_link_flags(),
-            WasmGC => self.wasm_gc_link_flags(),
-            Js => None,
-            Native => None,
-            LLVM => None,
-        }
-    }
-
+    #[serde(flatten, skip_serializing)]
+    #[schemars(skip)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, JsonSchema)]
@@ -474,13 +341,15 @@ pub struct WasmLinkConfig {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flags: Option<Vec<String>>,
+    #[serde(flatten, skip_serializing)]
+    #[schemars(skip)]
+    pub extra: Map<String, Value>,
 }
 
 /// Native C/C++ compilation and linking configuration for MoonBit packages.
 ///
 /// Controls how C stub files and main executables are compiled and linked.
-/// The build system uses these flags differently depending on compilation mode:
-/// normal mode creates static libraries, while TCC mode creates dynamic libraries.
+/// C stub object files are collected into static archives.
 #[derive(Debug, Serialize, Deserialize, Clone, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub struct NativeLinkConfig {
@@ -499,7 +368,7 @@ pub struct NativeLinkConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cc_flags: Option<String>,
 
-    /// Linker flags for main executable (also used for stub dynamic libraries in TCC mode)
+    /// Linker flags for the main executable
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cc_link_flags: Option<String>,
 
@@ -511,16 +380,9 @@ pub struct NativeLinkConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stub_cc_flags: Option<String>,
 
-    /// Linker flags for C stub linking (only used in TCC mode for dynamic libraries)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stub_cc_link_flags: Option<String>,
-
-    /// Compiled stub object files as dependencies for the executable
-    ///
-    /// (should not be present in the `pkg.json`, generated and populated later)
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(flatten, skip_serializing)]
     #[schemars(skip)]
-    pub stub_lib_deps: Option<Vec<String>>,
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, JsonSchema)]
@@ -550,6 +412,9 @@ pub struct WasmGcLinkConfig {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub imported_string_constants: Option<String>,
+    #[serde(flatten, skip_serializing)]
+    #[schemars(skip)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, JsonSchema)]
@@ -560,6 +425,9 @@ pub struct JsLinkConfig {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<JsFormat>,
+    #[serde(flatten, skip_serializing)]
+    #[schemars(skip)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Copy, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -588,6 +456,7 @@ impl JsFormat {
 #[serde(rename_all = "kebab-case")]
 pub enum RegexBackend {
     Auto,
+    Direct,
     Block,
     Table,
     Runtime,
@@ -597,6 +466,7 @@ impl RegexBackend {
     pub fn to_flag(&self) -> &'static str {
         match self {
             RegexBackend::Auto => "auto",
+            RegexBackend::Direct => "direct",
             RegexBackend::Block => "block",
             RegexBackend::Table => "table",
             RegexBackend::Runtime => "runtime",
@@ -618,6 +488,9 @@ pub struct Link {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeLinkConfig>,
+    #[serde(flatten, skip_serializing)]
+    #[schemars(skip)]
+    pub extra: Map<String, Value>,
 }
 
 impl Link {
@@ -634,19 +507,73 @@ impl Link {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, JsonSchema)]
+#[derive(Debug, Serialize, Clone, JsonSchema)]
 #[serde(untagged)]
 pub enum MoonPkgGenerate {
     Direct {
         input: StringOrArray,
         output: StringOrArray,
         command: String,
+        #[serde(flatten, skip_serializing)]
+        #[schemars(skip)]
+        extra: Map<String, Value>,
     },
     Rule {
         rule: String,
         input: StringOrArray,
         output: StringOrArray,
+        #[serde(flatten, skip_serializing)]
+        #[schemars(skip)]
+        extra: Map<String, Value>,
     },
+}
+
+impl<'de> Deserialize<'de> for MoonPkgGenerate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Both forms share one object shape. Decode every known field before
+        // checking that exactly one command source was provided.
+        #[derive(Deserialize)]
+        struct Generate {
+            input: StringOrArray,
+            output: StringOrArray,
+            #[serde(default, deserialize_with = "present_string")]
+            command: Option<String>,
+            #[serde(default, deserialize_with = "present_string")]
+            rule: Option<String>,
+            #[serde(flatten)]
+            extra: Map<String, Value>,
+        }
+        fn present_string<'de, D: serde::Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<String>, D::Error> {
+            String::deserialize(deserializer).map(Some)
+        }
+        let Generate {
+            input,
+            output,
+            command,
+            rule,
+            extra,
+        } = Generate::deserialize(deserializer)?;
+        match (command, rule) {
+            (Some(command), None) => Ok(Self::Direct {
+                input,
+                output,
+                command,
+                extra,
+            }),
+            (None, Some(rule)) => Ok(Self::Rule {
+                input,
+                output,
+                rule,
+                extra,
+            }),
+            (Some(_), Some(_)) => Err(serde::de::Error::custom(
+                "`command` and `rule` cannot be used together",
+            )),
+            (None, None) => Err(serde::de::Error::custom("expected `command` or `rule`")),
+        }
+    }
 }
 
 impl MoonPkgGenerate {
@@ -704,7 +631,9 @@ pub struct SubPackageInMoonPkg {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct MoonPkg {
-    pub name: Option<String>,
+    #[serde(default)]
+    pub experimental: bool,
+    pub allow_experimental_packages: Option<AllowExperimentalPackages>,
     pub is_main: bool,
     pub force_link: bool,
     pub sub_package: Option<SubPackageInMoonPkg>,
@@ -720,9 +649,6 @@ pub struct MoonPkg {
     pub targets: Option<CondExprs>,
 
     pub pre_build: Option<Vec<MoonPkgGenerate>>,
-
-    pub bin_name: Option<String>,
-    pub bin_target: Option<TargetBackend>,
 
     pub supported_targets: IndexSet<TargetBackend>,
 
@@ -741,569 +667,98 @@ pub struct MoonPkg {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(transparent)]
+pub struct ImportPath {
+    pub text: String,
+    /// Path and alias spans for a written import. Shared by the build targets that inherit it.
+    #[serde(skip)]
+    pub location: Option<std::sync::Arc<crate::moon_pkg::ImportSpans>>,
+}
+
+impl<T: Into<String>> From<T> for ImportPath {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            location: None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(untagged)]
 pub enum Import {
-    Simple(String),
+    Simple(ImportPath),
     Alias {
-        path: String,
+        path: ImportPath,
         alias: Option<String>,
+        #[serde(default)]
         sub_package: bool,
+        #[serde(default, alias = "import-all")]
+        import_all: bool,
+        /// Backends selected by an import block's `#cfg`; absent means unconditional.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        targets: Option<IndexSet<TargetBackend>>,
     },
 }
 
 impl Import {
-    pub fn get_path(&self) -> &str {
+    pub fn path(&self) -> &ImportPath {
         match self {
-            Self::Simple(v) => v,
+            Self::Simple(path) | Self::Alias { path, .. } => path,
+        }
+    }
+
+    pub fn get_path(&self) -> &str {
+        &self.path().text
+    }
+
+    pub fn supports_backend(&self, backend: TargetBackend) -> bool {
+        match self {
             Self::Alias {
-                path,
-                alias: _,
-                sub_package: _,
-            } => path,
+                targets: Some(targets),
+                ..
+            } => targets.contains(&backend),
+            _ => true,
         }
     }
-}
 
-/// Convert moon.pkg DSL (with `options` key) to MoonPkg struct
-pub fn convert_pkg_dsl_to_package(dsl: moon_pkg::Dsl) -> anyhow::Result<MoonPkg> {
-    Ok(convert_pkg_dsl_to_package_with_supported_targets_decl(dsl, true)?.0)
-}
-
-pub fn convert_pkg_dsl_to_package_with_supported_targets_decl(
-    dsl: moon_pkg::Dsl,
-    emit_warnings: bool,
-) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    // It will validate the top-level keys and merge `options` into the root level.
-    // Might be removed in the future, after we remove the moon.pkg.json and have an
-    // AST to represent moon.pkg files.
-
-    // Top-level DSL keys accepted in `moon.pkg`; the boolean says whether
-    // repeated entries should be collected as a JSON array instead of rejected.
-    let toplevel_keys = std::collections::HashMap::from([
-        ("import", false),
-        ("wbtest-import", false),
-        ("test-import", false),
-        ("options", false),
-        ("warnings", false),
-        ("dev_build", true),
-        ("formatter", false),
-        ("rule", true),
-        ("supported_targets", false),
-        ("pkgtype", false),
-    ]);
-    let mut map = serde_json_lenient::Map::new();
-    for (key, value) in dsl.iter() {
-        let Some(&allow_duplicate) = toplevel_keys.get(key) else {
-            bail!("Unexpected key '{}' found in moon.pkg.", key);
-        };
-        if allow_duplicate {
-            match map
-                .entry(key.to_string())
-                .or_insert_with(|| Value::Array(Vec::new()))
-            {
-                Value::Array(values) => values.push(value.clone()),
-                _ => unreachable!("duplicate key should be initialized as array"),
+    /// Legacy JSON treats an empty alias as omitted for ordinary imports.
+    fn from_json(path: String, alias: Option<String>, import_all: bool) -> Self {
+        let alias = alias.filter(|alias| import_all || !alias.is_empty());
+        if alias.is_none() && !import_all {
+            Self::Simple(path.into())
+        } else {
+            Self::Alias {
+                path: path.into(),
+                alias,
+                sub_package: false,
+                import_all,
+                targets: None,
             }
-            continue;
-        }
-        if map.insert(key.to_string(), value.clone()).is_some() {
-            bail!("Duplicate key '{}' found in moon.pkg.", key);
         }
     }
-    if let Value::Object(options) = map.remove("options").unwrap_or_default() {
-        for (k, v) in options {
-            map.insert(k, v);
-        }
-    }
-    if let Some(warnings) = map.remove("warnings") {
-        let warnings = match warnings {
-            Value::String(s) => s,
-            _ => String::new(),
-        };
-        let legacy_warn_list = match map.remove("warn-list") {
-            Some(Value::String(s)) => s,
-            _ => String::new(),
-        };
-        let merged = format!("{warnings}{legacy_warn_list}");
-        if !merged.is_empty() {
-            map.insert(String::from("warn-list"), Value::String(merged));
-        }
-    }
-    let supported_targets = map.remove("supported_targets");
-    let legacy_supported_targets = map.remove("supported-targets");
-    match (supported_targets, legacy_supported_targets) {
-        (Some(supported_targets), Some(_)) => {
-            if emit_warnings {
-                eprintln!(
-                    "{}",
-                    "Warning: Both `supported_targets = ...` and `options(\"supported-targets\": ...)` are set in `moon.pkg`. Using `supported_targets` and ignoring the old `options(\"supported-targets\")` value."
-                        .yellow()
-                        .bold()
-                );
-            }
-            map.insert(String::from("supported-targets"), supported_targets);
-        }
-        (Some(supported_targets), None) => {
-            map.insert(String::from("supported-targets"), supported_targets);
-        }
-        (None, Some(legacy_supported_targets)) => {
-            if emit_warnings {
-                eprintln!(
-                    "{}",
-                    "Warning: `options(\"supported-targets\": ...)` in `moon.pkg` is deprecated. Please use `supported_targets = ...` instead."
-                        .yellow()
-                        .bold()
-                );
-            }
-            map.insert(String::from("supported-targets"), legacy_supported_targets);
-        }
-        (None, None) => {}
-    }
-    let dev_build = map.remove("dev_build");
-    if let Some(v) = dev_build {
-        if map.contains_key("pre-build") {
-            bail!("`dev_build` cannot be used together with `pre-build` in moon.pkg.");
-        }
-        map.insert(String::from("pre-build"), v);
-    }
-    let json = Value::Object(map);
-    let pkg_json: MoonPkgJSON = serde_json_lenient::from_value(json)?;
-    convert_pkg_json_to_package_with_supported_targets_decl(pkg_json, emit_warnings)
 }
 
 pub fn pkg_json_imports_to_imports(source: Option<PkgJSONImport>) -> Vec<Import> {
-    let mut imports = vec![];
-    if let Some(im) = source {
-        match im {
-            PkgJSONImport::Map(m) => {
-                for (k, v) in m.into_iter() {
-                    match &v {
-                        None => imports.push(Import::Simple(k)),
-                        Some(p) => {
-                            if p.is_empty() {
-                                imports.push(Import::Simple(k));
-                            } else {
-                                imports.push(Import::Alias {
-                                    path: k,
-                                    alias: v,
-                                    sub_package: false,
-                                })
-                            }
-                        }
-                    }
-                }
-            }
-            PkgJSONImport::List(l) => {
-                for item in l.into_iter() {
-                    match item {
-                        PkgJSONImportItem::String(s) => imports.push(Import::Simple(s)),
-                        PkgJSONImportItem::Object {
-                            path,
-                            alias,
-                            value: _,
-                            sub_package,
-                        } => match (alias, sub_package) {
-                            (None, None) => imports.push(Import::Simple(path)),
-                            (Some(alias), None) if alias.is_empty() => {
-                                imports.push(Import::Simple(path))
-                            }
-                            (Some(alias), _) => imports.push(Import::Alias {
-                                path,
-                                alias: Some(alias),
-                                sub_package: sub_package.unwrap_or(false),
-                            }),
-                            (_, Some(sub_package)) => imports.push(Import::Alias {
-                                path: path.clone(),
-                                alias: Some(path.split('/').next_back().unwrap().to_string()),
-                                sub_package,
-                            }),
-                        },
-                    }
-                }
-            }
-        }
-    };
-    imports
-}
-
-pub fn convert_pkg_json_to_package_with_supported_targets_decl(
-    j: MoonPkgJSON,
-    emit_warnings: bool,
-) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let get_imports =
-        |source: Option<PkgJSONImport>| -> Vec<Import> { pkg_json_imports_to_imports(source) };
-
-    let sub_package = j.sub_package.map(|s| SubPackageInMoonPkg {
-        files: s.files,
-        import: get_imports(s.import),
-    });
-    let imports = get_imports(j.import);
-    let wbtest_imports = get_imports(j.wbtest_import);
-    let test_imports = get_imports(j.test_import);
-    let formatter_cfg = j.formatter.unwrap_or_default();
-    let formatter = MoonPkgFormatter {
-        ignore: formatter_cfg.ignore.unwrap_or_default(),
-    };
-
-    // Legacy `is-main`, including the deprecated `name == "main"` alias.
-    let mut legacy_is_main = j.is_main.unwrap_or(false);
-    if let Some(name) = &j.name
-        && name == "main"
-    {
-        legacy_is_main = true;
-        if emit_warnings {
-            eprintln!(
-                "{}",
-                "Warning: The `name` field in `moon.pkg` is now deprecated. For the main package, please use `\"is-main\": true` instead. Refer to the latest documentation at https://www.moonbitlang.com/docs/build-system-tutorial for more information."
-                    .yellow()
-                    .bold()
-            );
-        }
+    match source {
+        None => Vec::new(),
+        Some(PkgJSONImport::Map(map)) => map
+            .into_iter()
+            .map(|(path, alias)| Import::from_json(path, alias, false))
+            .collect(),
+        Some(PkgJSONImport::List(list)) => list
+            .into_iter()
+            .map(|item| match item {
+                PkgJSONImportItem::String(path) => Import::Simple(path.into()),
+                PkgJSONImportItem::Object {
+                    path,
+                    alias,
+                    import_all,
+                    ..
+                } => Import::from_json(path, alias, import_all.unwrap_or(false)),
+            })
+            .collect(),
     }
-    // Legacy `force_link` from the boolean `link: true` (a structured
-    // `link: { ... }` config is not a force-link signal).
-    let legacy_force_link = match &j.link {
-        None => false,
-        Some(BoolOrLink::Bool(b)) => *b,
-        Some(BoolOrLink::Link(_)) => false,
-    };
-
-    // `pkgtype` is the source of truth when present. The legacy `is-main` /
-    // `link: true` flags are honored only as a fallback during migration; an
-    // explicitly-set legacy flag that contradicts `pkgtype` is a hard error,
-    // while a redundant-but-consistent one only warns.
-    let (is_main, force_link) = match j.pkgtype.as_ref().map(|p| p.kind) {
-        Some(kind) => {
-            let (want_main, want_force_link) = kind.to_flags();
-            if let Some(is_main_flag) = j.is_main {
-                if is_main_flag != want_main {
-                    bail!(
-                        "`pkgtype(kind: \"{}\")` conflicts with `is-main: {}` in moon.pkg.",
-                        kind.as_str(),
-                        is_main_flag
-                    );
-                } else if emit_warnings {
-                    eprintln!(
-                        "{}",
-                        format!(
-                            "Warning: `is-main` is redundant with `pkgtype(kind: \"{}\")` in `moon.pkg`. `is-main` is deprecated; please remove it.",
-                            kind.as_str()
-                        )
-                        .yellow()
-                        .bold()
-                    );
-                }
-            }
-            if let Some(BoolOrLink::Bool(link_flag)) = &j.link {
-                if *link_flag != want_force_link {
-                    bail!(
-                        "`pkgtype(kind: \"{}\")` conflicts with `link: {}` in moon.pkg.",
-                        kind.as_str(),
-                        link_flag
-                    );
-                } else if emit_warnings {
-                    eprintln!(
-                        "{}",
-                        format!(
-                            "Warning: `link: {}` is redundant with `pkgtype(kind: \"{}\")` in `moon.pkg`. The boolean `link` is deprecated; please remove it.",
-                            link_flag,
-                            kind.as_str()
-                        )
-                        .yellow()
-                        .bold()
-                    );
-                }
-            }
-            (want_main, want_force_link)
-        }
-        None => (legacy_is_main, legacy_force_link),
-    };
-
-    let bin_target = j
-        .bin_target
-        .as_ref()
-        .map(|s| TargetBackend::str_to_backend(s))
-        .transpose()?;
-
-    let (supported_backends, supported_targets_decl_kind) =
-        resolve_supported_targets(j.supported_targets.as_ref())?;
-
-    if let Some(rules) = &j.rule {
-        let mut names = HashSet::new();
-        for rule in rules {
-            if !names.insert(rule.name.as_str()) {
-                bail!("Duplicate rule name `{}` found in moon.pkg.", rule.name);
-            }
-        }
-    }
-
-    let result = MoonPkg {
-        name: None,
-        is_main,
-        force_link,
-        sub_package,
-        imports,
-        wbtest_imports,
-        test_imports,
-        formatter,
-        link: match j.link {
-            None => None,
-            Some(BoolOrLink::Bool(_)) => None,
-            Some(BoolOrLink::Link(l)) => Some(*l),
-        },
-        warn_list: j.warn_list,
-        proof_enabled: j.proof_enabled.unwrap_or(false),
-        targets: j.targets,
-        pre_build: j.pre_build,
-        bin_name: j.bin_name,
-        bin_target,
-        supported_targets: supported_backends,
-        native_stub: j.native_stub,
-        virtual_pkg: j.virtual_pkg,
-        implement: j.implement,
-        overrides: j.overrides,
-        max_concurrent_tests: j.max_concurrent_tests,
-        regex_backend: j.regex_backend,
-        local_rules: j.rule,
-    };
-    Ok((result, supported_targets_decl_kind))
-}
-
-#[test]
-fn convert_pkg_dsl_supports_supported_targets_shorthand() {
-    let json = crate::moon_pkg::parse(r#"supported_targets = "js""#).unwrap();
-    let (pkg, decl_kind) =
-        convert_pkg_dsl_to_package_with_supported_targets_decl(json, true).unwrap();
-
-    assert_eq!(
-        pkg.supported_targets.iter().copied().collect::<Vec<_>>(),
-        vec![Js]
-    );
-    assert_eq!(decl_kind, SupportedTargetsDeclKind::Expr);
-}
-
-#[test]
-fn convert_pkg_dsl_prefers_supported_targets_over_options_supported_targets() {
-    let json = crate::moon_pkg::parse(
-        r#"
-supported_targets = "js"
-options(
-  "supported-targets": "+native",
-)
-"#,
-    )
-    .unwrap();
-    let (pkg, decl_kind) =
-        convert_pkg_dsl_to_package_with_supported_targets_decl(json, true).unwrap();
-
-    assert_eq!(
-        pkg.supported_targets.iter().copied().collect::<Vec<_>>(),
-        vec![Js]
-    );
-    assert_eq!(decl_kind, SupportedTargetsDeclKind::Expr);
-}
-
-#[test]
-fn convert_pkgtype_derives_is_main_and_force_link() {
-    let cases = [
-        ("library", false, false),
-        ("executable", true, false),
-        ("foreign_library", false, true),
-    ];
-    for (kind, want_is_main, want_force_link) in cases {
-        let src = format!(r#"pkgtype(kind: "{kind}")"#);
-        let json = crate::moon_pkg::parse(&src).unwrap();
-        let (pkg, _) = convert_pkg_dsl_to_package_with_supported_targets_decl(json, false).unwrap();
-        assert_eq!(pkg.is_main, want_is_main, "is_main for kind {kind}");
-        assert_eq!(
-            pkg.force_link, want_force_link,
-            "force_link for kind {kind}"
-        );
-    }
-}
-
-#[test]
-fn convert_pkgtype_defaults_to_library_when_absent() {
-    let json = crate::moon_pkg::parse("").unwrap();
-    let (pkg, _) = convert_pkg_dsl_to_package_with_supported_targets_decl(json, false).unwrap();
-    assert!(!pkg.is_main);
-    assert!(!pkg.force_link);
-}
-
-#[test]
-fn convert_pkgtype_conflicts_with_is_main() {
-    let json = crate::moon_pkg::parse(
-        r#"
-pkgtype(kind: "library")
-options("is-main": true)
-"#,
-    )
-    .unwrap();
-    let err = convert_pkg_dsl_to_package_with_supported_targets_decl(json, false).unwrap_err();
-    assert!(
-        err.to_string().contains("conflicts with `is-main"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn convert_pkgtype_conflicts_with_link_bool() {
-    let json = crate::moon_pkg::parse(
-        r#"
-pkgtype(kind: "library")
-options("link": true)
-"#,
-    )
-    .unwrap();
-    let err = convert_pkg_dsl_to_package_with_supported_targets_decl(json, false).unwrap_err();
-    assert!(
-        err.to_string().contains("conflicts with `link"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn convert_pkgtype_accepts_redundant_consistent_flags() {
-    let json = crate::moon_pkg::parse(
-        r#"
-pkgtype(kind: "executable")
-options("is-main": true)
-"#,
-    )
-    .unwrap();
-    let (pkg, _) = convert_pkg_dsl_to_package_with_supported_targets_decl(json, false).unwrap();
-    assert!(pkg.is_main);
-    assert!(!pkg.force_link);
-}
-
-#[test]
-fn convert_pkgtype_foreign_library_allows_structured_link() {
-    // A structured `link: { ... }` is pure config, not a force-link signal,
-    // so it must not conflict with `pkgtype`.
-    let json = crate::moon_pkg::parse(
-        r#"
-pkgtype(kind: "foreign_library")
-options("link": { "js": { "format": "esm" } })
-"#,
-    )
-    .unwrap();
-    let (pkg, _) = convert_pkg_dsl_to_package_with_supported_targets_decl(json, false).unwrap();
-    assert!(!pkg.is_main);
-    assert!(pkg.force_link);
-    assert!(pkg.link.is_some());
-}
-
-#[test]
-fn convert_pkg_dsl_supports_proof_enabled() {
-    let json = crate::moon_pkg::parse(
-        r#"
-options(
-  "proof-enabled": true,
-)
-"#,
-    )
-    .unwrap();
-    let (pkg, _) = convert_pkg_dsl_to_package_with_supported_targets_decl(json, true).unwrap();
-
-    assert!(pkg.proof_enabled);
-}
-
-#[test]
-fn convert_pkg_dsl_supports_dev_build_rule() {
-    let json = crate::moon_pkg::parse(
-        r#"
-dev_build(rule: "rule1", input: "abc", output: "def")
-"#,
-    )
-    .unwrap();
-
-    let (pkg, _) = convert_pkg_dsl_to_package_with_supported_targets_decl(json, true).unwrap();
-    let pre_build = pkg.pre_build.unwrap();
-    let MoonPkgGenerate::Rule {
-        rule,
-        input,
-        output,
-    } = &pre_build[0]
-    else {
-        panic!("expected rule pre-build");
-    };
-    assert_eq!(rule, "rule1");
-    let StringOrArray::String(input) = input else {
-        panic!("expected string input");
-    };
-    assert_eq!(input, "abc");
-    let StringOrArray::String(output) = output else {
-        panic!("expected string output");
-    };
-    assert_eq!(output, "def");
-}
-
-#[test]
-fn convert_pkg_dsl_supports_package_local_rules() {
-    let json = crate::moon_pkg::parse(
-        r#"
-rule(name: "rule1", command: "exe1 $input -o $output")
-dev_build(rule: "rule1", input: "abc", output: "def")
-"#,
-    )
-    .unwrap();
-
-    let (pkg, _) = convert_pkg_dsl_to_package_with_supported_targets_decl(json, true).unwrap();
-    let rules = pkg.local_rules.as_ref().expect("expected local rules");
-    assert_eq!(rules.len(), 1);
-    assert_eq!(rules[0].name, "rule1");
-    assert_eq!(rules[0].command, "exe1 $input -o $output");
-}
-
-#[test]
-fn convert_pkg_dsl_rejects_duplicate_package_local_rule_names() {
-    let json = crate::moon_pkg::parse(
-        r#"
-rule(name: "rule1", command: "exe1")
-rule(name: "rule1", command: "exe2")
-"#,
-    )
-    .unwrap();
-
-    let err = convert_pkg_dsl_to_package_with_supported_targets_decl(json, true).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("Duplicate rule name `rule1` found in moon.pkg.")
-    );
-}
-
-#[test]
-fn convert_pkg_dsl_rejects_mixed_dev_build_and_pre_build() {
-    let json = crate::moon_pkg::parse(
-        r#"
-dev_build(rule: "rule1", input: "abc", output: "def")
-options(
-  "pre-build": [],
-)
-"#,
-    )
-    .unwrap();
-
-    let err = convert_pkg_dsl_to_package_with_supported_targets_decl(json, true).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("`dev_build` cannot be used together with `pre-build`")
-    );
-}
-
-#[test]
-fn convert_pkg_json_supports_proof_enabled_hyphenated() {
-    let json: MoonPkgJSON = serde_json_lenient::from_str(
-        r#"
-{
-  "proof-enabled": true
-}
-"#,
-    )
-    .unwrap();
-    let (pkg, _) = convert_pkg_json_to_package_with_supported_targets_decl(json, true).unwrap();
-
-    assert!(pkg.proof_enabled);
 }
 
 #[test]
@@ -1333,20 +788,4 @@ fn validate_pkg_json_schema() {
         "/../../docs/manual-zh/src/source/pkg_json_schema.html"
     );
     std::fs::write(zh_html_path, content).unwrap();
-}
-
-#[test]
-fn package_manifest_warnings_are_local_only() {
-    let should_warn = |path: &std::path::Path| {
-        !path
-            .components()
-            .any(|component| component.as_os_str() == crate::constants::DEP_PATH)
-    };
-
-    assert!(should_warn(std::path::Path::new(
-        "/tmp/project/main/moon.pkg"
-    )));
-    assert!(!should_warn(std::path::Path::new(
-        "/tmp/project/.mooncakes/user/pkg/moon.pkg"
-    )));
 }

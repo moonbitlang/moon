@@ -1,26 +1,24 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use std::collections::HashMap;
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
-use indexmap::IndexSet;
-use moonutil::resolution::ModuleSource;
-use moonutil::target::TargetBackend;
+use moonutil::{moon_pkg::ImportSpans, resolution::ModuleSource};
 use petgraph::prelude::DiGraphMap;
 use slotmap::SparseSecondaryMap;
 
@@ -31,11 +29,22 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct DepEdge {
-    /// The short alias for this import item. This should be unique among all
-    /// imports available to the current build target.
-    pub short_alias: arcstr::Substr,
+    /// The resolved alias. An explicit `@_` side-effect import has no binding.
+    pub alias: Option<arcstr::Substr>,
+    /// Whether this dependency imports all names unqualified in addition to
+    /// exposing the package through its alias.
+    pub import_all: bool,
     /// The kind of the import, whether it's a imported for source, test, or others.
     pub kind: TargetKind,
+    /// The import that supplied this binding; inferred build-system bindings have no declaration.
+    pub declaration: Option<Arc<ImportSpans>>,
+}
+
+impl DepEdge {
+    /// Alias spelling used when reporting the dependency in trees and metadata.
+    pub fn display_alias(&self) -> &str {
+        self.alias.as_deref().unwrap_or("_")
+    }
 }
 
 /// Represents resolved virtual package user information.
@@ -49,9 +58,9 @@ pub struct VirtualUser {
     pub overrides: SparseSecondaryMap<PackageId, PackageId>,
 }
 
-/// The dependency relationship between build targets
+/// Imports between package build targets, virtual-package associations, and backend support.
 #[derive(Clone, Debug, Default)]
-pub struct DepRelationship {
+pub struct PackageRelations {
     /// A graph with build targets as nodes and dependency relationship as edges.
     ///
     /// The edges should point from dependent (downstream) to dependency (upstream).
@@ -68,20 +77,47 @@ pub struct DepRelationship {
     /// A map from package to the virtual package it implements, if any.
     pub virt_impl: SparseSecondaryMap<PackageId, PackageId>,
 
-    /// Per-build-target supported backends after dependency propagation.
+    /// Targets whose own declaration or active transitive dependencies do not
+    /// support the backend used to resolve this relationship.
     ///
-    /// This is the realizable backend set of each build target:
-    /// `declared(package) ∩ realizable(dep1) ∩ realizable(dep2) ...`.
-    /// The set may be stricter than package-level `supported_targets`.
-    pub realizable_supported_targets: HashMap<BuildTarget, IndexSet<TargetBackend>>,
+    /// Other backends may activate different imports and must be checked using
+    /// their own package relationships.
+    pub unsupported_targets: HashSet<BuildTarget>,
+}
+
+/// Nonfatal problems found while resolving package relationships.
+/// Package identities refer to the declarations supplied to the solver.
+#[derive(Debug)]
+pub enum PackageWarning {
+    ImplicitBlackboxAlias {
+        importer: PackageId,
+        dependency: PackageId,
+        span: Option<moonutil::moon_pkg::Span>,
+    },
+    ExecutableDependency {
+        importer: PackageId,
+        dependency: PackageId,
+        import_kind: TargetKind,
+    },
+    ExperimentalDependency {
+        importer: PackageId,
+        dependency: PackageId,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum SolveError {
+pub enum PackageResolutionError {
+    #[error(
+        "toolchain is incomplete: missing standard-library package `{package}`; \
+         reinstall the toolchain or check MOON_CORE_OVERRIDE"
+    )]
+    MissingStdlibPackage { package: &'static str },
+
     #[error("Cannot find import '{import}' in {package_fqn}")]
     ImportNotFound {
         import: String,
         package_fqn: PackageFQNWithSource,
+        location: Option<Box<(PathBuf, moonutil::moon_pkg::Span)>>,
     },
 
     #[error(
@@ -113,6 +149,8 @@ pub enum SolveError {
         second_import_node: BuildTarget,
         second_import: PackageFQNWithSource,
         second_import_kind: TargetKind,
+        /// Earlier and later declarations in the importing manifest.
+        declarations: Option<Box<(PathBuf, [Arc<ImportSpans>; 2])>>,
     },
 
     #[error(
@@ -170,7 +208,7 @@ pub enum SolveError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub struct MultipleError(pub Vec<SolveError>);
+pub struct MultipleError(pub Vec<PackageResolutionError>);
 
 impl std::fmt::Display for MultipleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

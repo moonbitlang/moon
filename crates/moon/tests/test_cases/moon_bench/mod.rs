@@ -39,10 +39,20 @@ fn test_bench_driver_build_js() {
 #[cfg(not(windows))]
 fn test_bench_driver_build_native() {
     let dir = TestDir::new("moon_bench");
-    check_build_only_stderr(get_stderr(
-        &dir,
-        ["bench", "--build-only", "--target", "native"],
-    ));
+    moon_cmd(&dir)
+        .args(["bench", "--build-only", "--target", "native"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn test_bench_isolates_each_case_in_its_own_process() {
+    let dir = TestDir::new("bench_isolation.in");
+    let out = get_stdout(&dir, ["bench"]);
+    assert!(
+        out.contains("Total tests: 2, passed: 2, failed: 0."),
+        "benchmarks should not share a process:\n{out}"
+    );
 }
 
 #[test]

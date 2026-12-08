@@ -1,73 +1,68 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use crate::cli::diagnostic::ManifestDiagnostics;
+use crate::cli::target::SurfaceTarget;
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::{io::Read, path::Path, path::PathBuf};
 
 use anyhow::{Context, bail};
+use moonbuild::BuildMeta;
+use moonbuild::compile::{BuildRequest, BuildSession, MetadataOutput};
+use moonbuild::execution::BuildInput;
 use moonbuild_rupes_recta::{
-    ResolveOutput,
-    build_plan::InputDirective,
+    DiscoveredProject, RunMode,
+    build_plan::{ArtifactKey, InputDirective},
     intent::UserIntent,
-    model::{BackendConfig, PackageId},
+    model::PackageId,
+    target_layout::TargetLayout,
 };
-use mooncake::pkg::sync::SyncOutputOptions;
-use moonutil::cli_support::AutoSyncFlags;
+use mooncake::cli::AutoSyncFlags;
 use moonutil::command_output::CommandOutput;
 use moonutil::project::{PackageDirs, ProjectProbe};
 use moonutil::{
-    build_options::{RunMode, TestArtifacts},
+    cache::{CacheKind, resolve_cache_root},
     constants::is_moon_pkg_exist,
-    locks::FileLock,
     target::TargetBackend,
-    user_log::UserLog,
 };
 use tracing::{Level, instrument};
 
-use crate::filter::ensure_package_supports_backend;
-use crate::rr_build;
-use crate::rr_build::preconfig_compile;
-use crate::rr_build::{BuildConfig, CalcUserIntentOutput};
+use super::selection::ensure_package_supports_backend;
 
-use super::{BuildFlags, UniversalFlags};
+use super::{BuildFlags, TestArtifacts, UniversalFlags};
 
-struct ResolvedRunSelection {
+pub(super) struct ResolvedRunSelection {
     package: PackageId,
+    target_backend: TargetBackend,
 }
 
 impl ResolvedRunSelection {
     fn into_user_intent(
         self,
         input_path: &str,
-        resolve_output: &ResolveOutput,
+        discovered: &DiscoveredProject,
         value_tracing: bool,
-        target_backend: TargetBackend,
-    ) -> Result<CalcUserIntentOutput, anyhow::Error> {
-        if !resolve_output
-            .pkg_dirs
-            .get_package(self.package)
-            .raw
-            .is_main
-        {
+    ) -> Result<BuildRequest, anyhow::Error> {
+        if !discovered.pkg_dirs.get_package(self.package).raw.is_main {
             bail!("`{}` is not a main package", input_path);
         }
-        ensure_package_supports_backend(resolve_output, self.package, target_backend)?;
+        ensure_package_supports_backend(discovered, self.package, self.target_backend)?;
 
         let directive = if value_tracing {
             InputDirective {
@@ -84,7 +79,10 @@ impl ResolvedRunSelection {
 /// Run a main package
 #[derive(Debug, clap::Parser, Clone)]
 #[clap(group = clap::ArgGroup::new("run_source").required(true).multiple(false))]
-pub(crate) struct RunSubcommand {
+pub(super) struct RunSubcommand {
+    #[clap(skip)]
+    pub(super) handoff: Option<moonutil::run_handoff::RunHandoff>,
+
     /// The package, .mbt/.mbtx file, or `-` to read `.mbtx` source from stdin
     #[clap(group = "run_source")]
     pub package_or_mbt_file: Option<String>,
@@ -105,8 +103,9 @@ pub(crate) struct RunSubcommand {
     #[clap(trailing_var_arg = true, num_args = 0.., allow_hyphen_values = true)]
     pub args: Vec<String>,
 
-    #[clap(skip)]
-    pub(crate) moonrun_policy: Option<PathBuf>,
+    /// Pass a moonrun JSON policy file to Wasm backends; ignored by other backends
+    #[clap(long = "wasm-policy", value_name = "PATH")]
+    pub(super) moonrun_policy: Option<PathBuf>,
 
     #[clap(flatten)]
     pub auto_sync_flags: AutoSyncFlags,
@@ -132,87 +131,79 @@ impl RunOutputVerbosity {
         }
     }
 
-    fn sync_output(self) -> SyncOutputOptions {
-        SyncOutputOptions::new(!self.verbose, self.verbose)
-    }
-
     fn suppress_build_progress(self) -> bool {
         !self.verbose
     }
 }
 
 /// Controls how `moon run` builds the executable before it is consumed.
-///
-/// Normal execution preserves the existing debug-native fast path by allowing
-/// `tcc -run`. Consumers that need a standalone executable, such as profilers,
-/// should disable it.
-pub(crate) struct BuildRunExecutableOptions {
-    /// Whether native debug builds may use `tcc -run`.
-    ///
-    /// `tcc -run` executes through `tcc @rspfile` and does not provide the same
-    /// standalone executable shape as regular native execution.
-    try_tcc_run: bool,
+pub(super) struct BuildRunExecutableOptions {
     /// Whether dry-run output should include the final executable invocation.
     print_dry_run_run_command: bool,
     output: RunOutputVerbosity,
     /// Backend to use when neither CLI flags nor single-file metadata selects one.
     default_target_backend: TargetBackend,
+    /// Synthetic stdin and inline sources live in a temporary directory, but
+    /// relative embedded-policy paths retain the invocation directory.
+    embedded_policy_source_dir: Option<PathBuf>,
 }
 
 impl BuildRunExecutableOptions {
     fn for_run(cli: &UniversalFlags) -> Self {
         Self {
-            try_tcc_run: !cli.dry_run,
             print_dry_run_run_command: true,
             output: RunOutputVerbosity::from_flags(cli),
             default_target_backend: TargetBackend::default(),
+            embedded_policy_source_dir: None,
         }
     }
 
-    pub(crate) fn for_profile(cli: &UniversalFlags) -> Self {
+    pub(super) fn for_profile(cli: &UniversalFlags) -> Self {
         Self {
-            // Profiling needs a stable executable path for xctrace to launch.
-            // The TCC fast path may run directly from generated C instead.
-            try_tcc_run: false,
             // The dry-run output should show the profiled invocation, not the
             // plain executable command that `moon run` would normally print.
             print_dry_run_run_command: false,
             output: RunOutputVerbosity::from_flags(cli),
             default_target_backend: TargetBackend::default(),
+            embedded_policy_source_dir: None,
         }
     }
 }
 
+pub(super) struct EmbeddedMbtxPolicy {
+    source: PathBuf,
+    source_dir_override: Option<PathBuf>,
+}
+
+pub(super) enum RunArtifact {
+    WasmFile,
+    Built(TargetLayout),
+}
+
 /// A built executable plus the state needed to consume it.
 ///
-/// The build step keeps the target-directory lock alive until the caller either
-/// runs the program or explicitly releases the lock. This preserves the previous
-/// `moon run` behavior while allowing other consumers to reuse the same build
-/// stage.
-pub(crate) struct RunExecutable {
+/// Normal builds keep the target-directory lock alive until the caller
+/// either runs the program or explicitly releases the lock. Other consumers can
+/// reuse the same build stage without releasing the lock between planning and
+/// compilation.
+pub(super) struct RunExecutable {
     /// Path to the executable-like artifact that should be launched or reported.
-    pub(crate) executable: PathBuf,
-    /// Backend configuration used to build and execute this artifact.
-    pub(crate) backend: BackendConfig,
-    pub(crate) opt_level: moonutil::cond_expr::OptLevel,
-    pub(crate) target_dir: PathBuf,
+    pub(super) executable: PathBuf,
+    pub(super) artifact: RunArtifact,
+    pub(super) embedded_mbtx_policy: Option<EmbeddedMbtxPolicy>,
     source_dir: PathBuf,
     build_exit_code: Option<i32>,
-    lock: Option<FileLock>,
+    lock: Option<BuildSession>,
 }
 
 struct BuildExecutableFromPlanOptions {
     print_dry_run_run_command: bool,
     output: RunOutputVerbosity,
-}
-
-enum RunBuildInput {
-    Ordinary(rr_build::BuildInput),
-    Standalone(rr_build::StandaloneBuildInput),
+    embedded_mbtx_policy: Option<EmbeddedMbtxPolicy>,
 }
 
 impl RunExecutable {
-    pub(crate) fn ensure_build_success(&self) -> anyhow::Result<()> {
+    pub(super) fn ensure_build_success(&self) -> anyhow::Result<()> {
         if let Some(build_exit_code) = self.build_exit_code
             && build_exit_code != 0
         {
@@ -222,7 +213,7 @@ impl RunExecutable {
     }
 
     /// Release the target-directory lock without running the executable.
-    pub(crate) fn release_lock(&mut self) {
+    pub(super) fn release_lock(&mut self) {
         drop(self.lock.take());
     }
 }
@@ -275,9 +266,13 @@ fn run_source_as_single_file(
     source: String,
     temp_name: &str,
     source_name: &str,
-    options: BuildRunExecutableOptions,
+    mut options: BuildRunExecutableOptions,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
+    options.embedded_policy_source_dir = Some(
+        std::env::current_dir()
+            .with_context(|| format!("failed to resolve {source_name} policy source directory"))?,
+    );
     let temp_dir = tempfile::TempDir::new()
         .with_context(|| format!("failed to create temporary directory for {source_name} run"))?;
     let input_path = temp_dir.path().join(temp_name);
@@ -289,6 +284,7 @@ fn run_source_as_single_file(
     })?;
 
     let RunSubcommand {
+        handoff,
         command: _,
         build_flags,
         args,
@@ -299,6 +295,7 @@ fn run_source_as_single_file(
         ..
     } = cmd;
     let cmd = RunSubcommand {
+        handoff,
         package_or_mbt_file: Some(input_path.to_string_lossy().into_owned()),
         command: None,
         build_flags,
@@ -344,22 +341,21 @@ fn build_wasm_file_executable_from_arg(
 
     let print_dir = std::env::current_dir().context("failed to get current directory")?;
     if cli.dry_run {
-        let mut run_cmd = crate::run::command_for_with_moonrun_policy(
+        let mut run_cmd = crate::run::command_for_with_moonrun_policy_source_dir(
             crate::run::ExecutionMode::MoonRun,
             &wasm_path,
-            None,
             cmd.moonrun_policy.as_deref(),
+            None,
         );
         run_cmd.args(&cmd.args);
-        let command = rr_build::format_dry_run_command(&run_cmd, &print_dir);
+        let command = crate::dry_run::format_dry_run_command(&run_cmd, &print_dir);
         output.write_result(|writer| writeln!(writer, "{command}"))?;
     }
 
     Ok(RunExecutable {
         executable: wasm_path,
-        backend: BackendConfig::WasmGc { use_wat: false },
-        opt_level: moonutil::cond_expr::OptLevel::Debug,
-        target_dir: print_dir.clone(),
+        artifact: RunArtifact::WasmFile,
+        embedded_mbtx_policy: None,
         source_dir: print_dir,
         build_exit_code: (!cli.dry_run).then_some(0),
         lock: None,
@@ -367,11 +363,29 @@ fn build_wasm_file_executable_from_arg(
 }
 
 #[instrument(skip_all)]
-pub(crate) fn run_run(
+pub(super) fn run_run(
     cli: &UniversalFlags,
-    cmd: RunSubcommand,
+    mut cmd: RunSubcommand,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
+    if cmd.handoff.is_some() && (cli.dry_run || cmd.build_only || cmd.profile) {
+        bail!("Moonrun handoff cannot be combined with --dry-run, --build-only, or --profile");
+    }
+    if cmd.handoff.is_some() {
+        if cmd.build_flags.target.is_empty() {
+            cmd.build_flags.target.push(SurfaceTarget::Wasm);
+        }
+        // Handoff keeps Wasm inside the embedding Engine. Native and JS use
+        // ordinary Moon process execution; reject before consuming stdin or building.
+        if cmd
+            .build_flags
+            .target
+            .iter()
+            .any(|target| !matches!(target, SurfaceTarget::Wasm | SurfaceTarget::WasmGC))
+        {
+            bail!("Moonrun handoff only supports Wasm targets");
+        }
+    }
     if cmd.profile {
         return super::profile::run_profiled_run(cli, cmd, output);
     }
@@ -402,7 +416,7 @@ pub(crate) fn run_run(
 /// This handles the same package-vs-single-file selection as `moon run`, but
 /// stops before executing the artifact. Callers can then run it, print
 /// `--build-only` metadata, or pass it to another tool.
-pub(crate) fn build_run_executable(
+pub(super) fn build_run_executable(
     cli: &UniversalFlags,
     cmd: &RunSubcommand,
     options: BuildRunExecutableOptions,
@@ -423,7 +437,7 @@ pub(crate) fn build_run_executable(
     let is_mbtx = input.ends_with(".mbtx");
     let run_start_dir = resolve_run_start_dir(input)?;
 
-    let mut query = cli
+    let query = cli
         .source_tgt_dir
         .query_from(&run_start_dir, cli.workspace_env.clone())?;
     match query.probe_project()? {
@@ -470,149 +484,158 @@ fn build_package_executable(
     let dirs = cli
         .source_tgt_dir
         .query_from(&run_start_dir, cli.workspace_env.clone())?
+        .select(user_log)?
         .package_dirs()?;
     let PackageDirs {
         source_dir,
         target_dir,
-        mooncake_bin_dir,
         ..
     } = &dirs;
 
-    let resolve_cfg = moonbuild_rupes_recta::ResolveConfig::new(
-        cmd.auto_sync_flags.clone(),
-        !cmd.build_flags.std(),
+    let preparation_config = moonbuild::prepare::ProjectPreparationConfig::new(
+        cmd.auto_sync_flags.frozen,
         cmd.build_flags.enable_coverage,
-        cli.workspace_env.clone(),
     )
-    .with_sync_output(options.output.sync_output());
-    let synced_env = moonbuild_rupes_recta::sync_dependencies(&resolve_cfg, &dirs)?;
-    let resolve_output =
-        moonbuild_rupes_recta::resolve_synced_project(&resolve_cfg, synced_env, user_log)?;
-    let (build_meta, build_graph) = plan_run_rr_from_resolved(
+    .with_jobs(cmd.build_flags.jobs)
+    .with_quiet_sync(!options.output.verbose);
+    let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
+    let discovery = moonbuild::prepare::sync_and_discover_project(
+        &preparation_config,
+        &dirs,
+        user_log,
+        &diagnostics,
+    );
+    let discovered = diagnostics.finish(discovery)?;
+    let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
+    let (build_meta, build_graph) = plan_run_rr_from_discovered(
+        &session,
         cli,
         cmd,
-        target_dir,
-        mooncake_bin_dir,
         selected_target_backend,
-        resolve_output,
-        options.try_tcc_run,
-        user_log,
+        discovered,
+        &diagnostics,
     )?;
     build_executable_from_plan(
         cli,
         cmd,
         source_dir,
-        target_dir,
         &build_meta,
-        RunBuildInput::Ordinary(build_graph),
+        build_graph,
+        session,
         BuildExecutableFromPlanOptions {
             print_dry_run_run_command: options.print_dry_run_run_command,
             output: options.output,
+            embedded_mbtx_policy: None,
         },
         output,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn plan_run_rr_from_resolved(
+/// Selects the run package and backend, resolves packages, then plans the run.
+pub(super) fn plan_run_rr_from_discovered(
+    session: &BuildSession,
     cli: &UniversalFlags,
     cmd: &RunSubcommand,
-    target_dir: &Path,
-    mooncake_bin_dir: &Path,
     selected_target_backend: Option<TargetBackend>,
-    resolve_output: ResolveOutput,
-    try_tcc_run: bool,
-    user_log: &UserLog,
-) -> anyhow::Result<(rr_build::BuildMeta, rr_build::BuildInput)> {
+    discovered: DiscoveredProject,
+    reporter: &ManifestDiagnostics<'_>,
+) -> anyhow::Result<(BuildMeta, BuildInput)> {
+    let user_log = session.user_log();
     let input_path = cmd
         .package_or_mbt_file
-        .clone()
+        .as_deref()
         .expect("package run planning requires a positional input");
-    let selection = resolve_run_selection(&input_path, &resolve_output)?;
-    let package = resolve_output.pkg_dirs.get_package(selection.package);
-    let selected_target_backend = Some(
-        selected_target_backend
-            .or_else(|| {
-                resolve_output
-                    .module_rel
-                    .module_info(package.module)
-                    .preferred_target
-            })
-            .unwrap_or_default(),
-    );
-    let mut preconfig = preconfig_compile(
-        &cmd.auto_sync_flags,
-        cli,
-        &cmd.build_flags,
-        selected_target_backend,
-        target_dir,
-        RunMode::Run,
-    );
-    preconfig.try_tcc_run = try_tcc_run;
-
-    let value_tracing = cmd.build_flags.enable_value_tracing;
-
-    let planning_context = rr_build::prepare_resolved_build(
-        &preconfig,
-        &cli.unstable_feature,
-        target_dir,
-        user_log,
-        &resolve_output,
-    )?;
+    let selection = resolve_run_selection(input_path, &discovered, selected_target_backend)?;
+    let target_backend = selection.target_backend;
     let intent = selection.into_user_intent(
-        &input_path,
-        &resolve_output,
-        value_tracing,
-        planning_context.target_backend(),
+        input_path,
+        &discovered,
+        cmd.build_flags.enable_value_tracing,
     )?;
-    rr_build::plan_resolved_build_from_intent(
-        preconfig,
-        &cli.unstable_feature,
+    let configuration = cmd
+        .build_flags
+        .configuration(target_backend, RunMode::Run)?;
+    let resolved_project = reporter.finish_resolution(
+        discovered.resolve_packages(&[configuration.backend]),
         user_log,
-        planning_context,
+    )?;
+    let compile_config = cmd.build_flags.compile_config(
+        cli,
+        configuration,
+        session.target_dir(),
+        RunMode::Run,
+        user_log,
+        &resolved_project,
+    )?;
+    session.plan(
+        compile_config,
         intent,
-        mooncake_bin_dir,
-        resolve_output,
+        resolved_project,
+        cmd.build_flags.jobs,
+        cmd.auto_sync_flags.frozen,
     )
 }
 
 #[instrument(level = Level::DEBUG, skip_all)]
 fn get_run_cmd(
-    build_meta: &rr_build::BuildMeta,
+    build_meta: &BuildMeta,
     argv: &[String],
     moonrun_policy: Option<&Path>,
+    policy_source_dir: Option<&Path>,
 ) -> std::process::Command {
     let executable = get_run_executable(build_meta);
-    let mut cmd = crate::run::command_for_with_moonrun_policy(
-        crate::run::ExecutionMode::from(&build_meta.backend),
+    let mut cmd = crate::run::command_for_with_moonrun_policy_source_dir(
+        crate::run::ExecutionMode::from(build_meta.target_backend()),
         executable,
-        None,
         moonrun_policy,
+        policy_source_dir,
     );
     cmd.args(argv);
     cmd
 }
 
+pub(super) fn effective_moonrun_policy<'a>(
+    cli_policy: Option<&'a Path>,
+    embedded_policy: Option<&'a EmbeddedMbtxPolicy>,
+) -> (Option<&'a Path>, Option<&'a Path>) {
+    match (cli_policy, embedded_policy) {
+        (Some(policy), _) => (Some(policy), None),
+        (None, Some(policy)) => (
+            Some(policy.source.as_path()),
+            policy.source_dir_override.as_deref(),
+        ),
+        (None, None) => (None, None),
+    }
+}
+
 /// Extract the single executable artifact emitted for a `UserIntent::Run` plan.
-fn get_run_executable(build_meta: &rr_build::BuildMeta) -> &Path {
-    let (_, artifact) = build_meta
+fn get_run_executable(build_meta: &BuildMeta) -> &Path {
+    let (_, paths) = build_meta
         .artifacts
+        .iter()
+        .find(|(artifact, _)| matches!(artifact, ArtifactKey::Executable { .. }))
+        .expect("run planning should request an executable artifact");
+    paths
         .first()
-        .expect("Expected exactly one build node emitted by `calc_user_intent`");
-    artifact
-        .artifacts
-        .first()
-        .expect("Expected exactly one executable as the output of the build node")
+        .expect("the executable artifact should resolve to one path")
 }
 
 #[instrument(level = Level::DEBUG, skip_all)]
 fn resolve_run_selection(
     input_path: &str,
-    resolve_output: &ResolveOutput,
+    discovered: &DiscoveredProject,
+    selected_target_backend: Option<TargetBackend>,
 ) -> Result<ResolvedRunSelection, anyhow::Error> {
-    let (dir, _filename) = crate::filter::canonicalize_with_filename(Path::new(input_path))?;
-    let package = crate::filter::filter_pkg_by_dir(resolve_output, &dir)?;
-    Ok(ResolvedRunSelection { package })
+    let (dir, _filename) = super::selection::canonicalize_with_filename(Path::new(input_path))?;
+    let package = super::selection::filter_pkg_by_dir(discovered, &dir)?;
+    let module = discovered.pkg_dirs.get_package(package).module;
+    let target_backend = selected_target_backend
+        .or_else(|| discovered.module_graph.module_info(module).preferred_target)
+        .unwrap_or_default();
+    Ok(ResolvedRunSelection {
+        package,
+        target_backend,
+    })
 }
 
 /// Build a standalone `.mbt`/`.mbtx` input through the synthesized single-file
@@ -632,7 +655,7 @@ fn build_single_file_executable_from_arg(
         cli,
         cmd,
         single_file_dirs.package_dirs,
-        single_file_dirs.file_path,
+        single_file_dirs.input_path,
         options,
         output,
     )
@@ -649,11 +672,22 @@ fn build_single_file_executable(
     options: BuildRunExecutableOptions,
     output: &CommandOutput,
 ) -> anyhow::Result<RunExecutable> {
+    let embedded_mbtx_policy = if input_path.extension().is_some_and(|ext| ext == "mbtx")
+        && moonutil::front_matter::MbtxFrontMatter::from_file(&input_path)?
+            .permission
+            .is_some()
+    {
+        Some(EmbeddedMbtxPolicy {
+            source: input_path.clone(),
+            source_dir_override: options.embedded_policy_source_dir.clone(),
+        })
+    } else {
+        None
+    };
     let user_log = output.user_log();
     let PackageDirs {
         source_dir,
         target_dir,
-        mooncake_bin_dir,
         ..
     } = &dirs;
     std::fs::create_dir_all(target_dir).context("failed to create target directory")?;
@@ -663,71 +697,77 @@ fn build_single_file_executable(
     let selected_target_backend = cmd.build_flags.resolve_single_target_backend()?;
 
     // Resolve single-file project (synthesized package around the file)
-    let resolve_cfg = moonbuild_rupes_recta::ResolveConfig::new(
-        cmd.auto_sync_flags.clone(),
-        false,
+    let preparation_config = moonbuild::prepare::ProjectPreparationConfig::new(
+        cmd.auto_sync_flags.frozen,
         cmd.build_flags.enable_coverage,
-        cli.workspace_env.clone(),
     )
-    .with_sync_output(options.output.sync_output());
-    let (resolved, backend) = moonbuild_rupes_recta::resolve::resolve_single_file_project(
-        &resolve_cfg,
+    .with_jobs(cmd.build_flags.jobs)
+    .with_quiet_sync(!options.output.verbose)
+    .with_dependency_source_cache(
+        resolve_cache_root(CacheKind::DependencySources)
+            .context("Failed to resolve the module dependency graph")?,
+    );
+    let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
+    let discovery = moonbuild::prepare::discover_single_file_project(
+        &preparation_config,
         &dirs,
         &input_path,
         true,
         user_log,
-    )?;
+        &diagnostics,
+    );
+    let (discovered, backend) = diagnostics.finish(discovery.map_err(Into::into))?;
     let selected_target_backend = selected_target_backend
         .or(backend)
         .unwrap_or(options.default_target_backend);
+    let configuration = cmd
+        .build_flags
+        .configuration(selected_target_backend, RunMode::Run)?;
+    let resolved = diagnostics.finish_resolution(
+        discovered.resolve_packages(&[configuration.backend]),
+        user_log,
+    )?;
 
-    let mut preconfig = preconfig_compile(
-        &cmd.auto_sync_flags,
+    let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
+    let compile_config = cmd.build_flags.compile_config(
         cli,
-        &cmd.build_flags,
-        Some(selected_target_backend),
+        configuration,
         target_dir,
         RunMode::Run,
-    );
-    preconfig.try_tcc_run = options.try_tcc_run;
-
-    let planning_context = rr_build::prepare_resolved_build(
-        &preconfig,
-        &cli.unstable_feature,
-        target_dir,
         user_log,
         &resolved,
     )?;
-    let package = rr_build::local_packages(&resolved)
+    let package = super::selection::local_packages(&resolved)
         .next()
         .expect("Single-file project must synthesize exactly one package");
     let directive = if value_tracing {
-        rr_build::build_patch_directive_for_package(package, false, Some(package), None, false)?
+        InputDirective {
+            value_tracing: Some(package),
+            ..Default::default()
+        }
     } else {
         Default::default()
     };
     let intent = (vec![UserIntent::Run(package)], directive).into();
-    let (build_meta, build_graph) = rr_build::plan_resolved_standalone_build_from_intent(
-        preconfig,
-        &cli.unstable_feature,
-        user_log,
-        planning_context,
+    let (build_meta, build_graph) = session.plan(
+        compile_config,
         intent,
-        package,
-        mooncake_bin_dir,
         resolved,
+        cmd.build_flags.jobs,
+        cmd.auto_sync_flags.frozen,
     )?;
 
     build_executable_from_plan(
         cli,
         cmd,
         source_dir,
-        target_dir,
         &build_meta,
-        RunBuildInput::Standalone(build_graph),
+        build_graph,
+        session,
         BuildExecutableFromPlanOptions {
             print_dry_run_run_command: options.print_dry_run_run_command,
             output: options.output,
+            embedded_mbtx_policy,
         },
         output,
     )
@@ -736,82 +776,59 @@ fn build_single_file_executable(
 #[instrument(level = Level::DEBUG, skip_all)]
 /// Execute the build graph and return the resulting run artifact without
 /// launching it.
+/// Normal builds transfer the target-directory lock acquired before planning.
+/// Dry-run planning acquires and releases its own lock only if scripts run.
 #[allow(clippy::too_many_arguments)]
 fn build_executable_from_plan(
     cli: &UniversalFlags,
     cmd: &RunSubcommand,
     source_dir: &Path,
-    target_dir: &Path,
-    build_meta: &rr_build::BuildMeta,
-    build_graph: RunBuildInput,
+    build_meta: &BuildMeta,
+    build_graph: BuildInput,
+    session: BuildSession,
     options: BuildExecutableFromPlanOptions,
     output: &CommandOutput,
 ) -> Result<RunExecutable, anyhow::Error> {
-    let user_log = output.user_log();
-    if cli.dry_run {
+    let (moonrun_policy, policy_source_dir) = effective_moonrun_policy(
+        cmd.moonrun_policy.as_deref(),
+        options.embedded_mbtx_policy.as_ref(),
+    );
+    let (build_exit_code, lock) = if cli.dry_run {
         output.write_result(|writer| {
-            match &build_graph {
-                RunBuildInput::Ordinary(build_graph) => rr_build::write_dry_run(
-                    writer,
-                    build_graph,
-                    build_meta.artifacts.values(),
-                    source_dir,
-                    target_dir,
-                )?,
-                RunBuildInput::Standalone(build_graph) => rr_build::write_standalone_dry_run(
-                    writer,
-                    build_graph,
-                    build_meta.artifacts.values(),
-                    source_dir,
-                    target_dir,
-                )?,
-            }
+            crate::dry_run::write_dry_run(writer, &build_graph, source_dir)?;
 
             if options.print_dry_run_run_command {
-                let run_cmd = get_run_cmd(build_meta, &cmd.args, cmd.moonrun_policy.as_deref());
+                let run_cmd = get_run_cmd(build_meta, &cmd.args, moonrun_policy, policy_source_dir);
                 writeln!(
                     writer,
                     "{}",
-                    rr_build::format_dry_run_command(&run_cmd, source_dir)
+                    crate::dry_run::format_dry_run_command(&run_cmd, source_dir)
                 )?;
             }
             Ok::<_, std::io::Error>(())
         })?;
-        return Ok(RunExecutable {
-            executable: get_run_executable(build_meta).to_path_buf(),
-            backend: build_meta.backend.clone(),
-            opt_level: build_meta.opt_level,
-            target_dir: target_dir.to_path_buf(),
-            source_dir: source_dir.to_path_buf(),
-            build_exit_code: None,
-            lock: None,
-        });
-    }
-
-    let lock = FileLock::lock_with_verbosity(target_dir, options.output.verbose)?;
-    // Generate all_pkgs.json for indirect dependency resolution
-    rr_build::generate_all_pkgs_json(build_meta)?;
-
-    let build_config =
-        BuildConfig::from_flags(&cmd.build_flags, &cli.unstable_feature, cli.verbose)
+        (None, None)
+    } else {
+        let build_config = cmd
+            .build_flags
+            .execution_config(&cli.unstable_feature, cli.verbose)
             .with_suppressed_progress(options.output.suppress_build_progress());
-    let build_result = match build_graph {
-        RunBuildInput::Ordinary(build_graph) => {
-            rr_build::execute_build(&build_config, build_graph, target_dir, user_log)?
-        }
-        RunBuildInput::Standalone(build_graph) => {
-            rr_build::execute_standalone_build(&build_config, build_graph, target_dir, user_log)?
-        }
+        let build_result = session.execute(
+            &build_config,
+            build_graph,
+            &[build_meta],
+            MetadataOutput::Compiler,
+        )?;
+        (Some(build_result.return_code_for_success()), Some(session))
     };
 
     Ok(RunExecutable {
         executable: get_run_executable(build_meta).to_path_buf(),
-        backend: build_meta.backend.clone(),
-        opt_level: build_meta.opt_level,
-        target_dir: target_dir.to_path_buf(),
+        artifact: RunArtifact::Built(build_meta.artifact_paths().target_layout().clone()),
+        embedded_mbtx_policy: options.embedded_mbtx_policy,
         source_dir: source_dir.to_path_buf(),
-        build_exit_code: Some(build_result.return_code_for_success()),
-        lock: Some(lock),
+        build_exit_code,
+        lock,
     })
 }
 
@@ -837,17 +854,39 @@ fn run_executable(
         return Ok(build_exit_code);
     }
 
-    let mut run_cmd = crate::run::command_for_with_moonrun_policy(
-        crate::run::ExecutionMode::from(&executable.backend),
-        executable.executable.as_path(),
-        None,
+    let (moonrun_policy, policy_source_dir) = effective_moonrun_policy(
         cmd.moonrun_policy.as_deref(),
+        executable.embedded_mbtx_policy.as_ref(),
+    );
+    if let Some(handoff) = &cmd.handoff {
+        handoff.publish(
+            &executable.executable,
+            &cmd.args,
+            moonrun_policy,
+            policy_source_dir,
+        )?;
+        return Ok(0);
+    }
+    let mode = match &executable.artifact {
+        RunArtifact::Built(layout) => {
+            crate::run::ExecutionMode::from(layout.configuration().backend)
+        }
+        RunArtifact::WasmFile => crate::run::ExecutionMode::MoonRun,
+    };
+    let mut run_cmd = crate::run::command_for_with_moonrun_policy_source_dir(
+        mode,
+        executable.executable.as_path(),
+        moonrun_policy,
+        policy_source_dir,
     );
     run_cmd.args(&cmd.args);
-    output.user_log().info(rr_build::format_dry_run_command(
-        &run_cmd,
-        &executable.source_dir,
-    ));
+    let user_log = output.user_log();
+    if user_log.is_enabled(log::Level::Info) {
+        user_log.info(crate::dry_run::format_dry_run_command(
+            &run_cmd,
+            &executable.source_dir,
+        ));
+    }
 
     // Release the lock before handing control to the executable.
     executable.release_lock();

@@ -1,131 +1,140 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{ffi::OsString, path::Path, path::PathBuf};
 
-use clap::{Parser, Subcommand, ValueEnum};
-use moonutil::user_log::{UserLog, user_log_level};
+use anyhow::Context;
+use clap::Parser;
+use mooncake::registry::RegistryClient;
+use moonutil::cli_support::MoonxCli;
+use moonutil::command_output::CommandOutput;
 
-use super::registry_runner::{self, RegistryRunTarget};
+use super::registry_runner;
 
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
-pub(crate) enum MoonxTarget {
-    #[default]
-    Wasm,
-    Native,
+#[derive(Debug)]
+pub(super) struct MoonxInvocation {
+    pub(super) handoff: Option<moonutil::run_handoff::RunHandoff>,
+    pub(super) experimental_policy: Option<PathBuf>,
+    daemon: bool,
+    pub(super) verbose: bool,
+    input: String,
+    args: Vec<String>,
 }
 
-#[derive(Debug, Parser)]
-#[command(
-    name = "moonx",
-    about = "Run a package from the Mooncakes registry without installing it",
-    long_about = r#"Run a package from the Mooncakes registry without installing it.
-
-Accepted package coordinate forms:
-  moonx user/module/package
-  moonx user/module/package@1.2.3
-  moonx user/module/package@latest
-
-Pinned coordinates use the requested version directly. `@latest` refreshes the
-registry index before resolving the latest version. Unpinned coordinates use
-the latest version already known to the local registry index."#,
-    override_usage = "moonx [OPTIONS] <PACKAGE> [PROGRAM_ARGS]...",
-    version
-)]
-pub(crate) struct MoonxCli {
-    #[arg(long, value_enum, default_value_t)]
-    pub target: MoonxTarget,
-
-    /// Experimental moonrun policy file; only valid for wasm
-    #[arg(long = "experimental-policy", value_name = "PATH")]
-    pub experimental_policy: Option<PathBuf>,
-
-    /// Show progress and execution details
-    #[arg(short = 'v', long)]
-    pub verbose: bool,
-
-    #[command(subcommand)]
-    package: MoonxPackage,
-}
-
-#[derive(Debug, Subcommand)]
-enum MoonxPackage {
-    #[command(external_subcommand)]
-    External(Vec<String>),
-}
-
-pub(crate) fn is_moonx_invocation(raw_args: &[OsString]) -> bool {
+pub(super) fn is_moonx_invocation(raw_args: &[OsString]) -> bool {
     raw_args
         .first()
-        .and_then(|arg| std::path::Path::new(arg).file_name())
-        .is_some_and(|name| {
-            if cfg!(windows) {
-                name.eq_ignore_ascii_case("moonx") || name.eq_ignore_ascii_case("moonx.exe")
-            } else {
-                name == "moonx" || name == "moonx.exe"
-            }
-        })
+        .is_some_and(|arg| moonutil::constants::is_moonx_executable(arg))
 }
 
-pub(crate) fn run_from_args(raw_args: &[OsString]) -> i32 {
-    let cli = MoonxCli::try_parse_from(raw_args).unwrap_or_else(|err| err.exit());
-    let MoonxPackage::External(package_and_args) = cli.package;
-    let (package, args) = package_and_args
-        .split_first()
-        .expect("external subcommand always contains its name");
-    // External subcommands preserve `--`; moonx treats one leading occurrence as a separator.
-    let args = match args {
-        [separator, args @ ..] if separator == "--" => args,
-        _ => args,
-    };
-    // moonx is a transparent runner unless the user explicitly requests details.
-    let quiet = !cli.verbose;
-    let output = UserLog::new(user_log_level(cli.verbose, quiet));
-    let target = match cli.target {
-        MoonxTarget::Wasm => RegistryRunTarget::Wasm {
-            experimental_policy: cli.experimental_policy,
-        },
-        MoonxTarget::Native if cli.experimental_policy.is_some() => {
-            output.error("--experimental-policy is only valid with `--target wasm`");
-            return -1;
+pub(super) fn parse_from(raw_args: &[OsString]) -> Result<MoonxInvocation, clap::Error> {
+    let cli = MoonxCli::try_parse_from(raw_args)?;
+    let (input, args) = cli.input_and_args();
+    let input = input.to_owned();
+    let args = args.to_vec();
+    Ok(MoonxInvocation {
+        handoff: None,
+        experimental_policy: cli.experimental_policy,
+        daemon: cli.daemon,
+        verbose: cli.verbose,
+        input,
+        args,
+    })
+}
+
+pub(super) fn prepare(
+    invocation: MoonxInvocation,
+    output: &CommandOutput,
+) -> anyhow::Result<super::process::ProcessAction> {
+    let user_log = output.user_log();
+    let MoonxInvocation {
+        handoff,
+        experimental_policy,
+        daemon,
+        verbose,
+        input,
+        args,
+    } = invocation;
+
+    let policy_relay = moonutil::policy_transport::PolicyTransfer::take_from_env()?
+        .map(moonutil::policy_transport::PolicyTransfer::into_relay);
+    // Retain the standalone build lock through handoff publication. Ordinary
+    // execution starts after this function returns and drops the build result.
+    let standalone = if is_mbtx_input(&input) {
+        let dirs = moonutil::project::SourceTargetDirs {
+            cwd: None,
+            target_dir: None,
         }
-        MoonxTarget::Native => RegistryRunTarget::Native,
+        .single_file_package_dirs(&input)?;
+        Some(moonbuild::compile::build_standalone_wasm(
+            dirs,
+            false,
+            verbose,
+            Some(&output.manifest_sources),
+        )?)
+    } else {
+        None
     };
-    match registry_runner::run(
-        package.clone(),
-        target,
-        args.to_vec(),
-        quiet,
-        cli.verbose,
-        &output,
-    ) {
-        Ok(code) => code,
-        Err(err) => {
-            output.error(format!("{:?}", err));
-            -1
+    let wasm_path = match &standalone {
+        Some(built) => built.executable.clone(),
+        None => {
+            let registry = RegistryClient::configured(user_log);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .context("failed to start Wasm download runtime")?;
+            runtime.block_on(registry.acquire_executable_wasm(&input, user_log))?
         }
+    };
+    let policy = experimental_policy.as_deref().or_else(|| {
+        standalone
+            .as_ref()
+            .and_then(|built| built.policy_source.as_deref())
+    });
+    let policy_source_dir = None;
+
+    if let Some(handoff) = handoff {
+        // The supervisor parses the same frontend and owns execution settings,
+        // including --daemon. This helper only prepares and delivers the Wasm.
+        handoff.publish(&wasm_path, &args, policy, policy_source_dir)?;
+        return Ok(super::process::ProcessAction::Exit(0));
     }
+
+    registry_runner::prepare_artifact(
+        &wasm_path,
+        policy,
+        policy_source_dir,
+        policy_relay,
+        daemon,
+        &args,
+        user_log,
+    )
+}
+
+fn is_mbtx_input(input: &str) -> bool {
+    Path::new(input)
+        .extension()
+        .is_some_and(|extension| extension == "mbtx")
 }
 
 #[cfg(test)]
 mod tests {
-    use clap::error::ErrorKind;
-
     use super::*;
 
     fn invoked_as(name: &str) -> bool {
@@ -151,26 +160,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_removed_quiet_option() {
-        let error = MoonxCli::try_parse_from(["moonx", "--quiet", "user/module"]).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
-    }
-
-    #[test]
-    fn requires_package() {
-        let error = MoonxCli::try_parse_from(["moonx"]).unwrap_err();
-        assert_eq!(
-            error.kind(),
-            ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-        );
-    }
-
-    #[test]
-    fn forwards_help_and_version_flags_after_package() {
-        for flag in ["-h", "--help", "-V", "--version"] {
-            let cli = MoonxCli::try_parse_from(["moonx", "user/module", flag]).unwrap();
-            let MoonxPackage::External(package_and_args) = cli.package;
-            assert_eq!(package_and_args, ["user/module", flag]);
-        }
+    fn recognizes_standalone_mbtx_inputs() {
+        assert!(is_mbtx_input("script.mbtx"));
+        assert!(is_mbtx_input("path/to/script.mbtx"));
+        assert!(!is_mbtx_input("user/module/package"));
+        assert!(!is_mbtx_input("script.mbt"));
     }
 }

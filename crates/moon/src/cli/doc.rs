@@ -1,41 +1,45 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
+
+use crate::cli::diagnostic::ManifestDiagnostics;
+mod server;
 
 use std::path::Path;
 
 use anyhow::{Context as _, bail};
+use moonbuild::compile::{BuildSession, MetadataOutput};
+use moonbuild_rupes_recta::RunMode;
 use moonbuild_rupes_recta::intent::UserIntent;
-use moonutil::cli_support::AutoSyncFlags;
+use mooncake::cli::AutoSyncFlags;
 use moonutil::command_output::CommandOutput;
 use moonutil::constants::MOON_MOD_JSON;
 use moonutil::project::PackageDirs;
 use moonutil::resolution::ModuleId;
-use moonutil::{build_options::RunMode, locks::FileLock, user_log::UserLog};
+use moonutil::user_log::UserLog;
 use tracing::instrument;
 
 use super::UniversalFlags;
 
 use crate::cli::BuildFlags;
-use crate::rr_build::{self, BuildConfig, preconfig_compile};
 
 /// Generate documentation or searching documentation for a symbol.
 #[derive(Debug, clap::Parser)]
-pub(crate) struct DocSubcommand {
+pub(super) struct DocSubcommand {
     /// Start a web server to serve the documentation
     #[clap(long)]
     pub serve: bool,
@@ -61,7 +65,7 @@ pub(crate) struct DocSubcommand {
 
 #[instrument(skip_all)]
 #[allow(deprecated)]
-pub(crate) fn run_doc(
+pub(super) fn run_doc(
     cli: UniversalFlags,
     cmd: DocSubcommand,
     output: &CommandOutput,
@@ -93,20 +97,23 @@ fn run_doc_query(symbol: &str, user_log: &UserLog) -> anyhow::Result<i32> {
 }
 
 #[instrument(skip_all)]
-pub(crate) fn run_doc_rr(
+pub(super) fn run_doc_rr(
     cli: UniversalFlags,
     cmd: DocSubcommand,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
     let user_log = output.user_log();
-    let mut query = cli.source_tgt_dir.query(cli.workspace_env.clone())?;
-    let project = query.project()?;
+    let project = cli
+        .source_tgt_dir
+        .query(cli.workspace_env.clone())?
+        .select(user_log)?;
     let selected_module = project
+        .context()
         .selected_module()
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "`moon doc` cannot infer a target module in workspace `{}`. Run it from a workspace member or use `moon -C <member> doc ...`.",
-                project.root().display(),
+                project.context().root().display(),
             )
         })?;
     if selected_module.manifest_path.ends_with(MOON_MOD_JSON) {
@@ -114,73 +121,73 @@ pub(crate) fn run_doc_rr(
             "`moon doc` does not support the deprecated `moon.mod.json` manifest; run `moon fmt` to migrate it to `moon.mod` first"
         );
     }
-    let dirs = query.package_dirs()?;
+    let dirs = project.package_dirs()?;
     let PackageDirs {
         source_dir,
         target_dir,
-        mooncake_bin_dir,
         ..
     } = &dirs;
 
-    // FIXME: This is copied from `moon check`'s code. Share code if possible.
-    let mut preconfig = preconfig_compile(
-        &cmd.auto_sync_flags,
+    // Choose the member-scoped documentation backend before resolving packages.
+    let build_flags = BuildFlags::default();
+    let preparation_config = moonbuild::prepare::ProjectPreparationConfig::new(
+        cmd.auto_sync_flags.frozen,
+        build_flags.enable_coverage,
+    );
+    let diagnostics = ManifestDiagnostics::rendered(output, None);
+    let discovery = moonbuild::prepare::sync_and_discover_project(
+        &preparation_config,
+        &dirs,
+        user_log,
+        &diagnostics,
+    );
+    let discovered = diagnostics.finish(discovery)?;
+    let module_id = selected_doc_module_id(&discovered, &selected_module.root)?;
+    let target_backend = discovered
+        .module_info(module_id)
+        .preferred_target
+        .unwrap_or_default();
+    let configuration = build_flags.configuration(target_backend, RunMode::Check)?;
+    let resolved_project = diagnostics.finish_resolution(
+        discovered.resolve_packages(&[configuration.backend]),
+        user_log,
+    )?;
+
+    let mut compile_config = build_flags.compile_config(
         &cli,
-        &BuildFlags::default(),
-        None,
+        configuration,
         target_dir,
         RunMode::Check,
-    );
-    preconfig.docs_serve = cmd.serve;
-
-    let resolve_cfg = preconfig.resolve_config();
-    let synced_env = moonbuild_rupes_recta::sync_dependencies(&resolve_cfg, &dirs)?;
-    let resolve_output =
-        moonbuild_rupes_recta::resolve_synced_project(&resolve_cfg, synced_env, user_log)?;
-
-    let planning_context = rr_build::prepare_resolved_build(
-        &preconfig,
-        &cli.unstable_feature,
-        target_dir,
         user_log,
-        &resolve_output,
+        &resolved_project,
     )?;
-    let module_id = selected_doc_module_id(&resolve_output, &selected_module.root)?;
+    compile_config.docs_serve = cmd.serve;
     let intent = vec![UserIntent::Doc(module_id)].into();
-    let (build_meta, build_graph) = rr_build::plan_resolved_build_from_intent(
-        preconfig,
-        &cli.unstable_feature,
-        user_log,
-        planning_context,
+    let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
+    let (build_meta, build_graph) = session.plan(
+        compile_config,
         intent,
-        mooncake_bin_dir,
-        resolve_output,
+        resolved_project,
+        build_flags.jobs,
+        cmd.auto_sync_flags.frozen,
     )?;
 
     // Early exit for dry-run
     if cli.dry_run {
         output.write_result(|writer| {
-            rr_build::write_dry_run(
-                writer,
-                &build_graph,
-                build_meta.artifacts.values(),
-                source_dir,
-                target_dir,
-            )
+            crate::dry_run::write_dry_run(writer, &build_graph, source_dir)
         })?;
         return Ok(0);
     }
 
-    let _lock = FileLock::lock(target_dir)?;
-    // Generate the all_pkgs.json for indirect dependency resolution
-    // before executing the build
-    rr_build::generate_all_pkgs_json(&build_meta)?;
-    // Generate metadata for `moondoc`
-    rr_build::generate_metadata(source_dir, target_dir, &build_meta, &build_graph, None)?;
-
     // Execute the build
-    let cfg = BuildConfig::from_flags(&BuildFlags::default(), &cli.unstable_feature, cli.verbose);
-    let result = rr_build::execute_build(&cfg, build_graph, target_dir, user_log)?;
+    let cfg = build_flags.execution_config(&cli.unstable_feature, cli.verbose);
+    let result = session.execute(
+        &cfg,
+        build_graph,
+        &[&build_meta],
+        MetadataOutput::Packages(source_dir),
+    )?;
     result.print_info(cli.quiet, "checking")?;
 
     if !result.successful() {
@@ -188,7 +195,7 @@ pub(crate) fn run_doc_rr(
     }
 
     // Release lock before serving (no writes beyond this point)
-    drop(_lock);
+    drop(session);
     // Serve
     if cmd.serve {
         let static_dir = target_dir.join("doc");
@@ -199,27 +206,27 @@ pub(crate) fn run_doc_rr(
             );
         }
         let full_name = build_meta
-            .resolve_output
-            .module_rel
+            .resolved_project
+            .module_graph
             .module_source(module_id)
             .name()
             .to_string();
-        moonbuild::doc_http::start_server(static_dir, &full_name, cmd.bind, cmd.port)?;
+        server::start_server(static_dir, &full_name, cmd.bind, cmd.port)?;
     }
 
     Ok(0)
 }
 
 fn selected_doc_module_id(
-    resolve_output: &moonbuild_rupes_recta::ResolveOutput,
+    discovered: &moonbuild_rupes_recta::DiscoveredProject,
     selected_module_dir: &Path,
 ) -> anyhow::Result<ModuleId> {
-    resolve_output
+    discovered
         .local_modules()
         .iter()
         .copied()
         .find(|&module_id| {
-            resolve_output
+            discovered
                 .module_dirs
                 .get(module_id)
                 .is_some_and(|module_dir| module_dir == selected_module_dir)

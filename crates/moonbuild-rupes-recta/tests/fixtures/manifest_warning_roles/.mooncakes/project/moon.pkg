@@ -1,0 +1,1 @@
+options("project-future": true, "supported-targets": "js")

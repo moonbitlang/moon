@@ -1,18 +1,18 @@
 # moon: The build system and package manager for MoonBit.
-# Copyright (C) 2024 International Digital Economy Academy
+# Copyright (C) 2026 International Digital Economy Academy
 #
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
 #
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
+#     http://www.apache.org/licenses/LICENSE-2.0
 #
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+# either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 #
 # For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -22,13 +22,18 @@ on:
   workflow_dispatch:
     inputs:
       glibc-version:
-        description: Minimum glibc version for Linux x86_64 binaries
-        required: true
-        default: "2.23"
+        description: Override the CI glibc target for Linux x86_64 binaries
+        required: false
         type: string
   push:
     branches:
       - main
+
+env:
+  RUST_VERSION: '1.95.0'
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -40,14 +45,24 @@ jobs:
       - name: Configure git
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@1.90.0
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Remove unused Rust toolchains
+        shell: bash
+        run: bash .github/scripts/prune-rust-toolchains.sh
 
       - name: Cargo cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: ./.github/actions/setup-rusty-v8
 
       - name: Build
         run: cargo build --release
@@ -78,29 +93,18 @@ jobs:
   ubuntu-build:
     runs-on: ubuntu-latest
     env:
-      LINUX_GLIBC_VERSION: ${{ inputs.glibc-version || '2.23' }}
       LINUX_TARGET: x86_64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@1.90.0
+      - uses: ./.github/actions/build-linux-x86_64
         with:
-          targets: ${{ env.LINUX_TARGET }}
-
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.15.2
-
-      - name: Install cargo-zigbuild
-        run: cargo install --locked --version 0.22.1 cargo-zigbuild
-
-      - name: Cargo cache
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build
-        run: cargo zigbuild --release --target "${LINUX_TARGET}.${LINUX_GLIBC_VERSION}"
+          rust-version: ${{ env.RUST_VERSION }}
+          zig-version: '0.15.2'
+          cargo-zigbuild-version: '0.22.1'
+          glibc-version: ${{ inputs.glibc-version || '2.23' }}
 
       - name: Upload
         env:

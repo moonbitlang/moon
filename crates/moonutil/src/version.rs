@@ -1,49 +1,25 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 //! Version utilities
 use anyhow::bail;
-use semver::{Comparator, Op, Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
-
-/// Converts a version into a semver comparator
-pub fn as_comparator(version: Version, op: Op) -> Comparator {
-    Comparator {
-        op,
-        major: version.major,
-        minor: Some(version.minor),
-        patch: Some(version.patch),
-        pre: version.pre,
-    }
-}
-
-/// Converts a version into a caret comparator
-pub fn as_caret_comparator(version: Version) -> Comparator {
-    as_comparator(version, Op::Caret)
-}
-
-/// Converts a version into a caret version requirement
-pub fn as_caret_version_req(version: Version) -> VersionReq {
-    VersionReq {
-        comparators: vec![as_caret_comparator(version)],
-    }
-}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct VersionItems {

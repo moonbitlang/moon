@@ -1,21 +1,23 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use crate::cli::diagnostic::ManifestDiagnostics;
+use crate::cli::target::SurfaceTarget;
 use std::{
     ffi::{OsStr, OsString},
     io::Write,
@@ -24,21 +26,21 @@ use std::{
 };
 
 use anyhow::Context;
-use clap::error::ErrorKind;
 use clap::{Subcommand, ValueEnum};
-use moonbuild_rupes_recta::model::BuildPlanNode;
+use moonbuild::BuildMeta;
+use moonbuild::compile::{BuildSession, MetadataOutput};
+use moonbuild::execution::BuildInput;
+use moonbuild_rupes_recta::build_plan::ArtifactKey;
+use mooncake::cli::AutoSyncFlags;
 use moonutil::{
-    cli_support::AutoSyncFlags,
-    command_output::CommandOutput,
-    locks::FileLock,
-    project::PackageDirs,
-    target::{SurfaceTarget, TargetBackend},
+    command_output::CommandOutput, path_normalizer::PathNormalizer, project::PackageDirs,
+    target::TargetBackend,
 };
 use tracing::instrument;
 
-use crate::{
-    cli::{BuildSubcommand, process},
-    rr_build::{self, BuildConfig},
+use crate::cli::{
+    BuildSubcommand,
+    process::{self, ProcessAction},
 };
 
 use super::{BuildFlags, UniversalFlags};
@@ -46,13 +48,13 @@ use super::{BuildFlags, UniversalFlags};
 /// Run cram tests with project binaries on PATH (experimental)
 #[derive(Debug, clap::Parser, Clone)]
 #[clap(disable_help_subcommand(true))]
-pub(crate) struct CramSubcommand {
+pub(super) struct CramSubcommand {
     #[clap(subcommand)]
     pub command: Option<CramCommand>,
 }
 
 #[derive(Clone, Debug, Subcommand)]
-pub(crate) enum CramCommand {
+pub(super) enum CramCommand {
     Test(CramTestSubcommand),
 
     #[clap(external_subcommand)]
@@ -61,7 +63,7 @@ pub(crate) enum CramCommand {
 
 /// Build native executables, then run cram tests with their directories on PATH
 #[derive(Debug, clap::Parser, Clone)]
-pub(crate) struct CramTestSubcommand {
+pub(super) struct CramTestSubcommand {
     /// Build native release executables
     #[clap(long)]
     pub release: bool,
@@ -76,7 +78,7 @@ pub(crate) struct CramTestSubcommand {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum CramTarget {
+pub(super) enum CramTarget {
     Native,
 }
 
@@ -88,15 +90,20 @@ struct ParsedCramArgs {
 }
 
 #[instrument(skip_all)]
-pub(crate) fn run_cram(
+pub(super) fn run_cram(
     cli: &UniversalFlags,
     cmd: CramSubcommand,
     output: &CommandOutput,
-) -> anyhow::Result<i32> {
+) -> anyhow::Result<ProcessAction> {
     match cmd.command {
         Some(CramCommand::Test(cmd)) => run_cram_test(cli, cmd, output),
-        Some(CramCommand::External(args)) => delegate_moon_cram(args),
-        None => delegate_moon_cram(Vec::new()),
+        Some(CramCommand::External(args)) => {
+            Ok(ProcessAction::Delegate(prepare_moon_cram(None, args)?))
+        }
+        None => Ok(ProcessAction::Delegate(prepare_moon_cram(
+            None,
+            Vec::<String>::new(),
+        )?)),
     }
 }
 
@@ -104,7 +111,7 @@ fn run_cram_test(
     cli: &UniversalFlags,
     cmd: CramTestSubcommand,
     output: &CommandOutput,
-) -> anyhow::Result<i32> {
+) -> anyhow::Result<ProcessAction> {
     let user_log = output.user_log();
     let parsed = cram_args(cmd);
     let moon_cram = if cli.dry_run {
@@ -115,17 +122,17 @@ fn run_cram_test(
     if is_scrut_help_request(&parsed.cram_args) {
         let mut command = Command::new(moon_cram);
         command.args(parsed.cram_args);
-        return Ok(process::delegate(&mut command)?.code().unwrap_or(0));
+        return Ok(ProcessAction::Delegate(command));
     }
 
     let dirs = cli
         .source_tgt_dir
         .query(cli.workspace_env.clone())?
+        .select(user_log)?
         .package_dirs()?;
     let PackageDirs {
         source_dir,
         target_dir,
-        mooncake_bin_dir,
         ..
     } = &dirs;
 
@@ -137,38 +144,35 @@ fn run_cram_test(
         package: None,
     };
 
-    let resolve_cfg = moonbuild_rupes_recta::ResolveConfig::new(
-        build_cmd.auto_sync_flags.clone(),
-        !build_cmd.build_flags.std(),
+    let preparation_config = moonbuild::prepare::ProjectPreparationConfig::new(
+        build_cmd.auto_sync_flags.frozen,
         build_cmd.build_flags.enable_coverage,
-        cli.workspace_env.clone(),
+    )
+    .with_jobs(build_cmd.build_flags.jobs);
+    let diagnostics = ManifestDiagnostics::rendered(output, None);
+    let discovery = moonbuild::prepare::sync_and_discover_project(
+        &preparation_config,
+        &dirs,
+        user_log,
+        &diagnostics,
     );
-    let synced_env = moonbuild_rupes_recta::sync_dependencies(&resolve_cfg, &dirs)?;
-    let resolve_output =
-        moonbuild_rupes_recta::resolve_synced_project(&resolve_cfg, synced_env, user_log)?;
+    let discovered = diagnostics.finish(discovery)?;
+    let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
 
-    let planned_runs = crate::cli::plan_build_rr_from_resolved_all(
+    let planned_runs = super::build::plan_build_rr_from_discovered(
+        &session,
         cli,
         &build_cmd,
-        source_dir,
-        target_dir,
-        mooncake_bin_dir,
-        Some(TargetBackend::Native),
-        resolve_output,
-        user_log,
+        &[TargetBackend::Native],
+        discovered,
+        &ManifestDiagnostics::rendered(output, Some(&build_cmd.build_flags)),
     )?;
 
     let executable_dirs = collect_executable_dirs(&planned_runs, source_dir);
     if cli.dry_run {
         output.write_result(|writer| {
-            for (build_meta, build_graph) in &planned_runs {
-                rr_build::write_dry_run(
-                    writer,
-                    build_graph,
-                    build_meta.artifacts.values(),
-                    source_dir,
-                    target_dir,
-                )?;
+            for (_, build_graph) in &planned_runs {
+                crate::dry_run::write_dry_run(writer, build_graph, source_dir)?;
             }
             write_dry_run_cram_command(
                 writer,
@@ -178,65 +182,35 @@ fn run_cram_test(
                 source_dir,
             )
         })?;
-        return Ok(0);
+        return Ok(ProcessAction::Exit(0));
     }
 
-    let _lock = FileLock::lock(target_dir)?;
-    let cfg = BuildConfig::from_flags(&build_cmd.build_flags, &cli.unstable_feature, cli.verbose);
+    let cfg = build_cmd
+        .build_flags
+        .execution_config(&cli.unstable_feature, cli.verbose);
     for (build_meta, build_graph) in planned_runs {
-        rr_build::generate_all_pkgs_json(&build_meta)?;
-        let result = rr_build::execute_build(&cfg, build_graph, target_dir, user_log)?;
+        let result =
+            session.execute(&cfg, build_graph, &[&build_meta], MetadataOutput::Compiler)?;
         result.print_info(cli.quiet, "building")?;
         if !result.successful() {
-            return Ok(result.return_code_for_success());
+            return Ok(ProcessAction::Exit(result.return_code_for_success()));
         }
     }
-    drop(_lock);
+    drop(session);
 
     let mut command = Command::new(moon_cram);
     command.args(parsed.cram_args);
     command.env("PATH", path_with_executable_dirs(&executable_dirs)?);
-    Ok(process::delegate(&mut command)?.code().unwrap_or(0))
+    Ok(ProcessAction::Delegate(command))
 }
 
-fn delegate_moon_cram(args: Vec<String>) -> anyhow::Result<i32> {
-    delegate_moon_cram_with_current_dir(None, args)
-}
-
-fn delegate_moon_cram_with_current_dir(
+pub(super) fn prepare_moon_cram(
     current_dir: Option<&Path>,
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
-) -> anyhow::Result<i32> {
+) -> anyhow::Result<Command> {
     let mut command = process::command_in_effective_dir(current_dir, resolve_moon_cram_in)?;
     command.args(args);
-    Ok(process::delegate(&mut command)?.code().unwrap_or(0))
-}
-
-pub(crate) fn exit_if_cram_external_request(err: &clap::Error, raw_args: &[OsString]) {
-    if err.kind() != ErrorKind::UnknownArgument {
-        return;
-    }
-
-    let Some((current_dir, args)) = cram_external_args(raw_args) else {
-        return;
-    };
-    match delegate_moon_cram_with_current_dir(current_dir.as_deref(), args) {
-        Ok(code) => std::process::exit(code),
-        Err(err) => {
-            eprintln!("Error: {err:?}");
-            std::process::exit(-1);
-        }
-    }
-}
-
-fn cram_external_args(raw_args: &[OsString]) -> Option<(Option<PathBuf>, Vec<OsString>)> {
-    let early = process::early_subcommand(raw_args)?;
-    (early.name == OsStr::new("cram") && is_external_cram_tail(early.args))
-        .then(|| (early.current_dir, early.args.to_vec()))
-}
-
-fn is_external_cram_tail(tail: &[OsString]) -> bool {
-    matches!(tail.first(), Some(arg) if arg != OsStr::new("test"))
+    Ok(command)
 }
 
 fn resolve_moon_cram() -> anyhow::Result<PathBuf> {
@@ -289,18 +263,18 @@ fn is_scrut_help_request(cram_args: &[String]) -> bool {
 }
 
 fn collect_executable_dirs(
-    planned_runs: &[(rr_build::BuildMeta, rr_build::BuildInput)],
+    planned_runs: &[(BuildMeta, BuildInput)],
     source_dir: &Path,
 ) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for (build_meta, _) in planned_runs {
-        for (node, artifacts) in &build_meta.artifacts {
-            if !matches!(node, BuildPlanNode::MakeExecutable(_)) {
+        for (artifact, paths) in &build_meta.artifacts {
+            if !matches!(artifact, ArtifactKey::Executable { .. }) {
                 continue;
             }
-            for artifact in &artifacts.artifacts {
-                let artifact = absolutize_artifact(source_dir, artifact);
-                if let Some(parent) = artifact.parent()
+            for path in paths {
+                let path = absolutize_artifact(source_dir, path);
+                if let Some(parent) = path.parent()
                     && !dirs.iter().any(|dir| dir == parent)
                 {
                     dirs.push(parent.to_path_buf());
@@ -334,13 +308,13 @@ fn write_dry_run_cram_command(
     executable_dirs: &[PathBuf],
     source_dir: &Path,
 ) -> std::io::Result<()> {
-    let replacer = moonbuild::dry_run::PathNormalizer::new(source_dir);
+    let replacer = PathNormalizer::new(source_dir);
     let mut args = vec![
         format!(
             "PATH={}",
             display_path_with_executable_dirs(executable_dirs, &replacer)
         ),
-        replacer.normalize_command_arg(&moon_cram.to_string_lossy()),
+        replacer.normalize_command_program(&moon_cram.to_string_lossy()),
     ];
     args.extend(
         cram_args
@@ -356,7 +330,7 @@ fn write_dry_run_cram_command(
 
 fn display_path_with_executable_dirs(
     executable_dirs: &[PathBuf],
-    replacer: &moonbuild::dry_run::PathNormalizer,
+    replacer: &PathNormalizer,
 ) -> String {
     let separator = if cfg!(windows) { ";" } else { ":" };
     executable_dirs
@@ -370,11 +344,7 @@ fn display_path_with_executable_dirs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
-
-    fn os(args: &[&str]) -> Vec<OsString> {
-        args.iter().map(OsString::from).collect()
-    }
+    use clap::{Parser, error::ErrorKind};
 
     fn parse_command(args: &[&str]) -> CramCommand {
         CramSubcommand::try_parse_from(std::iter::once("moon cram").chain(args.iter().copied()))
@@ -460,57 +430,6 @@ mod tests {
         let help = err.to_string();
         assert!(help.contains("Run cram tests with project binaries on PATH"));
         assert!(help.contains("test"));
-    }
-
-    #[test]
-    fn detects_parent_flag_as_external_cram_args() {
-        assert_eq!(
-            cram_external_args(&os(&["moon", "cram", "--version"])),
-            Some((None, os(&["--version"])))
-        );
-    }
-
-    #[test]
-    fn detects_parent_flag_as_external_cram_args_after_global_flag() {
-        assert_eq!(
-            cram_external_args(&os(&["moon", "-q", "cram", "--version"])),
-            Some((None, os(&["--version"])))
-        );
-    }
-
-    #[test]
-    fn detects_parent_flag_as_external_cram_args_after_global_value_flag() {
-        assert_eq!(
-            cram_external_args(&os(&[
-                "moon",
-                "--target-dir",
-                "_build-alt",
-                "cram",
-                "--version"
-            ])),
-            Some((None, os(&["--version"])))
-        );
-    }
-
-    #[test]
-    fn preserves_chdir_for_external_cram_args() {
-        assert_eq!(
-            cram_external_args(&os(&["moon", "-Csub", "cram", "--version"])),
-            Some((Some(PathBuf::from("sub")), os(&["--version"])))
-        );
-    }
-
-    #[test]
-    fn ignores_cram_argument_under_other_top_level_subcommand() {
-        assert_eq!(
-            cram_external_args(&os(&["moon", "build", "cram", "--bad-flag"])),
-            None
-        );
-    }
-
-    #[test]
-    fn keeps_builtin_test_parse_errors_in_moon() {
-        assert_eq!(cram_external_args(&os(&["moon", "cram", "test"])), None);
     }
 
     #[test]

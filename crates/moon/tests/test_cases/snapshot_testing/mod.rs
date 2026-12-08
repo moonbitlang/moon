@@ -26,7 +26,7 @@ fn normalize_test_output(output: &str) -> String {
 
 #[test]
 fn test_snapshot_test_target_js() {
-    let dir = TestDir::new("snapshot_testing.in");
+    let dir = Fixture::copied("snapshot_testing.in");
     let output = get_err_stdout(
         &dir,
         ["test", "--target", "js", "--sort-input", "--no-parallelize"],
@@ -111,7 +111,7 @@ fn test_snapshot_test_target_js() {
               it.writeln("hello")
               it.writeln("snapshot")
               it.writeln("testing")
-              it.snapshot!(filename="001.txt")
+              it.snapshot(filename="001.txt")
             }
 
             test "test inspect 2" {
@@ -125,7 +125,7 @@ fn test_snapshot_test_target_js() {
               it.writeln("should")
               it.writeln("be")
               it.writeln("work")
-              it.snapshot!(filename="002.txt")
+              it.snapshot(filename="002.txt")
             }
         "#]],
     );
@@ -153,7 +153,7 @@ fn test_snapshot_test_target_js() {
 
 #[test]
 fn test_snapshot_test() {
-    let dir = TestDir::new("snapshot_testing.in");
+    let dir = Fixture::copied("snapshot_testing.in");
     let output = get_err_stdout(&dir, ["test", "--sort-input", "--no-parallelize"]);
     let normalized_output = normalize_test_output(&output);
     check(
@@ -280,7 +280,7 @@ fn test_snapshot_test() {
               it.writeln("hello")
               it.writeln("snapshot")
               it.writeln("testing")
-              it.snapshot!(filename="001.txt")
+              it.snapshot(filename="001.txt")
             }
 
             test "test inspect 2" {
@@ -294,7 +294,7 @@ fn test_snapshot_test() {
               it.writeln("should")
               it.writeln("be")
               it.writeln("work")
-              it.snapshot!(filename="002.txt")
+              it.snapshot(filename="002.txt")
             }
         "#]],
     );

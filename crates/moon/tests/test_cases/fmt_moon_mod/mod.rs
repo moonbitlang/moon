@@ -87,138 +87,28 @@ supported_targets = [ "wasm-gc", "js" ]
 }
 
 #[test]
-fn test_fmt_with_moon_mod_feature_disabled() {
-    let dir = TestDir::new("fmt_moon_mod.in");
-
-    check(
-        get_stderr_with_envs(
-            &dir,
-            ["fmt", "--dry-run", "--sort-input"],
-            [("NEW_MOON_MOD", "0")],
-        ),
-        expect![[r#""#]],
-    );
-
-    check(
-        get_stdout_with_envs(
-            &dir,
-            ["fmt", "--dry-run", "--sort-input"],
-            [("NEW_MOON_MOD", "0")],
-        ),
-        expect![[r#"
-            moonfmt ./main/moon.pkg -w -o ./_build/wasm-gc/release/format/main/moon.pkg
-            moonfmt ./main/main.mbt -w -o ./_build/wasm-gc/release/format/main/main.mbt
-        "#]],
-    );
-}
-
-#[test]
-fn test_fmt_migrates_moon_mod_by_default() {
-    let dir = TestDir::new("fmt_moon_mod.in");
-
-    let output = get_stdout(&dir, ["fmt", "--dry-run", "--sort-input"]);
-
-    if cfg!(windows) {
-        check(
-            output,
-            expect![[r#"
-                moonfmt ./main/moon.pkg -w -o ./_build/wasm-gc/release/format/main/moon.pkg
-                moonfmt ./moon.mod.json -o ./_build/wasm-gc/release/format/moon.mod
-                cmd /c copy ./_build/wasm-gc/release/format/moon.mod ./moon.mod
-                cmd /c del ./moon.mod.json
-                moonfmt ./main/main.mbt -w -o ./_build/wasm-gc/release/format/main/main.mbt
-            "#]],
-        );
-    } else {
-        check(
-            output,
-            expect![[r#"
-                moonfmt ./main/moon.pkg -w -o ./_build/wasm-gc/release/format/main/moon.pkg
-                moonfmt ./moon.mod.json -o ./_build/wasm-gc/release/format/moon.mod
-                cp ./_build/wasm-gc/release/format/moon.mod ./moon.mod
-                rm ./moon.mod.json
-                moonfmt ./main/main.mbt -w -o ./_build/wasm-gc/release/format/main/main.mbt
-            "#]],
-        );
-    }
-}
-
-#[test]
-fn test_fmt_with_moon_mod_feature_disabled_keeps_legacy_file() {
-    let dir = TestDir::new("fmt_moon_mod.in");
-    let original = std::fs::read_to_string(dir.join("moon.mod.json")).unwrap();
-
-    snapbox::cmd::Command::new(moon_bin())
-        .current_dir(&dir)
-        .args(["fmt"])
-        .env("NEW_MOON_MOD", "0")
-        .assert()
-        .success();
-
-    assert!(!dir.join("moon.mod").exists());
-    assert!(dir.join("moon.mod.json").exists());
-    assert_eq!(
-        std::fs::read_to_string(dir.join("moon.mod.json")).unwrap(),
-        original
-    );
-}
-
-#[test]
 fn test_fmt_moon_mod_json_migration_dry_run() {
     let dir = TestDir::new("fmt_moon_mod.in");
 
     assert!(dir.join("moon.mod.json").exists());
 
     check(
-        get_stderr(
-            &dir,
-            [
-                "--unstable-feature",
-                "rr_moon_mod",
-                "fmt",
-                "--dry-run",
-                "--sort-input",
-            ],
-        ),
+        get_stderr(&dir, ["fmt", "--dry-run", "--sort-input"]),
         expect![[r#"
             Warning: Migrating to moon.mod at module root '$ROOT', deprecated moon.mod.json is removed.
         "#]],
     );
 
-    let output = get_stdout(
-        &dir,
-        [
-            "--unstable-feature",
-            "rr_moon_mod",
-            "fmt",
-            "--dry-run",
-            "--sort-input",
-        ],
-    );
+    let output = get_stdout(&dir, ["fmt", "--dry-run", "--sort-input"]);
 
-    if cfg!(windows) {
-        check(
-            output,
-            expect![[r#"
-                moonfmt ./main/moon.pkg -w -o ./_build/wasm-gc/release/format/main/moon.pkg
-                moonfmt ./moon.mod.json -o ./_build/wasm-gc/release/format/moon.mod
-                cmd /c copy ./_build/wasm-gc/release/format/moon.mod ./moon.mod
-                cmd /c del ./moon.mod.json
-                moonfmt ./main/main.mbt -w -o ./_build/wasm-gc/release/format/main/main.mbt
-            "#]],
-        );
-    } else {
-        check(
-            output,
-            expect![[r#"
-                moonfmt ./main/moon.pkg -w -o ./_build/wasm-gc/release/format/main/moon.pkg
-                moonfmt ./moon.mod.json -o ./_build/wasm-gc/release/format/moon.mod
-                cp ./_build/wasm-gc/release/format/moon.mod ./moon.mod
-                rm ./moon.mod.json
-                moonfmt ./main/main.mbt -w -o ./_build/wasm-gc/release/format/main/main.mbt
-            "#]],
-        );
-    }
+    check(
+        output,
+        expect![[r#"
+            moonfmt ./main/moon.pkg -w -o ./_build/wasm-gc/release/format/main/moon.pkg
+            moon tool migrate-manifest --old ./moon.mod.json --dest ./moon.mod
+            moonfmt ./main/main.mbt -w -o ./_build/wasm-gc/release/format/main/main.mbt
+        "#]],
+    );
 }
 
 #[test]
@@ -276,7 +166,7 @@ fn test_fmt_moon_mod_json_migration_removes_legacy_file() {
 
     snapbox::cmd::Command::new(moon_bin())
         .current_dir(&dir)
-        .args(["--unstable-feature", "rr_moon_mod", "fmt"])
+        .args(["fmt"])
         .assert()
         .success();
 
@@ -290,82 +180,50 @@ import {
   "example/dep@0.1.0",
 }
 
-warnings = "+w1-w2"
+readme = "README.md"
 
-readme = "README.md""#
+warnings = "+w1-w2""#
     );
     assert!(!dir.join("moon.mod.json").exists());
 }
 
 #[test]
-fn test_reading_module_warns_when_moon_mod_shadows_json() {
-    let dir = TestDir::new("fmt_moon_mod_both.in");
-    let stderr = get_stderr(&dir, ["check", "--dry-run"]);
+fn test_fmt_legacy_module_json_preserves_imports_and_rules() {
+    let dir = TestDir::new("fmt_moon_mod.in");
+    let source = r#"{
+  "name": "test/legacy_module",
+  "deps": {"example/dep": "0.1.0"},
+  "warn-list": "+w1-w2",
+  "supported-targets": "wasm-gc",
+  "rule": [
+    {"name": "first", "command": "echo first"},
+    {"name": "second", "command": "echo second"}
+  ]
+}"#;
+    std::fs::write(dir.join("moon.mod.json"), source).unwrap();
 
-    assert!(
-        stderr.contains("Both moon.mod.json and moon.mod exist at module root"),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn test_fmt_moon_mod_json_migration_local_deps_fail() {
-    let dir = TestDir::new_empty();
-    std::fs::create_dir_all(dir.join("main")).unwrap();
-    std::fs::write(
-        dir.join("moon.mod.json"),
-        r#"{
-  "name": "test/local_deps",
-  "deps": {
-    "example/local": { "path": "../local" }
-  }
-}
-"#,
-    )
-    .unwrap();
-    std::fs::write(dir.join("main/moon.pkg"), r#"options("is-main": true)"#).unwrap();
-    std::fs::write(dir.join("main/main.mbt"), "fn main { println(1) }\n").unwrap();
-
-    let stderr = get_err_stderr(&dir, ["fmt", "--dry-run"]);
-    assert!(
-        stderr.contains("moon.mod does not support local dependency `example/local`"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("moon.work"), "{stderr}");
-
-    let stderr = get_err_stderr(&dir, ["fmt"]);
-    assert!(
-        stderr.contains("moon.mod does not support local dependency `example/local`"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("moon.work"), "{stderr}");
+    moon_cmd(&dir).args(["fmt", "--check"]).assert().failure();
+    moon_cmd(&dir).args(["fmt", "--warn"]).assert().success();
     assert!(!dir.join("moon.mod").exists());
-    assert!(dir.join("moon.mod.json").exists());
-}
-
-#[test]
-fn test_fmt_moon_mod_local_deps_fail() {
-    let dir = TestDir::new_empty();
-    std::fs::create_dir_all(dir.join("main")).unwrap();
-    std::fs::write(
-        dir.join("moon.mod"),
-        r#"name = "test/local_deps"
-
-options(
-  deps: {
-    "example/local": { "path": "../local" },
-  },
-)
-"#,
-    )
-    .unwrap();
-    std::fs::write(dir.join("main/moon.pkg"), r#"options("is-main": true)"#).unwrap();
-    std::fs::write(dir.join("main/main.mbt"), "fn main { println(1) }\n").unwrap();
-
-    let stderr = get_err_stderr(&dir, ["fmt"]);
-    assert!(
-        stderr.contains("moon.mod does not support local dependency"),
-        "{stderr}"
+    assert_eq!(
+        std::fs::read_to_string(dir.join("moon.mod.json")).unwrap(),
+        source
     );
-    assert!(stderr.contains("moon.work"), "{stderr}");
+
+    moon_cmd(&dir).arg("fmt").assert().success();
+    assert!(!dir.join("moon.mod.json").exists());
+    let module = moonutil::manifest::read_module_desc_file_in_dir(dir.as_ref()).unwrap();
+    assert_eq!(
+        module.deps["example/dep"].version().unwrap().to_string(),
+        "0.1.0"
+    );
+    assert_eq!(module.warn_list.as_deref(), Some("+w1-w2"));
+    let rules = module.rule.unwrap();
+    assert_eq!(
+        rules
+            .iter()
+            .map(|rule| (rule.name.as_str(), rule.command.as_str()))
+            .collect::<Vec<_>>(),
+        [("first", "echo first"), ("second", "echo second")]
+    );
 }

@@ -56,7 +56,9 @@ fn snapshot_layout_and_files(root: &Path) -> String {
                 continue;
             }
             let mut content = read(path);
-            if !content.is_empty() && !content.ends_with('\n') {
+            if content.trim().is_empty() {
+                content.clear();
+            } else if !content.ends_with('\n') {
                 content.push('\n');
             }
             file_items.push((rel_file, content));
@@ -208,20 +210,111 @@ fn test_moon_new_rejects_invalid_pkg_id_project_names() {
             "moonbitlang".to_string(),
             format!("--name={name}"),
         ];
-        let stderr = get_err_stderr(&dir, args);
-
-        assert!(
-            stderr.contains("Names must match package id syntax"),
-            "stderr for {name:?}: {stderr}"
-        );
+        moon_cmd(&dir).args(args).assert().failure();
         assert!(!dir.join(path).exists());
     }
 }
 
 #[test]
+fn test_moon_new_help_uses_the_sdk_generator_for_both_spellings() {
+    let dir = TestDir::new_empty();
+    let help = get_stdout(&dir, ["new", "--help"]);
+    assert!(help.contains("--template"));
+    assert_eq!(get_stdout(&dir, ["help", "new"]), help);
+}
+
+#[test]
+fn test_moon_new_delegates_arguments_and_exit_status() {
+    let dir = TestDir::new_empty();
+    let toolchain = dir.join("sdk");
+    let bin = toolchain.join("bin");
+    let workdir = dir.join("working directory");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir(&workdir).unwrap();
+    std::fs::write(bin.join("moon_new.wasm"), []).unwrap();
+    let runner = dir.join(format!("new-runner{}", std::env::consts::EXE_SUFFIX));
+    snapbox::cmd::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/moon_new_runner.rs"))
+        .arg("-o")
+        .arg(&runner)
+        .assert()
+        .success();
+
+    // A controlled runner checks the SDK artifact, both argument separators,
+    // and effective -C directory. Its status and streams must pass through,
+    // and the generator must receive its options unchanged.
+    for code in [0, 37] {
+        moon_cmd(&dir)
+            .env("MOON_TOOLCHAIN_ROOT", &toolchain)
+            .env("MOONRUN_OVERRIDE", &runner)
+            .env("MOON_NEW_EXPECTED_CWD", &workdir)
+            .env("MOON_NEW_EXIT_CODE", code.to_string())
+            .args([
+                "-C",
+                "working directory",
+                "new",
+                "--template",
+                "./local template",
+                "--quiet",
+                "--user",
+                "moonbitlang",
+                "--name",
+                "hello",
+                "--",
+                "-new project",
+            ])
+            .assert()
+            .code(code)
+            .stdout_eq("generator stdout\n")
+            .stderr_eq("generator stderr\n");
+        assert!(!workdir.join("-new project").exists());
+    }
+}
+
+#[test]
+fn test_moon_new_reports_a_missing_generator() {
+    let dir = TestDir::new_empty();
+    moon_cmd(&dir)
+        .env("MOON_TOOLCHAIN_ROOT", dir.join("old-sdk"))
+        .args(["new", "hello"])
+        .assert()
+        .failure()
+        .stderr_eq(snapbox::str![[r#"
+Error: Project generator missing at [..]/old-sdk/bin/moon_new.wasm. Update your MoonBit SDK to use `moon new`.
+
+"#]]);
+    assert!(!dir.join("hello").exists());
+}
+
+#[test]
+fn test_moon_new_reports_a_broken_bundled_generator() {
+    let dir = TestDir::new_empty();
+    let toolchain = dir.join("sdk");
+    let bin = toolchain.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("moon_new.wasm"), b"invalid wasm").unwrap();
+
+    // Use the real moonrun to prove an installed but invalid artifact fails
+    // before creating a project.
+    moon_cmd(&dir)
+        .env("MOON_TOOLCHAIN_ROOT", toolchain)
+        .args(["new", "hello", "--user", "moonbitlang"])
+        .assert()
+        .code(1)
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+Error: failed to compile `[..]/sdk/bin/moon_new.wasm`
+
+Caused by:
+    Uncaught CompileError: WebAssembly.Module(): expected magic word 00 61 73 6d, found 69 6e 76 61 @+0
+
+"#]]);
+    assert!(!dir.join("hello").exists());
+}
+
+#[test]
 fn test_moon_new_exist() {
     let dir = TestDir::new("moon_new/exist");
-    dir.join("hello").rm_rf();
     let res = &get_stdout(
         &dir,
         ["new", "hello", "--user", "moonbitlang", "--name", "hello"],
@@ -235,8 +328,6 @@ fn test_moon_new_exist() {
         .args(["new", ".", "--user", "moonbitlang", "--name", "hello"])
         .assert()
         .failure();
-
-    dir.join("hello").rm_rf();
 }
 
 #[test]
@@ -244,9 +335,6 @@ fn test_moon_new_new() {
     let dir = TestDir::new("moon_new/new");
 
     let hello1 = dir.join("hello");
-    if hello1.exists() {
-        hello1.rm_rf()
-    }
     snapbox::cmd::Command::new(moon_bin())
         .current_dir(&dir)
         .args(["new", "hello", "--user", "moonbitlang", "--name", "hello"])
@@ -258,7 +346,6 @@ fn test_moon_new_new() {
             Hello
         "#]],
     );
-    hello1.rm_rf();
 
     let hello2 = dir.join("hello2");
     std::fs::create_dir_all(&hello2).unwrap();
@@ -273,12 +360,8 @@ fn test_moon_new_new() {
             Hello
         "#]],
     );
-    hello2.rm_rf();
 
     let hello3 = dir.join("hello3");
-    if hello3.exists() {
-        hello3.rm_rf();
-    }
     snapbox::cmd::Command::new(moon_bin())
         .current_dir(&dir)
         .args(["new", "hello3", "--user", "moonbitlang", "--name", "hello"])
@@ -296,7 +379,6 @@ fn test_moon_new_new() {
             Total tests: 0, passed: 0, failed: 0.
         "#]],
     );
-    hello3.rm_rf();
 
     let hello4 = dir.join("hello4");
     std::fs::create_dir_all(&hello4).unwrap();
@@ -306,7 +388,9 @@ fn test_moon_new_new() {
         .assert()
         .success();
     check(
-        std::fs::read_to_string(hello4.join("moon.pkg")).unwrap(),
+        std::fs::read_to_string(hello4.join("moon.pkg"))
+            .unwrap()
+            .trim(),
         expect![[""]],
     );
     check(
@@ -315,7 +399,6 @@ fn test_moon_new_new() {
             Total tests: 0, passed: 0, failed: 0.
         "#]],
     );
-    hello4.rm_rf();
 }
 
 #[test]
@@ -323,9 +406,6 @@ fn test_moon_new_snapshot() {
     let dir = TestDir::new("moon_new/snapshot");
 
     let asdf = dir.join("asdf");
-    if asdf.exists() {
-        asdf.rm_rf();
-    }
 
     snapbox::cmd::Command::new(moon_bin())
         .current_dir(&dir)
@@ -339,9 +419,7 @@ fn test_moon_new_snapshot() {
     let snap = snapshot_layout_and_files(&asdf);
     expect_file!["new_snapshot.expect"].assert_eq(&snap);
 
-    if asdf.exists() {
-        asdf.rm_rf();
-    }
+    std::fs::remove_dir_all(&asdf).unwrap();
 
     snapbox::cmd::Command::new(moon_bin())
         .current_dir(&dir)
@@ -351,7 +429,7 @@ fn test_moon_new_snapshot() {
 
     let snap2 = snapshot_layout_and_files(&asdf);
     expect_file!["new_snapshot_with_user_name.expect"].assert_eq(&snap2);
-    asdf.rm_rf();
+    std::fs::remove_dir_all(&asdf).unwrap();
 
     snapbox::cmd::Command::new(moon_bin())
         .current_dir(&dir)
@@ -361,5 +439,4 @@ fn test_moon_new_snapshot() {
 
     let snap3 = snapshot_layout_and_files(&asdf);
     expect_file!["new_snapshot_with_user_name_different.expect"].assert_eq(&snap3);
-    asdf.rm_rf();
 }

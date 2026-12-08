@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -23,11 +23,11 @@ ported_imports! {
 #[ported(source = "src/internal/event_loop/io_unix.c")]
 #[cfg(unix)]
 pub(super) fn read(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
-    dst: i32,
-    offset: i32,
-    len: i32,
+    dst: u32,
+    offset: u32,
+    len: u32,
 ) -> i32 {
     // Unix io/read is the pollable nonblocking path. Regular files are routed
     // through worker jobs, so this borrowed guest slice must not outlive the syscall.
@@ -45,11 +45,11 @@ pub(super) fn read(
 #[ported(source = "src/internal/event_loop/io_unix.c")]
 #[cfg(unix)]
 pub(super) fn write(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
-    src: i32,
-    offset: i32,
-    len: i32,
+    src: u32,
+    offset: u32,
+    len: u32,
 ) -> i32 {
     // See io/read: this import is for pollable nonblocking handles, not
     // regular files, and the borrowed guest slice is used only for the syscall.
@@ -70,8 +70,8 @@ pub(super) fn write(
 )]
 #[cfg(windows)]
 pub(super) fn make_file_read_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
-    len: i32,
+    context: &mut ImportContext<'_>,
+    len: u32,
     position: i64,
 ) -> crate::async_host::AsyncHostResult<u64> {
     context.host.make_file_read_io_result(len, position)
@@ -83,10 +83,10 @@ pub(super) fn make_file_read_io_result(
 )]
 #[cfg(windows)]
 pub(super) fn make_file_write_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
-    src: i32,
-    offset: i32,
-    len: i32,
+    context: &mut ImportContext<'_>,
+    src: u32,
+    offset: u32,
+    len: u32,
     position: i64,
 ) -> crate::async_host::AsyncHostResult<u64> {
     context.with_host_and_memory_mut(|host, memory| {
@@ -100,8 +100,8 @@ pub(super) fn make_file_write_io_result(
 )]
 #[cfg(windows)]
 pub(super) fn make_socket_read_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
-    len: i32,
+    context: &mut ImportContext<'_>,
+    len: u32,
     flags: i32,
 ) -> crate::async_host::AsyncHostResult<u64> {
     context.host.make_socket_read_io_result(len, flags)
@@ -113,10 +113,10 @@ pub(super) fn make_socket_read_io_result(
 )]
 #[cfg(windows)]
 pub(super) fn make_socket_write_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
-    src: i32,
-    offset: i32,
-    len: i32,
+    context: &mut ImportContext<'_>,
+    src: u32,
+    offset: u32,
+    len: u32,
     flags: i32,
 ) -> crate::async_host::AsyncHostResult<u64> {
     context.with_host_and_memory_mut(|host, memory| {
@@ -131,11 +131,11 @@ pub(super) fn make_socket_write_io_result(
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn make_socket_with_addr_read_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
-    len: i32,
+    context: &mut ImportContext<'_>,
+    len: u32,
     flags: i32,
-    addr: i32,
-    addr_len: i32,
+    addr: u32,
+    addr_len: u32,
 ) -> crate::async_host::AsyncHostResult<u64> {
     context.with_host_and_memory_mut(|host, memory| {
         host.make_socket_with_addr_read_io_result(memory, len, flags, addr, addr_len)
@@ -149,13 +149,13 @@ pub(super) fn make_socket_with_addr_read_io_result(
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn make_socket_with_addr_write_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
-    src: i32,
-    offset: i32,
-    len: i32,
+    context: &mut ImportContext<'_>,
+    src: u32,
+    offset: u32,
+    len: u32,
     flags: i32,
-    addr: i32,
-    addr_len: i32,
+    addr: u32,
+    addr_len: u32,
 ) -> crate::async_host::AsyncHostResult<u64> {
     context.with_host_and_memory_mut(|host, memory| {
         host.make_socket_with_addr_write_io_result(memory, src, offset, len, flags, addr, addr_len)
@@ -168,9 +168,9 @@ pub(super) fn make_socket_with_addr_write_io_result(
 )]
 #[cfg(windows)]
 pub(super) fn make_connect_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
-    addr: i32,
-    addr_len: i32,
+    context: &mut ImportContext<'_>,
+    addr: u32,
+    addr_len: u32,
 ) -> crate::async_host::AsyncHostResult<u64> {
     context.with_host_and_memory_mut(|host, memory| {
         host.make_connect_io_result(memory, addr, addr_len)
@@ -183,10 +183,18 @@ pub(super) fn make_connect_io_result(
 )]
 #[cfg(windows)]
 pub(super) fn make_accept_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
-    addr_len: i32,
+    context: &mut ImportContext<'_>,
+    addr_len: u32,
 ) -> crate::async_host::AsyncHostResult<u64> {
     context.host.make_accept_io_result(addr_len)
+}
+
+#[cfg(windows)]
+pub(super) fn make_read_dir_changes_io_result(
+    context: &mut ImportContext<'_>,
+    buffer: u64,
+) -> crate::async_host::AsyncHostResult<u64> {
+    context.host.make_read_dir_changes_io_result(buffer)
 }
 
 #[ported(
@@ -195,10 +203,10 @@ pub(super) fn make_accept_io_result(
 )]
 #[cfg(windows)]
 pub(super) fn get_accept_peer_addr(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     result: u64,
-    dst: i32,
-    dst_len: i32,
+    dst: u32,
+    dst_len: u32,
 ) -> crate::async_host::AsyncHostResult<()> {
     context.with_host_and_memory_mut(|host, memory| {
         host.get_accept_peer_addr(memory, result, dst, dst_len)
@@ -211,7 +219,7 @@ pub(super) fn get_accept_peer_addr(
 )]
 #[cfg(windows)]
 pub(super) fn free_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     result: u64,
 ) -> crate::async_host::AsyncHostResult<()> {
     context.host.free_io_result(result)
@@ -223,7 +231,7 @@ pub(super) fn free_io_result(
 )]
 #[cfg(windows)]
 pub(super) fn io_result_get_event(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     result: u64,
 ) -> crate::async_host::AsyncHostResult<i32> {
     context.host.io_result_get_event(result)
@@ -234,7 +242,7 @@ pub(super) fn io_result_get_event(
     original = "moonbitlang_async_cancel_io_result"
 )]
 #[cfg(windows)]
-pub(super) fn cancel_io_result(context: &mut ImportContext<'_, '_, '_>, result: u64, fd: u64) -> i32 {
+pub(super) fn cancel_io_result(context: &mut ImportContext<'_>, result: u64, fd: u64) -> i32 {
     match context.host.cancel_io_result(result, fd) {
         Ok(status) => status,
         Err(error) => {
@@ -250,7 +258,7 @@ pub(super) fn cancel_io_result(context: &mut ImportContext<'_, '_, '_>, result: 
 )]
 #[cfg(windows)]
 pub(super) fn io_result_get_status(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     result: u64,
     fd: u64,
 ) -> i32 {
@@ -265,11 +273,11 @@ pub(super) fn io_result_get_status(
 
 #[cfg(windows)]
 pub(super) fn io_result_copy_read(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     result: u64,
-    dst: i32,
-    offset: i32,
-    len: i32,
+    dst: u32,
+    offset: u32,
+    len: u32,
 ) -> crate::async_host::AsyncHostResult<()> {
     context.with_host_and_memory_mut(|host, memory| {
         host.io_result_copy_read(memory, result, dst, offset, len)
@@ -279,13 +287,13 @@ pub(super) fn io_result_copy_read(
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn io_result_copy_read_with_addr(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     result: u64,
-    dst: i32,
-    offset: i32,
-    len: i32,
-    addr: i32,
-    addr_len: i32,
+    dst: u32,
+    offset: u32,
+    len: u32,
+    addr: u32,
+    addr_len: u32,
 ) -> crate::async_host::AsyncHostResult<()> {
     context.with_host_and_memory_mut(|host, memory| {
         host.io_result_copy_read_with_addr(memory, result, dst, offset, len, addr, addr_len)
@@ -298,7 +306,7 @@ pub(super) fn io_result_copy_read_with_addr(
 )]
 #[cfg(windows)]
 pub(super) fn read_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
     result: u64,
 ) -> i32 {
@@ -313,11 +321,30 @@ pub(super) fn read_io_result(
 
 #[ported(
     source = "src/internal/event_loop/io_windows.c",
+    original = "moonbitlang_async_read_dir_changes"
+)]
+#[cfg(windows)]
+pub(super) fn read_dir_changes_io_result(
+    context: &mut ImportContext<'_>,
+    fd: u64,
+    result: u64,
+) -> i32 {
+    match context.host.read_dir_changes_io_result(fd, result) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            context.host.record_error(error);
+            -1
+        }
+    }
+}
+
+#[ported(
+    source = "src/internal/event_loop/io_windows.c",
     original = "moonbitlang_async_write"
 )]
 #[cfg(windows)]
 pub(super) fn write_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
     result: u64,
 ) -> i32 {
@@ -335,11 +362,9 @@ pub(super) fn write_io_result(
     original = "moonbitlang_async_errno_is_read_EOF"
 )]
 #[cfg(windows)]
-pub(super) fn errno_is_read_eof(_context: &mut ImportContext<'_, '_, '_>, errno: i32) -> i32 {
-    if crate::async_sys::internal::event_loop::io::errno_is_read_eof(errno) {
-        1
-    } else {
-        0
-    }
+pub(super) fn errno_is_read_eof(_context: &mut ImportContext<'_>, errno: i32) -> i32 {
+    use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF};
+
+    i32::from(errno == ERROR_HANDLE_EOF as i32 || errno == ERROR_BROKEN_PIPE as i32)
 }
 }

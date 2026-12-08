@@ -1,31 +1,31 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 //! CLI and utilities related to code coverage.
 
-use std::{ffi::OsStr, io::Write, path::Path};
+use std::{io::Write, path::Path};
 
 use anyhow::Context;
 use clap::Parser;
-use moonutil::{command_output::CommandOutput, project::PackageDirs};
+use moonutil::{command_output::CommandOutput, project::PackageDirs, user_log::UserLog};
 use walkdir::WalkDir;
 
-use super::{TestSubcommand, UniversalFlags, run_test};
+use super::{TestSubcommand, UniversalFlags, process::ProcessAction, test::run_test};
 
 #[derive(Debug, clap::Parser, Default)]
 #[clap(
@@ -33,7 +33,7 @@ use super::{TestSubcommand, UniversalFlags, run_test};
     disable_help_flag(true),
     ignore_errors(true)
 )]
-pub(crate) struct CoverageReportSubcommand {
+pub(super) struct CoverageReportSubcommand {
     /// Arguments to pass to the coverage utility
     #[clap(name = "args", allow_hyphen_values(true))]
     pub args: Vec<String>,
@@ -44,7 +44,7 @@ pub(crate) struct CoverageReportSubcommand {
 }
 
 #[derive(Debug, clap::Parser)]
-pub(crate) enum CoverageSubcommands {
+pub(super) enum CoverageSubcommands {
     /// Run test with instrumentation and report coverage
     Analyze(CoverageAnalyzeSubcommand),
     /// Generate code coverage report
@@ -54,14 +54,16 @@ pub(crate) enum CoverageSubcommands {
 }
 
 /// Code coverage utilities
+///
+/// Runs the toolchain's `bin/moon_cove.wasm` through `moonrun`.
 #[derive(Debug, clap::Parser)]
-pub(crate) struct CoverageSubcommand {
+pub(super) struct CoverageSubcommand {
     #[clap(subcommand)]
     pub cmd: CoverageSubcommands,
 }
 
 #[derive(Debug, clap::Parser)]
-pub(crate) struct CoverageAnalyzeSubcommand {
+pub(super) struct CoverageAnalyzeSubcommand {
     /// Analyze coverage for a specific package.
     #[clap(short, long)]
     package: Option<String>,
@@ -70,20 +72,22 @@ pub(crate) struct CoverageAnalyzeSubcommand {
     #[clap(short, long, hide = true, allow_hyphen_values = true)]
     pub test_flag: Vec<String>,
 
-    /// Extra flags passed directly to `moon_cove_report`
+    /// Extra flags passed directly to `moon_cove`
     #[arg(last = true, global = true, name = "EXTRA_FLAGS")]
     extra_flags: Vec<String>,
 }
 
-pub(crate) fn run_coverage(
+pub(super) fn run_coverage(
     cli: UniversalFlags,
     cmd: CoverageSubcommand,
     output: &CommandOutput,
-) -> anyhow::Result<i32> {
+) -> anyhow::Result<ProcessAction> {
     let res = match cmd.cmd {
         CoverageSubcommands::Analyze(args) => run_coverage_analyze(cli, args, output),
         CoverageSubcommands::Report(args) => run_coverage_report(cli, args, output),
-        CoverageSubcommands::Clean => run_coverage_clean(cli),
+        CoverageSubcommands::Clean => {
+            run_coverage_clean(cli, output.user_log()).map(ProcessAction::from)
+        }
     };
     res.context("Unable to run coverage command")
 }
@@ -92,8 +96,8 @@ fn run_coverage_analyze(
     cli: UniversalFlags,
     args: CoverageAnalyzeSubcommand,
     output: &CommandOutput,
-) -> anyhow::Result<i32> {
-    run_coverage_clean(cli.clone())?;
+) -> anyhow::Result<ProcessAction> {
+    run_coverage_clean(cli.clone(), output.user_log())?;
 
     let mut test_args = vec!["test".to_owned()];
     test_args.extend(args.test_flag);
@@ -115,7 +119,7 @@ fn run_coverage_analyze(
     run_coverage_report(cli, report_flags, output)
 }
 
-fn run_coverage_clean(cli: UniversalFlags) -> Result<i32, anyhow::Error> {
+fn run_coverage_clean(cli: UniversalFlags, user_log: &UserLog) -> Result<i32, anyhow::Error> {
     let PackageDirs {
         source_dir: src,
         target_dir: tgt,
@@ -123,6 +127,7 @@ fn run_coverage_clean(cli: UniversalFlags) -> Result<i32, anyhow::Error> {
     } = cli
         .source_tgt_dir
         .query(cli.workspace_env.clone())?
+        .select(user_log)?
         .package_dirs()?;
     clean_coverage_artifacts(&src, &tgt)?;
     Ok(0)
@@ -132,17 +137,15 @@ fn run_coverage_report(
     cli: UniversalFlags,
     args: CoverageReportSubcommand,
     output: &CommandOutput,
-) -> anyhow::Result<i32> {
+) -> anyhow::Result<ProcessAction> {
     // if help is requested, delegate to the external command
     if args.help {
-        return coverage_report_command(
-            std::iter::once("--help"),
+        return run_coverage_reporter(
+            vec!["--help".to_owned()],
             &std::env::current_dir().unwrap_or(".".into()),
-        )
-        .status()
-        .context("Unable to get help from coverage utility")?
-        .code()
-        .ok_or_else(|| anyhow::anyhow!("Unable to get exit code"));
+            cli.dry_run,
+            output,
+        );
     }
 
     let PackageDirs {
@@ -152,18 +155,10 @@ fn run_coverage_report(
     } = cli
         .source_tgt_dir
         .query(cli.workspace_env.clone())?
+        .select(output.user_log())?
         .package_dirs()?;
 
-    let mut command = coverage_report_command(args.args, &src);
-    if cli.dry_run {
-        output.write_result(|writer| write_coverage_report_command(writer, &command, &src))?;
-        return Ok(0);
-    }
-    command
-        .status()
-        .context("Unable to run coverage report")?
-        .code()
-        .ok_or_else(|| anyhow::anyhow!("Coverage report command exited without a status code"))
+    run_coverage_reporter(args.args, &src, cli.dry_run, output)
 }
 
 /// Clean up coverage artifacts by removing all files with name `moonbit_coverage_*.txt` in the current directory and target
@@ -179,14 +174,23 @@ fn clean_coverage_artifacts(_src: &Path, tgt: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn coverage_report_command(
-    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+fn run_coverage_reporter(
+    args: Vec<String>,
     cwd: &Path,
-) -> std::process::Command {
-    let mut cmd = std::process::Command::new(&*moonutil::toolchain::BINARIES.moon_cove_report);
-    cmd.current_dir(cwd);
-    cmd.args(args);
-    cmd
+    dry_run: bool,
+    output: &CommandOutput,
+) -> anyhow::Result<ProcessAction> {
+    let mut command = crate::run::command_for(
+        crate::run::ExecutionMode::MoonRun,
+        &moonutil::toolchain::bin().join("moon_cove.wasm"),
+    );
+    command.current_dir(cwd).args(args);
+    if dry_run {
+        output.write_result(|writer| write_coverage_report_command(writer, &command, cwd))?;
+        Ok(ProcessAction::Exit(0))
+    } else {
+        Ok(ProcessAction::Delegate(command))
+    }
 }
 
 fn write_coverage_report_command(

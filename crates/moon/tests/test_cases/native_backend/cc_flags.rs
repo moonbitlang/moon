@@ -2,14 +2,14 @@
 use std::process::Command;
 
 #[cfg(not(windows))]
-use crate::{TestDir, get_err_stderr_with_envs};
+use crate::{TestDir, get_err_stderr_with_envs, get_stderr_with_envs, get_stdout_with_envs};
 #[cfg(windows)]
 use crate::{TestDir, get_stdout_with_envs};
 #[cfg(unix)]
 use expect_test::expect_file;
 
 #[cfg(unix)]
-use super::unix_graph::{assert_native_backend_graph, assert_native_backend_graph_no_env};
+use super::unix_graph::assert_native_backend_graph;
 
 #[cfg(windows)]
 fn link_commands_with_compiler(output: &str, compiler_path: &str) -> Vec<String> {
@@ -52,33 +52,32 @@ fn detect_clang_toolchain() -> Option<(String, String)> {
 #[ignore = "platform-dependent behavior"]
 fn test_native_backend_cc_flags() {
     let dir = TestDir::new("native_backend/cc_flags");
-    assert_native_backend_graph_no_env(
+    assert_native_backend_graph(
         &dir,
-        "build_native_graph.jsonl",
         &["build", "--target", "native", "--dry-run", "--sort-input"],
+        &[],
         expect_file!["cc_flags/build_native_graph.jsonl.snap"],
     );
-    assert_native_backend_graph_no_env(
+    assert_native_backend_graph(
         &dir,
-        "build_wasm_gc_graph.jsonl",
         &["build", "--target", "wasm-gc", "--dry-run", "--sort-input"],
+        &[],
         expect_file!["cc_flags/build_wasm_gc_graph.jsonl.snap"],
     );
-    assert_native_backend_graph_no_env(
+    assert_native_backend_graph(
         &dir,
-        "test_native_graph.jsonl",
         &["test", "--target", "native", "--dry-run", "--sort-input"],
+        &[],
         expect_file!["cc_flags/test_native_graph.jsonl.snap"],
     );
-    assert_native_backend_graph_no_env(
+    assert_native_backend_graph(
         &dir,
-        "test_wasm_graph.jsonl",
         &["test", "--target", "wasm", "--dry-run"],
+        &[],
         expect_file!["cc_flags/test_wasm_graph.jsonl.snap"],
     );
-    assert_native_backend_graph_no_env(
+    assert_native_backend_graph(
         &dir,
-        "run_native_graph.jsonl",
         &[
             "run",
             "main",
@@ -87,11 +86,11 @@ fn test_native_backend_cc_flags() {
             "--dry-run",
             "--sort-input",
         ],
+        &[],
         expect_file!["cc_flags/run_native_graph.jsonl.snap"],
     );
-    assert_native_backend_graph_no_env(
+    assert_native_backend_graph(
         &dir,
-        "run_wasm_graph.jsonl",
         &[
             "run",
             "main",
@@ -100,6 +99,7 @@ fn test_native_backend_cc_flags() {
             "--dry-run",
             "--sort-input",
         ],
+        &[],
         expect_file!["cc_flags/run_wasm_graph.jsonl.snap"],
     );
 }
@@ -117,21 +117,18 @@ fn test_native_backend_cc_flags_with_env_override() {
     ];
     assert_native_backend_graph(
         &dir,
-        "build_native_env_graph.jsonl",
         &["build", "--target", "native", "--dry-run", "--sort-input"],
         &bare_override_env,
         expect_file!["cc_flags/build_native_env_graph.jsonl.snap"],
     );
     assert_native_backend_graph(
         &dir,
-        "test_native_env_graph.jsonl",
         &["test", "--target", "native", "--dry-run", "--sort-input"],
         &bare_override_env,
         expect_file!["cc_flags/test_native_env_graph.jsonl.snap"],
     );
     assert_native_backend_graph(
         &dir,
-        "run_native_env_graph.jsonl",
         &[
             "run",
             "main",
@@ -158,21 +155,18 @@ fn test_native_backend_cc_flags_with_env_override() {
     ];
     assert_native_backend_graph(
         &dir,
-        "build_native_env_paths_graph.jsonl",
         &["build", "--target", "native", "--dry-run", "--sort-input"],
         &path_override_env,
         expect_file!["cc_flags/build_native_env_paths_graph.jsonl.snap"],
     );
     assert_native_backend_graph(
         &dir,
-        "test_native_env_paths_graph.jsonl",
         &["test", "--target", "native", "--dry-run", "--sort-input"],
         &path_override_env,
         expect_file!["cc_flags/test_native_env_paths_graph.jsonl.snap"],
     );
     assert_native_backend_graph(
         &dir,
-        "run_native_env_paths_graph.jsonl",
         &[
             "run",
             "main",
@@ -183,6 +177,74 @@ fn test_native_backend_cc_flags_with_env_override() {
         ],
         &path_override_env,
         expect_file!["cc_flags/run_native_env_paths_graph.jsonl.snap"],
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn test_moon_cc_override_warning_is_reported_per_package() {
+    let dir = TestDir::new("native_backend/cc_flags");
+    let fake_path = dir.join("fake-toolchain/bin").display().to_string();
+    let stderr = get_stderr_with_envs(
+        &dir,
+        ["build", "--target", "native", "--dry-run", "--sort-input"],
+        [
+            ("MOONBIT_NEW_NATIVE", "0"),
+            ("MOON_CC", "x86_64-unknown-fake_os-fake_libc-gcc"),
+            ("PATH", fake_path.as_str()),
+        ],
+    );
+    let warnings = stderr
+        .lines()
+        .filter(|message| message.contains("`MOON_CC` overrides"))
+        .collect::<Vec<_>>();
+
+    assert_eq!(warnings.len(), 2, "unexpected warnings: {warnings:#?}");
+    assert!(warnings.iter().any(|message| {
+        message.contains("`moon_new/lib`")
+            && message.contains("`link.native.cc`")
+            && message.contains("`link.native.stub-cc`")
+    }));
+    assert!(warnings.iter().any(|message| {
+        message.contains("`moon_new/main`")
+            && message.contains("`link.native.cc`")
+            && !message.contains("`link.native.stub-cc`")
+    }));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_native_allocator_environment_controls_runtime() {
+    let dir = TestDir::new("native_backend/cc_flags");
+    let fake_path = dir.join("fake-toolchain/bin").display().to_string();
+    let args = ["build", "--target", "native", "--dry-run", "--sort-input"];
+    let output = get_stdout_with_envs(
+        &dir,
+        args,
+        [
+            ("MOON_CC", "x86_64-unknown-fake_os-fake_libc-gcc"),
+            ("MOONBIT_ALLOCATOR", "mimalloc"),
+            ("PATH", fake_path.as_str()),
+        ],
+    );
+
+    assert!(output.contains("MOONBIT_ALLOCATOR_MIMALLOC"));
+    assert!(output.contains("libmoonbitrun.o"));
+
+    let error = get_err_stderr_with_envs(
+        &dir,
+        args,
+        [
+            ("MOON_CC", "x86_64-unknown-fake_os-fake_libc-gcc"),
+            ("MOONBIT_ALLOCATOR", "jemalloc"),
+            ("PATH", fake_path.as_str()),
+        ],
+    );
+    assert!(
+        error.contains(
+            "invalid MOONBIT_ALLOCATOR value `jemalloc`; expected `mimalloc` or `system`"
+        ),
+        "unexpected allocator error: {error}"
     );
 }
 
@@ -229,21 +291,18 @@ fn test_native_backend_new_native_with_env_override() {
     ];
     assert_native_backend_graph(
         &dir,
-        "build_native_new_native_env_graph.jsonl",
         &["build", "--target", "native", "--dry-run", "--sort-input"],
         envs,
         expect_file!["cc_flags/build_native_new_native_env_graph.jsonl.snap"],
     );
     assert_native_backend_graph(
         &dir,
-        "test_native_new_native_env_graph.jsonl",
         &["test", "--target", "native", "--dry-run", "--sort-input"],
         envs,
         expect_file!["cc_flags/test_native_new_native_env_graph.jsonl.snap"],
     );
     assert_native_backend_graph(
         &dir,
-        "run_native_new_native_env_graph.jsonl",
         &[
             "run",
             "main",
@@ -268,9 +327,10 @@ fn test_native_backend_clang_uses_target_specific_libm_behavior() {
         eprintln!("skipping native clang test: clang -dumpmachine is unavailable");
         return;
     };
+    let targets_windows_msvc = target.contains("-windows-msvc");
     if in_ci {
         assert!(
-            target.contains("msvc"),
+            targets_windows_msvc,
             "expected clang target to be msvc on Windows CI, got `{target}`"
         );
     }
@@ -287,7 +347,7 @@ fn test_native_backend_clang_uses_target_specific_libm_behavior() {
         !link_lines.is_empty(),
         "expected at least one link command using resolved clang path `{clang_path}`:\n{output}"
     );
-    if target.contains("msvc") {
+    if targets_windows_msvc {
         assert!(
             link_lines.iter().all(|line| !line.contains(" -lm")),
             "unexpected -lm for clang target `{target}`:\n{}",

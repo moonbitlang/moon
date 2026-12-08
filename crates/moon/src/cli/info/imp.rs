@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -24,20 +24,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::diff::write_diff;
 use anstyle::{AnsiColor, Style};
 use anyhow::Context;
 use indexmap::IndexMap;
-use moonbuild::expect::write_diff;
-use moonbuild_rupes_recta::{
-    ResolveOutput,
-    model::{BuildPlanNode, PackageId},
-    pkg_name::PackageFQN,
-};
-use moonutil::{constants::MBTI_GENERATED, target::TargetBackend};
+use moonbuild::BuildMeta;
+use moonbuild_rupes_recta::{DiscoveredProject, model::PackageId, pkg_name::PackageFQN};
+use moonutil::target::TargetBackend;
 use sha2::Digest;
 use tracing::error;
 
-use crate::{filter::preferred_target_backend_for_package, rr_build::BuildMeta};
+use crate::cli::generated_mbti::{generated_mbti_artifacts, generated_mbti_dest};
+use crate::cli::selection::preferred_target_backend_for_package;
 
 const REMOVED_STYLE: Style = AnsiColor::BrightRed.on_default();
 const ADDED_STYLE: Style = AnsiColor::BrightGreen.on_default();
@@ -101,20 +99,19 @@ impl<'a> PackageOutputGroup<'a> {
 }
 
 pub(super) fn plan_info_outputs(
-    resolve_output: &ResolveOutput,
+    discovered: &DiscoveredProject,
     packages: impl IntoIterator<Item = PackageId>,
 ) -> InfoOutputPlan {
     let mut planned = IndexMap::new();
 
     for package_id in packages {
         planned.entry(package_id).or_insert_with(|| {
-            let pkg = resolve_output.pkg_dirs.get_package(package_id);
-            let canonical_backend =
-                preferred_target_backend_for_package(resolve_output, package_id);
+            let pkg = discovered.pkg_dirs.get_package(package_id);
+            let canonical_backend = preferred_target_backend_for_package(discovered, package_id);
 
             PackageOutputPlan::new_from_fqn(
                 &pkg.fqn,
-                pkg.root_path.join(MBTI_GENERATED),
+                generated_mbti_dest(discovered, package_id),
                 canonical_backend,
             )
         });
@@ -220,20 +217,10 @@ fn collect_package_output_groups<'a>(
         .collect::<IndexMap<_, _>>();
 
     for (backend, meta) in it {
-        for (&node, artifact) in &meta.artifacts {
-            let BuildPlanNode::GenerateMbti(target) = node else {
-                continue;
-            };
-            let Some(group) = transposed.get_mut(&target.package) else {
-                continue;
-            };
-
-            assert!(
-                artifact.artifacts.len() == 1,
-                "mbti generation should only produce one artifact"
-            );
-            let mbti_path = artifact.artifacts.first().unwrap();
-            group.insert(*backend, mbti_path);
+        for (package, mbti_path) in generated_mbti_artifacts(meta) {
+            if let Some(group) = transposed.get_mut(&package) {
+                group.insert(*backend, mbti_path);
+            }
         }
     }
 

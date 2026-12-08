@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -24,17 +24,64 @@ fn test_moon_doc_dry_run() {
     check(
         get_stdout(&dir, ["doc", "--dry-run"]),
         expect![[r#"
-            moonc check ./src/lib/hello.mbt -o ./_build/wasm-gc/debug/check/lib/lib.mi -pkg username/hello/lib -pkg-type library -std-path '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources username/hello/lib:./src/lib -target wasm-gc -workspace-path . -all-pkgs ./_build/wasm-gc/debug/check/all_pkgs.json
-            moonc check ./src/main/main.mbt -o ./_build/wasm-gc/debug/check/main/main.mi -pkg username/hello/main -pkg-type executable -std-path '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle' -i ./_build/wasm-gc/debug/check/lib/lib.mi:lib -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources username/hello/main:./src/main -target wasm-gc -workspace-path . -all-pkgs ./_build/wasm-gc/debug/check/all_pkgs.json
-            moondoc . -o ./_build/doc -std-path '$MOON_HOME/lib/core' -packages-json ./_build/packages.json
+            moonc check ./src/lib/hello.mbt -o ./_build/wasm-gc/debug/check/lib/lib.mi -pkg username/hello/lib -pkg-type library -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources username/hello/lib:./src/lib -target wasm-gc -workspace-path . -all-pkgs ./_build/wasm-gc/debug/check/all_pkgs.json
+            moonc check ./src/main/main.mbt -o ./_build/wasm-gc/debug/check/main/main.mi -pkg username/hello/main -pkg-type executable -i ./_build/wasm-gc/debug/check/lib/lib.mi:lib -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources username/hello/main:./src/main -target wasm-gc -workspace-path . -all-pkgs ./_build/wasm-gc/debug/check/all_pkgs.json
+            moondoc . -o ./_build/doc -packages-json ./_build/wasm-gc/debug/check/packages.json
         "#]],
+    );
+}
+
+#[test]
+fn test_moon_doc_dry_run_filters_packages_by_backend() {
+    let dir = TestDir::new("moon_doc_backend_filter.in");
+    let output = get_stdout(&dir, ["doc", "--dry-run"]);
+
+    assert!(output.contains("./src/lib/lib.mbt"), "stdout: {output}");
+    assert!(
+        !output.contains("./src/native/native.mbt"),
+        "stdout: {output}"
+    );
+
+    assert_success(&dir, ["doc"]);
+    assert!(
+        !dir.join("_build/wasm/debug/check/native/native.mi")
+            .exists()
+    );
+}
+
+#[test]
+fn test_moon_doc_uses_selected_module_preferred_backend() {
+    let dir = TestDir::new("moon_doc_workspace_preferred.in");
+    let selected_member = dir.join("js");
+
+    let output = get_stdout(&selected_member, ["doc", "--dry-run"]);
+    let stderr = get_stderr(&selected_member, ["doc", "--dry-run"]);
+
+    assert!(output.contains("./js/src/lib/lib.mbt"), "stdout: {output}");
+    assert!(output.contains("./_build/js/"), "stdout: {output}");
+    assert!(output.contains("-target js"), "stdout: {output}");
+    assert!(
+        !output.contains("./native/src/lib/lib.mbt"),
+        "stdout: {output}"
+    );
+    assert!(
+        !stderr.contains("Multiple local modules specify different preferred targets"),
+        "stderr: {stderr}"
     );
 }
 
 #[test]
 fn test_moon_doc() {
     let dir = TestDir::new("moon_doc.in");
+    std::fs::create_dir_all(dir.join("_build")).unwrap();
+    std::fs::write(packages_selector_path(&dir), "existing check selector").unwrap();
+    std::fs::write(packages_index_path(&dir), "existing check index").unwrap();
     let _ = get_stderr(&dir, ["doc"]);
+    assert_eq!(
+        read(packages_selector_path(&dir)),
+        "existing check selector"
+    );
+    assert_eq!(read(packages_index_path(&dir)), "existing check index");
     check(
         read(dir.join("_build/doc/username/hello/lib/members.md")),
         expect![[r#"
@@ -97,7 +144,7 @@ fn test_moonfmt() {
         .current_dir(&dir)
         .output()
         .unwrap();
-    let out = String::from_utf8(out.stdout).unwrap().replace_crlf_to_lf();
+    let out = String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n");
     check(
         &out,
         expect![[r#"

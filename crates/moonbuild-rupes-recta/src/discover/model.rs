@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -20,27 +20,80 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
-use moonbuild::expect::PackageSrcResolver;
-use moonutil::manifest::{MoonMod, MoonModRule};
+use moonutil::manifest::{ManifestFormat, MoonMod, MoonModRule};
 use moonutil::package::{MoonPkg, SupportedTargetsDeclKind};
-use moonutil::resolution::{ModuleId, ModuleSource, ResolvedRootModules};
+use moonutil::resolution::{ModuleId, ModuleSource, ResolvedModule};
 use moonutil::{constants::MOON_PKG_JSON, target::TargetBackend};
 use slotmap::{SecondaryMap, SlotMap};
+
+use super::scan::PackageInput;
 
 use crate::{
     model::PackageId,
     pkg_name::{PackageFQN, PackageFQNWithSource, PackagePath},
 };
 
+/// Construct a declared prebuild file path in the package file identity.
+///
+/// Discovery, formatting, and build planning share this constructor so that
+/// each compares complete paths without reconciling different spellings.
+pub(crate) fn resolve_prebuild_path(package_root: &Path, path: &str) -> PathBuf {
+    // Construct declared paths in the same form as discovered package files,
+    // before they enter the plan. Outputs may not exist yet, so resolve their
+    // components lexically against the canonical package root.
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+
+        let path = package_root.join(path);
+        let mut components = path.components();
+        let Some(Component::Prefix(prefix)) = components.next() else {
+            return path.components().collect();
+        };
+        let root = match prefix.kind() {
+            Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) if path.is_absolute() => {
+                // Rust parses drive letters uppercase. Rebuild verbatim drives
+                // too: n2 compares raw strings, unlike PathBuf's drive equality.
+                PathBuf::from(format!(r"\\?\{}:", char::from(drive)))
+            }
+            Prefix::UNC(server, share) => {
+                // A UNC prefix must be complete before native joining parses it.
+                let mut root = std::ffi::OsString::from(r"\\?\UNC\");
+                root.push(server);
+                root.push(r"\");
+                root.push(share);
+                PathBuf::from(root)
+            }
+            _ => PathBuf::from(prefix.as_os_str()),
+        };
+        // An absolute declaration may have replaced the package root with an
+        // ordinary drive/UNC root. Restore its verbatim spelling, then let
+        // native joining resolve separators and parent components.
+        root.join(components.as_path())
+    }
+    #[cfg(not(windows))]
+    {
+        let root = if Path::new(path).is_absolute() {
+            Path::new("/")
+        } else {
+            package_root
+        };
+        relative_path::RelativePath::new(path)
+            .to_logical_path(root)
+            .components()
+            .collect()
+    }
+}
+
 /// The source format of a synthetic single-file package.
 ///
-/// This is determined when resolving the single-file input. Later build
-/// stages consume this interpretation instead of inferring semantics from the
-/// source path again.
+/// This is determined from the invoked filename when resolving the single-file
+/// input. Later build stages consume this interpretation instead of inferring
+/// semantics from the canonical file identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SingleFileSourceKind {
     Mbt,
@@ -88,14 +141,6 @@ pub struct DiscoveredPackage {
     /// package. Paths in this and the other file lists below are absolute.
     pub source_files: Vec<PathBuf>,
 
-    /// MoonBit Lex files (`.mbl`) contained by this package.
-    ///
-    /// TODO: Most of these logic are replaced with pre-build tasks, and
-    /// `moonlex`/`moonyacc` bundled with the toolchain is not updated
-    /// frequently. Consider deprecating these fields and related logic.
-    pub mbt_lex_files: Vec<PathBuf>,
-    /// MoonBit Yacc files (`.mby`) contained by this package.
-    pub mbt_yacc_files: Vec<PathBuf>,
     /// Documentation-oriented programming Markdown files (`.mbt.md`) contained
     /// by this package.
     pub mbt_md_files: Vec<PathBuf>,
@@ -112,16 +157,33 @@ pub struct DiscoveredPackage {
     /// MoonBuild does not interpret transitive `#include` directives.
     pub c_stub_header_files: Vec<PathBuf>,
 
-    /// The text-format module interface file for virtual packages.
+    /// Existing text-format module interface files for virtual packages.
     ///
-    /// This is `None` for non-virtual packages.
-    pub virtual_mbti: Option<PathBuf>,
+    /// These are only paths observed during Package File Set discovery. Build
+    /// planning combines them with actual package prebuild outputs and selects
+    /// the input for `BuildVirtual`.
+    pub virtual_mbti_files: Vec<PathBuf>,
 
-    /// Whether this package is part of the standard library.    
+    /// Whether this package comes from the injected toolchain standard library.
+    ///
+    /// Compilation selects whether its artifacts are supplied by the toolchain
+    /// or built in the project. Packages of `moonbitlang/core` are not marked
+    /// when building core itself.
     pub is_stdlib: bool,
 }
 
 impl DiscoveredPackage {
+    /// Declared prebuild outputs in the same path identity as discovered files.
+    /// These remain generated files even when prebuild execution is disabled.
+    pub fn prebuild_output_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.raw
+            .pre_build
+            .iter()
+            .flatten()
+            .flat_map(|rule| rule.output().iter())
+            .map(|path| resolve_prebuild_path(&self.root_path, path))
+    }
+
     pub fn is_single_file(&self) -> bool {
         self.single_file_source_kind.is_some()
     }
@@ -173,9 +235,54 @@ impl DiscoveredPackage {
     }
 }
 
+/// Formatting needs local module declarations and files, without a dependency
+/// graph, effective build settings, native headers, or virtual-package inputs.
+#[derive(Debug)]
+pub struct FmtProject {
+    pub(crate) modules: Vec<FmtModule>,
+    pub(crate) packages: SlotMap<PackageId, PackageInput>,
+}
+
+#[derive(Debug)]
+pub(crate) struct FmtModule {
+    pub(crate) module: ResolvedModule,
+    pub(crate) manifest_format: ManifestFormat,
+    pub(crate) packages: BTreeMap<PackagePath, PackageId>,
+}
+
+impl FmtProject {
+    pub fn package_roots(&self) -> impl Iterator<Item = (PackageId, &Path)> {
+        self.packages
+            .iter()
+            .map(|(id, package)| (id, package.root_path.as_path()))
+    }
+}
+
+/// A nonfatal discovery problem with the module role needed by its caller.
+/// Role is context only: discovery records dependency warnings as well.
+#[derive(Debug)]
+pub enum DiscoveryWarning {
+    ModuleManifest {
+        is_project_owned: bool,
+        warning: moonutil::manifest::ModuleManifestWarning,
+    },
+    PackageManifest {
+        is_project_owned: bool,
+        path: PathBuf,
+        module_warn_list: Option<String>,
+        warning: moonutil::manifest::PackageManifestWarning,
+    },
+    AmbiguousPackageName {
+        is_project_owned: bool,
+        package: PackageFQN,
+    },
+}
+
 /// The result of a package discovery process.
 #[derive(Debug, Clone, Default)]
 pub struct DiscoverResult {
+    /// Source inputs shared with nested prebuild script discovery for terminal diagnostics.
+    pub manifest_sources: Option<moonutil::diagnostic::ManifestSources>,
     /// Module manifests read from the resolved source directories.
     module_infos: SecondaryMap<ModuleId, Arc<MoonMod>>,
 
@@ -192,26 +299,6 @@ pub struct DiscoverResult {
     /// later, this map will not work, and a per-module package name map should
     /// be used instead.
     packages_rev_map: HashMap<String, PackageId>,
-
-    /// A special case: `moonbitlang/core/abort`, a standard library package that
-    /// needs special treatments.
-    ///
-    /// Note: this is purely a discovery-time record. It is set whenever abort
-    /// is present, regardless of whether we are building the stdlib itself or
-    /// injecting a prebuilt stdlib. Build-mode checks decide whether the
-    /// prebuilt abort artifacts are used.
-    abort_pkg: Option<PackageId>,
-}
-
-/// A local project discovered directly from the file system without dependency resolution.
-#[derive(Debug, Clone)]
-pub struct DiscoveredLocalProject {
-    /// The discovered local root modules.
-    pub root_modules: ResolvedRootModules,
-    /// The module IDs of the local root modules.
-    pub root_module_ids: Vec<ModuleId>,
-    /// The packages discovered under the local root modules.
-    pub pkg_dirs: DiscoverResult,
 }
 
 impl DiscoverResult {
@@ -254,10 +341,6 @@ impl DiscoverResult {
         }
 
         Ok(id)
-    }
-
-    pub(super) fn set_abort_pkg(&mut self, id: PackageId) {
-        self.abort_pkg = Some(id);
     }
 
     /// Get a package by its ID. This operation is infallible because PackageId
@@ -310,10 +393,6 @@ impl DiscoverResult {
         pkg.fqn.clone()
     }
 
-    pub fn abort_pkg(&self) -> Option<PackageId> {
-        self.abort_pkg
-    }
-
     pub fn is_stdlib_package(&self, id: PackageId) -> bool {
         self.packages[id].is_stdlib
     }
@@ -336,20 +415,16 @@ impl DiscoverResult {
     }
 }
 
-impl PackageSrcResolver for DiscoverResult {
-    fn resolve_pkg_src(&self, pkg_path: &str) -> PathBuf {
-        let pkg_id = self.packages_rev_map[pkg_path];
-        self.packages[pkg_id].root_path.clone()
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DiscoverError {
+    #[error("Unable to scan package directories: {0}")]
+    CantScanPackages(#[from] ignore::Error),
+
     #[error("Unable to load local workspace rooted at path '{path}', error: {inner}")]
     CantReadLocalWorkspace { path: PathBuf, inner: anyhow::Error },
 
-    #[error("Unable to read local `moon.mod.json` at path '{path}', error: {inner}")]
+    #[error("Unable to read local module manifest at path '{path}', error: {inner:#}")]
     CantReadLocalModuleFile { path: PathBuf, inner: anyhow::Error },
 
     #[error(
@@ -360,6 +435,11 @@ pub enum DiscoverError {
         path: PathBuf,
         inner: anyhow::Error,
     },
+
+    #[error(
+        "Automatic generation from '{file}' is no longer supported. Declare the file in a custom `rule` / `dev_build` (or `pre-build`) task that generates `.mbt` files."
+    )]
+    UnsupportedLegacyGeneratedSource { file: PathBuf },
 
     #[error("Module name mismatch when reading '{read}', the name in registry is '{registry}'")]
     ModuleNameMismatch { registry: String, read: String },
@@ -372,12 +452,13 @@ pub enum DiscoverError {
 
     #[error(
         "Unable to read `moon.pkg` for module '{module}' package '{package}' \
-        at path '{path}', error: {inner}"
+        at path '{path}'"
     )]
     CantReadPackageFile {
         module: ModuleSource,
         package: PackagePath,
         path: PathBuf,
+        #[source]
         inner: anyhow::Error,
     },
 
@@ -392,16 +473,6 @@ pub enum DiscoverError {
     },
 
     #[error(
-        "Unable to read file info for file '{file}' in package '{package}' of module '{module}', error: {inner}"
-    )]
-    CantReadFileInfo {
-        module: ModuleSource,
-        package: PackagePath,
-        file: PathBuf,
-        inner: anyhow::Error,
-    },
-
-    #[error(
         "C stub file path '{path}' in package '{package}' of module '{module}' is invalid: {msg}"
     )]
     InvalidStubPath {
@@ -410,9 +481,6 @@ pub enum DiscoverError {
         path: String,
         msg: &'static str,
     },
-
-    #[error("Cannot find `pkg.mbti` declaration file for virtual package {0}")]
-    MissingVirtualMbtiFile(PackageFQNWithSource),
 
     #[error("Duplicated package name `{}` used by both packages {first} from {} and {second} from {}", .first.fqn(), .first.fqn().module(), .second.fqn().module())]
     ConflictingPackageNameString {
@@ -424,4 +492,87 @@ pub enum DiscoverError {
         "Front matter import '{import}' could not be resolved. Make sure its module is listed in moonbit.deps."
     )]
     SingleFileImportNotFound { import: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    #[cfg(windows)]
+    use std::path::PathBuf;
+
+    use super::resolve_prebuild_path;
+
+    #[test]
+    #[cfg(windows)]
+    fn prebuild_paths_use_native_verbatim_joining() {
+        for (input_prefix, prefix) in [
+            (r"C:", r"\\?\C:"),
+            (r"\\?\C:", r"\\?\C:"),
+            (r"\\server\share", r"\\?\UNC\server\share"),
+            (r"\\?\UNC\server\share", r"\\?\UNC\server\share"),
+        ] {
+            let root = PathBuf::from(format!(r"{input_prefix}\project\pkg"));
+            for (relative, expected) in [
+                ("../a/b/c", r"\project\a\b\c"),
+                ("../assets/./file", r"\project\assets\file"),
+                (r"..\assets\.\file", r"\project\assets\file"),
+                (r"../assets\..\file", r"\project\file"),
+                ("../../../../file", r"\file"),
+                ("../assets/nonexistent", r"\project\assets\nonexistent"),
+            ] {
+                let path = resolve_prebuild_path(&root, relative);
+                assert_eq!(
+                    path.as_os_str(),
+                    Path::new(&format!("{prefix}{expected}")).as_os_str(),
+                    "root={root:?}, relative={relative:?}",
+                );
+                assert!(!path.to_str().expect("test path is UTF-8").contains('/'));
+                assert!(!path.components().any(|component| matches!(
+                    component,
+                    std::path::Component::CurDir | std::path::Component::ParentDir
+                )));
+            }
+        }
+        for (absolute, expected) in [
+            (r"D:\assets\..\generated.mbt", r"\\?\D:\generated.mbt"),
+            (r"d:\assets\..\generated.mbt", r"\\?\D:\generated.mbt"),
+            (r"\\?\d:\assets\..\generated.mbt", r"\\?\D:\generated.mbt"),
+            (
+                r"\\server\share\assets\..\generated.mbt",
+                r"\\?\UNC\server\share\generated.mbt",
+            ),
+        ] {
+            assert_eq!(
+                resolve_prebuild_path(Path::new(r"\\?\C:\project\pkg"), absolute).as_os_str(),
+                Path::new(expected).as_os_str(),
+            );
+        }
+    }
+
+    #[test]
+    fn prebuild_declarations_construct_the_package_file_spelling() {
+        let package = if cfg!(windows) {
+            Path::new(r"\\?\C:\project\pkg")
+        } else {
+            Path::new("/project/pkg")
+        };
+        // Discovery derives file paths from this same package root. No file
+        // needs to exist, and no later comparison needs to reconcile spellings.
+        let discovered = package.join("generated.mbt");
+        let absolute = dunce::simplified(&discovered)
+            .to_str()
+            .expect("test path is UTF-8");
+        for declared in [
+            "generated.mbt",
+            "./generated.mbt",
+            "../pkg/generated.mbt",
+            absolute,
+        ] {
+            assert_eq!(
+                resolve_prebuild_path(package, declared).as_os_str(),
+                discovered.as_os_str(),
+                "declaration={declared:?}",
+            );
+        }
+    }
 }

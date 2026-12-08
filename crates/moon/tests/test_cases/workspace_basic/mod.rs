@@ -37,6 +37,34 @@ fn write_file(path: &Path, content: &str) {
     std::fs::write(path, content).unwrap();
 }
 
+#[test]
+fn removed_packaging_config_reports_workspace_member_manifest() {
+    let dir = TestDir::new("workspace_basic.in");
+    write_file(
+        &dir.join("app/moon.mod"),
+        r#"name = "alice/app"
+
+version = "0.1.0"
+
+source = "src"
+
+import {
+  "alice/liba@0.1.0",
+}
+
+options(
+  include: ["src/**"],
+)"#,
+    );
+
+    let stderr = get_err_stderr(&dir, ["check", "--quiet"]);
+    assert!(stderr.contains("$ROOT/app/moon.mod"), "{stderr}");
+    assert!(
+        stderr.contains("`include` is no longer supported"),
+        "{stderr}"
+    );
+}
+
 fn same_root_workspace_dir() -> TestDir {
     let dir = TestDir::new_empty();
 
@@ -49,26 +77,24 @@ fn same_root_workspace_dir() -> TestDir {
 "#,
     );
     write_file(
-        &dir.join("moon.mod.json"),
-        r#"{
-  "name": "alice/app",
-  "version": "0.1.0",
-  "source": "src",
-  "deps": {
-    "alice/liba": "0.1.0"
-  }
-}
-"#,
+        &dir.join("moon.mod"),
+        r#"name = "alice/app"
+
+version = "0.1.0"
+
+source = "src"
+
+import {
+  "alice/liba@0.1.0",
+}"#,
     );
     write_file(
-        &dir.join("src/main/moon.pkg.json"),
-        r#"{
-  "is-main": true,
-  "import": [
-    "alice/liba/lib"
-  ]
+        &dir.join("src/main/moon.pkg"),
+        r#"import {
+  "alice/liba/lib",
 }
-"#,
+
+pkgtype(kind: "executable")"#,
     );
     write_file(
         &dir.join("src/main/main.mbt"),
@@ -78,15 +104,14 @@ fn same_root_workspace_dir() -> TestDir {
 "#,
     );
     write_file(
-        &dir.join("dep/moon.mod.json"),
-        r#"{
-  "name": "alice/liba",
-  "version": "0.1.1",
-  "source": "src"
-}
-"#,
+        &dir.join("dep/moon.mod"),
+        r#"name = "alice/liba"
+
+version = "0.1.1"
+
+source = "src""#,
     );
-    write_file(&dir.join("dep/src/lib/moon.pkg.json"), "{}\n");
+    write_file(&dir.join("dep/src/lib/moon.pkg"), "");
     write_file(
         &dir.join("dep/src/lib/lib.mbt"),
         r#"pub fn hello() -> String {
@@ -102,15 +127,14 @@ fn nested_workspace_under_unrelated_module_dir() -> TestDir {
     let dir = TestDir::new_empty();
 
     write_file(
-        &dir.join("outer/moon.mod.json"),
-        r#"{
-  "name": "alice/outer",
-  "version": "0.1.0",
-  "source": "src"
-}
-"#,
+        &dir.join("outer/moon.mod"),
+        r#"name = "alice/outer"
+
+version = "0.1.0"
+
+source = "src""#,
     );
-    write_file(&dir.join("outer/src/outer/moon.pkg.json"), "{}\n");
+    write_file(&dir.join("outer/src/outer/moon.pkg"), "");
     write_file(
         &dir.join("outer/src/outer/outer.mbt"),
         r#"pub fn outer() -> Int {
@@ -127,19 +151,17 @@ fn nested_workspace_under_unrelated_module_dir() -> TestDir {
 "#,
     );
     write_file(
-        &dir.join("outer/ws/app/moon.mod.json"),
-        r#"{
-  "name": "alice/app",
-  "version": "0.1.0",
-  "source": "src"
-}
-"#,
+        &dir.join("outer/ws/app/moon.mod"),
+        r#"name = "alice/app"
+
+version = "0.1.0"
+
+source = "src""#,
     );
     write_file(
-        &dir.join("outer/ws/app/src/main/moon.pkg.json"),
-        r#"{
-  "is-main": true
-}
+        &dir.join("outer/ws/app/src/main/moon.pkg"),
+        r#"
+pkgtype(kind: "executable")
 "#,
     );
     write_file(
@@ -155,15 +177,14 @@ fn nested_workspace_under_unrelated_module_dir() -> TestDir {
 
 fn add_unlisted_nested_workspace_module(dir: &TestDir) {
     write_file(
-        &dir.join("outer/ws/tools/moon.mod.json"),
-        r#"{
-  "name": "alice/tools",
-  "version": "0.1.0",
-  "source": "src"
-}
-"#,
+        &dir.join("outer/ws/tools/moon.mod"),
+        r#"name = "alice/tools"
+
+version = "0.1.0"
+
+source = "src""#,
     );
-    write_file(&dir.join("outer/ws/tools/src/tool/moon.pkg.json"), "{}\n");
+    write_file(&dir.join("outer/ws/tools/src/tool/moon.pkg"), "");
     write_file(
         &dir.join("outer/ws/tools/src/tool/tool.mbt"),
         r#"pub fn tool() -> Int {
@@ -189,9 +210,9 @@ fn test_workspace_commands() {
             ["build", "--target", "wasm-gc", "--dry-run", "--sort-input"],
         ),
         expect![[r#"
-            moonc build-package ./liba/src/lib/lib.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/build/alice/liba/lib/lib.core -pkg alice/liba/lib -pkg-type library -std-path '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/liba/lib:./liba/src/lib -target wasm-gc -g -O0 -source-map -workspace-path ./liba -all-pkgs ./_build/wasm-gc/debug/build/all_pkgs.json
-            moonc build-package ./app/src/main/main.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/build/alice/app/main/main.core -pkg alice/app/main -pkg-type executable -std-path '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle' -i ./_build/wasm-gc/debug/build/alice/liba/lib/lib.mi:lib -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/app/main:./app/src/main -target wasm-gc -g -O0 -source-map -workspace-path ./app -all-pkgs ./_build/wasm-gc/debug/build/all_pkgs.json
-            moonc link-core '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/abort/abort.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/core.core' ./_build/wasm-gc/debug/build/alice/liba/lib/lib.core ./_build/wasm-gc/debug/build/alice/app/main/main.core -main alice/app/main -o ./_build/wasm-gc/debug/build/alice/app/main/main.wasm -pkg-config-path ./app/src/main/moon.pkg.json -pkg-sources alice/liba/lib:./liba/src/lib -pkg-sources alice/app/main:./app/src/main -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -target wasm-gc -g -O0 -source-map
+            moonc build-package ./liba/src/lib/lib.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/build/alice/liba/lib/lib.core -pkg alice/liba/lib -pkg-type library -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/liba/lib:./liba/src/lib -target wasm-gc -g -O0 -source-map -workspace-path ./liba -all-pkgs ./_build/wasm-gc/debug/build/all_pkgs.json
+            moonc build-package ./app/src/main/main.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/build/alice/app/main/main.core -pkg alice/app/main -pkg-type executable -i ./_build/wasm-gc/debug/build/alice/liba/lib/lib.mi:lib -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/app/main:./app/src/main -target wasm-gc -g -O0 -source-map -workspace-path ./app -all-pkgs ./_build/wasm-gc/debug/build/all_pkgs.json
+            moonc link-core '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/float/float.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/int16/int16.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/buffer/buffer.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/double/double.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint64/uint64.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/internal/strconv/strconv.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/lexbuf/lexbuf.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/simd/simd.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/json/json.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/debug/debug.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/test/test.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/deque/deque.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/set/set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/internal/coroutine/coroutine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/cmp/cmp.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/encoding/utf8/utf8.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/int/int.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/io/io.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/types/types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/stdio/stdio.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/char/char.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint/uint.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint16/uint16.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bigint/bigint.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/shared_types/byte_set/byte_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/shared_types/shared_types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/ast/ast.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/symbol_map/symbol_map.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/hashmap/hashmap.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/regex_engine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_parser/regex_parser.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/bytes.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/lazy/lazy.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/env/env.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/random/internal/random_source/random_source.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/random/random.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/math/math.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/math/complex/complex.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/ref/ref.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/shared_types/rechar_set/rechar_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/shared_types/shared_types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/ast/ast.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/sorted_set/sorted_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/symbol_map/symbol_map.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/regex_engine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_parser/regex_parser.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/string.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.core' ./_build/wasm-gc/debug/build/alice/liba/lib/lib.core ./_build/wasm-gc/debug/build/alice/app/main/main.core -main alice/app/main -o ./_build/wasm-gc/debug/build/alice/app/main/main.wasm -pkg-sources alice/liba/lib:./liba/src/lib -pkg-sources alice/app/main:./app/src/main -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -target wasm-gc -g -O0 -source-map
         "#]],
     );
 
@@ -201,70 +222,41 @@ fn test_workspace_commands() {
             ["test", "--target", "wasm-gc", "--dry-run", "--sort-input"],
         ),
         expect![[r#"
-            moonc build-package ./liba/src/lib/lib.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/test/alice/liba/lib/lib.core -pkg alice/liba/lib -pkg-type library -std-path '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/liba/lib:./liba/src/lib -target wasm-gc -g -O0 -source-map -workspace-path ./liba -all-pkgs ./_build/wasm-gc/debug/test/all_pkgs.json
-            moon generate-test-driver --output-driver ./_build/wasm-gc/debug/test/alice/app/main/__generated_driver_for_internal_test.mbt --output-metadata ./_build/wasm-gc/debug/test/alice/app/main/__internal_test_info.json ./app/src/main/main.mbt --target wasm-gc --pkg-name alice/app/main --driver-kind internal
-            moonc build-package ./app/src/main/main.mbt ./_build/wasm-gc/debug/test/alice/app/main/__generated_driver_for_internal_test.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/test/alice/app/main/main.internal_test.core -pkg alice/app/main -pkg-type executable -std-path '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle' -i ./_build/wasm-gc/debug/test/alice/liba/lib/lib.mi:lib -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/app/main:./app/src/main -target wasm-gc -g -O0 -source-map -no-mi -test-mode -workspace-path ./app -all-pkgs ./_build/wasm-gc/debug/test/all_pkgs.json
-            moonc link-core '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/abort/abort.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/core.core' ./_build/wasm-gc/debug/test/alice/liba/lib/lib.core ./_build/wasm-gc/debug/test/alice/app/main/main.internal_test.core -main alice/app/main -o ./_build/wasm-gc/debug/test/alice/app/main/main.internal_test.wasm -test-mode -pkg-config-path ./app/src/main/moon.pkg.json -pkg-sources alice/liba/lib:./liba/src/lib -pkg-sources alice/app/main:./app/src/main -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm-gc -g -O0 -source-map
-            moonc build-package ./app/src/main/main.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/test/alice/app/main/main.core -pkg alice/app/main -pkg-type executable -std-path '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle' -i ./_build/wasm-gc/debug/test/alice/liba/lib/lib.mi:lib -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/app/main:./app/src/main -target wasm-gc -g -O0 -source-map -workspace-path ./app -all-pkgs ./_build/wasm-gc/debug/test/all_pkgs.json
-            moon generate-test-driver --output-driver ./_build/wasm-gc/debug/test/alice/app/main/__generated_driver_for_blackbox_test.mbt --output-metadata ./_build/wasm-gc/debug/test/alice/app/main/__blackbox_test_info.json ./app/src/main/main_test.mbt --doctest-only ./app/src/main/main.mbt --target wasm-gc --pkg-name alice/app/main --driver-kind blackbox
-            moonc build-package ./app/src/main/main_test.mbt ./_build/wasm-gc/debug/test/alice/app/main/__generated_driver_for_blackbox_test.mbt -doctest-only ./app/src/main/main.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/test/alice/app/main/main.blackbox_test.core -pkg alice/app/main_blackbox_test -pkg-type executable -std-path '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle' -i ./_build/wasm-gc/debug/test/alice/liba/lib/lib.mi:lib -i ./_build/wasm-gc/debug/test/alice/app/main/main.mi:main -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/app/main_blackbox_test:./app/src/main -target wasm-gc -g -O0 -source-map -blackbox-test -include-doctests -no-mi -test-mode -workspace-path ./app -all-pkgs ./_build/wasm-gc/debug/test/all_pkgs.json
-            moonc link-core '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/abort/abort.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/core.core' ./_build/wasm-gc/debug/test/alice/liba/lib/lib.core ./_build/wasm-gc/debug/test/alice/app/main/main.core ./_build/wasm-gc/debug/test/alice/app/main/main.blackbox_test.core -main alice/app/main_blackbox_test -o ./_build/wasm-gc/debug/test/alice/app/main/main.blackbox_test.wasm -test-mode -pkg-config-path ./app/src/main/moon.pkg.json -pkg-sources alice/liba/lib:./liba/src/lib -pkg-sources alice/app/main:./app/src/main -pkg-sources alice/app/main_blackbox_test:./app/src/main -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm-gc -g -O0 -source-map
-            moon generate-test-driver --output-driver ./_build/wasm-gc/debug/test/alice/liba/lib/__generated_driver_for_internal_test.mbt --output-metadata ./_build/wasm-gc/debug/test/alice/liba/lib/__internal_test_info.json ./liba/src/lib/lib.mbt --target wasm-gc --pkg-name alice/liba/lib --driver-kind internal
-            moonc build-package ./liba/src/lib/lib.mbt ./_build/wasm-gc/debug/test/alice/liba/lib/__generated_driver_for_internal_test.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/test/alice/liba/lib/lib.internal_test.core -pkg alice/liba/lib -pkg-type executable -std-path '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/liba/lib:./liba/src/lib -target wasm-gc -g -O0 -source-map -no-mi -test-mode -workspace-path ./liba -all-pkgs ./_build/wasm-gc/debug/test/all_pkgs.json
-            moonc link-core '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/abort/abort.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/core.core' ./_build/wasm-gc/debug/test/alice/liba/lib/lib.internal_test.core -main alice/liba/lib -o ./_build/wasm-gc/debug/test/alice/liba/lib/lib.internal_test.wasm -test-mode -pkg-config-path ./liba/src/lib/moon.pkg.json -pkg-sources alice/liba/lib:./liba/src/lib -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm-gc -g -O0 -source-map
-            moon generate-test-driver --output-driver ./_build/wasm-gc/debug/test/alice/liba/lib/__generated_driver_for_blackbox_test.mbt --output-metadata ./_build/wasm-gc/debug/test/alice/liba/lib/__blackbox_test_info.json ./liba/src/lib/lib_test.mbt --doctest-only ./liba/src/lib/lib.mbt --target wasm-gc --pkg-name alice/liba/lib --driver-kind blackbox
-            moonc build-package ./liba/src/lib/lib_test.mbt ./_build/wasm-gc/debug/test/alice/liba/lib/__generated_driver_for_blackbox_test.mbt -doctest-only ./liba/src/lib/lib.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/test/alice/liba/lib/lib.blackbox_test.core -pkg alice/liba/lib_blackbox_test -pkg-type executable -std-path '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle' -i ./_build/wasm-gc/debug/test/alice/liba/lib/lib.mi:lib -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/liba/lib_blackbox_test:./liba/src/lib -target wasm-gc -g -O0 -source-map -blackbox-test -include-doctests -no-mi -test-mode -workspace-path ./liba -all-pkgs ./_build/wasm-gc/debug/test/all_pkgs.json
-            moonc link-core '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/abort/abort.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/core.core' ./_build/wasm-gc/debug/test/alice/liba/lib/lib.core ./_build/wasm-gc/debug/test/alice/liba/lib/lib.blackbox_test.core -main alice/liba/lib_blackbox_test -o ./_build/wasm-gc/debug/test/alice/liba/lib/lib.blackbox_test.wasm -test-mode -pkg-config-path ./liba/src/lib/moon.pkg.json -pkg-sources alice/liba/lib:./liba/src/lib -pkg-sources alice/liba/lib_blackbox_test:./liba/src/lib -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm-gc -g -O0 -source-map
+            moonc build-package ./liba/src/lib/lib.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/test/alice/liba/lib/lib.core -pkg alice/liba/lib -pkg-type library -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/liba/lib:./liba/src/lib -target wasm-gc -g -O0 -source-map -workspace-path ./liba -all-pkgs ./_build/wasm-gc/debug/test/all_pkgs.json
+            moonc gen-test-info -json ./app/src/main/main.mbt -target wasm-gc -o ./_build/wasm-gc/debug/test/alice/app/main/__internal_test_info.json
+            moon generate-test-driver --input-metadata ./_build/wasm-gc/debug/test/alice/app/main/__internal_test_info.json --output-driver ./_build/wasm-gc/debug/test/alice/app/main/__generated_driver_for_internal_test.mbt --pkg-name alice/app/main --async-runtime-package moonbitlang/core/async
+            moonc build-package ./app/src/main/main.mbt ./_build/wasm-gc/debug/test/alice/app/main/__generated_driver_for_internal_test.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/test/alice/app/main/main.internal_test.core -pkg alice/app/main -pkg-type executable -i ./_build/wasm-gc/debug/test/alice/liba/lib/lib.mi:lib -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/app/main:./app/src/main -target wasm-gc -g -O0 -source-map -no-mi -test-mode -workspace-path ./app -all-pkgs ./_build/wasm-gc/debug/test/all_pkgs.json
+            moonc link-core '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/float/float.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/int16/int16.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/buffer/buffer.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/double/double.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint64/uint64.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/internal/strconv/strconv.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/lexbuf/lexbuf.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/simd/simd.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/json/json.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/debug/debug.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/test/test.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/deque/deque.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/set/set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/internal/coroutine/coroutine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/cmp/cmp.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/encoding/utf8/utf8.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/int/int.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/io/io.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/types/types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/stdio/stdio.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/char/char.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint/uint.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint16/uint16.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bigint/bigint.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/shared_types/byte_set/byte_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/shared_types/shared_types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/ast/ast.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/symbol_map/symbol_map.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/hashmap/hashmap.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/regex_engine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_parser/regex_parser.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/bytes.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/lazy/lazy.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/env/env.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/random/internal/random_source/random_source.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/random/random.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/math/math.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/math/complex/complex.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/ref/ref.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/shared_types/rechar_set/rechar_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/shared_types/shared_types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/ast/ast.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/sorted_set/sorted_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/symbol_map/symbol_map.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/regex_engine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_parser/regex_parser.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/string.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.core' ./_build/wasm-gc/debug/test/alice/liba/lib/lib.core ./_build/wasm-gc/debug/test/alice/app/main/main.internal_test.core -main alice/app/main -o ./_build/wasm-gc/debug/test/alice/app/main/main.internal_test.wasm -test-mode -pkg-sources alice/liba/lib:./liba/src/lib -pkg-sources alice/app/main:./app/src/main -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm-gc -g -O0 -source-map
+            moonc build-package ./app/src/main/main.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/test/alice/app/main/main.core -pkg alice/app/main -pkg-type executable -i ./_build/wasm-gc/debug/test/alice/liba/lib/lib.mi:lib -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/app/main:./app/src/main -target wasm-gc -g -O0 -source-map -workspace-path ./app -all-pkgs ./_build/wasm-gc/debug/test/all_pkgs.json
+            moonc gen-test-info -json ./app/src/main/main_test.mbt -doctest-only ./app/src/main/main.mbt -include-doctests -target wasm-gc -o ./_build/wasm-gc/debug/test/alice/app/main/__blackbox_test_info.json
+            moon generate-test-driver --input-metadata ./_build/wasm-gc/debug/test/alice/app/main/__blackbox_test_info.json --output-driver ./_build/wasm-gc/debug/test/alice/app/main/__generated_driver_for_blackbox_test.mbt --pkg-name alice/app/main --async-runtime-package moonbitlang/core/async
+            moonc build-package ./app/src/main/main_test.mbt ./_build/wasm-gc/debug/test/alice/app/main/__generated_driver_for_blackbox_test.mbt -doctest-only ./app/src/main/main.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/test/alice/app/main/main.blackbox_test.core -pkg alice/app/main_blackbox_test -pkg-type executable -i ./_build/wasm-gc/debug/test/alice/liba/lib/lib.mi:lib -i ./_build/wasm-gc/debug/test/alice/app/main/main.mi:main -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/app/main_blackbox_test:./app/src/main -target wasm-gc -g -O0 -source-map -blackbox-test -include-doctests -no-mi -test-mode -workspace-path ./app -all-pkgs ./_build/wasm-gc/debug/test/all_pkgs.json
+            moonc link-core '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/float/float.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/int16/int16.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/buffer/buffer.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/double/double.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint64/uint64.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/internal/strconv/strconv.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/lexbuf/lexbuf.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/simd/simd.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/json/json.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/debug/debug.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/test/test.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/deque/deque.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/set/set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/internal/coroutine/coroutine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/cmp/cmp.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/encoding/utf8/utf8.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/int/int.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/io/io.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/types/types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/stdio/stdio.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/char/char.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint/uint.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint16/uint16.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bigint/bigint.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/shared_types/byte_set/byte_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/shared_types/shared_types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/ast/ast.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/symbol_map/symbol_map.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/hashmap/hashmap.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/regex_engine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_parser/regex_parser.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/bytes.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/lazy/lazy.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/env/env.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/random/internal/random_source/random_source.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/random/random.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/math/math.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/math/complex/complex.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/ref/ref.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/shared_types/rechar_set/rechar_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/shared_types/shared_types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/ast/ast.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/sorted_set/sorted_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/symbol_map/symbol_map.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/regex_engine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_parser/regex_parser.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/string.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.core' ./_build/wasm-gc/debug/test/alice/liba/lib/lib.core ./_build/wasm-gc/debug/test/alice/app/main/main.core ./_build/wasm-gc/debug/test/alice/app/main/main.blackbox_test.core -main alice/app/main_blackbox_test -o ./_build/wasm-gc/debug/test/alice/app/main/main.blackbox_test.wasm -test-mode -pkg-sources alice/liba/lib:./liba/src/lib -pkg-sources alice/app/main:./app/src/main -pkg-sources alice/app/main_blackbox_test:./app/src/main -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm-gc -g -O0 -source-map
+            moonc gen-test-info -json ./liba/src/lib/lib.mbt -target wasm-gc -o ./_build/wasm-gc/debug/test/alice/liba/lib/__internal_test_info.json
+            moon generate-test-driver --input-metadata ./_build/wasm-gc/debug/test/alice/liba/lib/__internal_test_info.json --output-driver ./_build/wasm-gc/debug/test/alice/liba/lib/__generated_driver_for_internal_test.mbt --pkg-name alice/liba/lib --async-runtime-package moonbitlang/core/async
+            moonc build-package ./liba/src/lib/lib.mbt ./_build/wasm-gc/debug/test/alice/liba/lib/__generated_driver_for_internal_test.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/test/alice/liba/lib/lib.internal_test.core -pkg alice/liba/lib -pkg-type executable -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/liba/lib:./liba/src/lib -target wasm-gc -g -O0 -source-map -no-mi -test-mode -workspace-path ./liba -all-pkgs ./_build/wasm-gc/debug/test/all_pkgs.json
+            moonc link-core '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/float/float.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/int16/int16.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/buffer/buffer.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/double/double.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint64/uint64.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/internal/strconv/strconv.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/lexbuf/lexbuf.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/simd/simd.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/json/json.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/debug/debug.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/test/test.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/deque/deque.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/set/set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/internal/coroutine/coroutine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/cmp/cmp.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/encoding/utf8/utf8.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/int/int.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/io/io.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/types/types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/stdio/stdio.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/char/char.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint/uint.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint16/uint16.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bigint/bigint.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/shared_types/byte_set/byte_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/shared_types/shared_types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/ast/ast.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/symbol_map/symbol_map.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/hashmap/hashmap.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/regex_engine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_parser/regex_parser.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/bytes.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/lazy/lazy.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/env/env.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/random/internal/random_source/random_source.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/random/random.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/math/math.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/math/complex/complex.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/ref/ref.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/shared_types/rechar_set/rechar_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/shared_types/shared_types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/ast/ast.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/sorted_set/sorted_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/symbol_map/symbol_map.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/regex_engine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_parser/regex_parser.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/string.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.core' ./_build/wasm-gc/debug/test/alice/liba/lib/lib.internal_test.core -main alice/liba/lib -o ./_build/wasm-gc/debug/test/alice/liba/lib/lib.internal_test.wasm -test-mode -pkg-sources alice/liba/lib:./liba/src/lib -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm-gc -g -O0 -source-map
+            moonc gen-test-info -json ./liba/src/lib/lib_test.mbt -doctest-only ./liba/src/lib/lib.mbt -include-doctests -target wasm-gc -o ./_build/wasm-gc/debug/test/alice/liba/lib/__blackbox_test_info.json
+            moon generate-test-driver --input-metadata ./_build/wasm-gc/debug/test/alice/liba/lib/__blackbox_test_info.json --output-driver ./_build/wasm-gc/debug/test/alice/liba/lib/__generated_driver_for_blackbox_test.mbt --pkg-name alice/liba/lib --async-runtime-package moonbitlang/core/async
+            moonc build-package ./liba/src/lib/lib_test.mbt ./_build/wasm-gc/debug/test/alice/liba/lib/__generated_driver_for_blackbox_test.mbt -doctest-only ./liba/src/lib/lib.mbt -w -1-2-3-29 -o ./_build/wasm-gc/debug/test/alice/liba/lib/lib.blackbox_test.core -pkg alice/liba/lib_blackbox_test -pkg-type executable -i ./_build/wasm-gc/debug/test/alice/liba/lib/lib.mi:lib -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin' -i '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude' -pkg-sources alice/liba/lib_blackbox_test:./liba/src/lib -target wasm-gc -g -O0 -source-map -blackbox-test -include-doctests -no-mi -test-mode -workspace-path ./liba -all-pkgs ./_build/wasm-gc/debug/test/all_pkgs.json
+            moonc link-core '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/float/float.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/int16/int16.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/buffer/buffer.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/double/double.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint64/uint64.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/internal/strconv/strconv.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/lexbuf/lexbuf.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/simd/simd.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/json/json.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/debug/debug.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/test/test.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/deque/deque.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/set/set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/internal/coroutine/coroutine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/cmp/cmp.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/encoding/utf8/utf8.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/int/int.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/io/io.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/types/types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/async/stdio/stdio.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/char/char.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint/uint.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/uint16/uint16.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bigint/bigint.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/shared_types/byte_set/byte_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/shared_types/shared_types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/ast/ast.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/symbol_map/symbol_map.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/hashmap/hashmap.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_engine/regex_engine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/internal/regex_parser/regex_parser.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/bytes/bytes.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/lazy/lazy.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/env/env.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/random/internal/random_source/random_source.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/random/random.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/math/math.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/math/complex/complex.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/ref/ref.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/shared_types/rechar_set/rechar_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/shared_types/shared_types.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/ast/ast.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/sorted_set/sorted_set.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/symbol_map/symbol_map.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_engine/regex_engine.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/internal/regex_parser/regex_parser.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/string/string.core' '$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.core' ./_build/wasm-gc/debug/test/alice/liba/lib/lib.core ./_build/wasm-gc/debug/test/alice/liba/lib/lib.blackbox_test.core -main alice/liba/lib_blackbox_test -o ./_build/wasm-gc/debug/test/alice/liba/lib/lib.blackbox_test.wasm -test-mode -pkg-sources alice/liba/lib:./liba/src/lib -pkg-sources alice/liba/lib_blackbox_test:./liba/src/lib -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm-gc -g -O0 -source-map
         "#]],
     );
 
-    if cfg!(windows) {
-        check(
-            get_stdout(&dir, ["fmt", "--dry-run", "--sort-input"]),
-            expect![[r#"
-                moon tool format-workspace --old ./moon.work --write --new ./_build/wasm-gc/release/format/moon.work
-                moonfmt ./liba/src/lib/moon.pkg.json -o ./_build/wasm-gc/release/format/alice/liba/lib/moon.pkg
-                cmd /c copy ./_build/wasm-gc/release/format/alice/liba/lib/moon.pkg ./liba/src/lib/moon.pkg
-                cmd /c del ./liba/src/lib/moon.pkg.json
-                moonfmt ./app/src/main/moon.pkg.json -o ./_build/wasm-gc/release/format/alice/app/main/moon.pkg
-                cmd /c copy ./_build/wasm-gc/release/format/alice/app/main/moon.pkg ./app/src/main/moon.pkg
-                cmd /c del ./app/src/main/moon.pkg.json
-                moonfmt ./liba/moon.mod.json -o ./_build/wasm-gc/release/format/alice/liba/moon.mod
-                cmd /c copy ./_build/wasm-gc/release/format/alice/liba/moon.mod ./liba/moon.mod
-                cmd /c del ./liba/moon.mod.json
-                moonfmt ./app/moon.mod.json -o ./_build/wasm-gc/release/format/alice/app/moon.mod
-                cmd /c copy ./_build/wasm-gc/release/format/alice/app/moon.mod ./app/moon.mod
-                cmd /c del ./app/moon.mod.json
-                moonfmt ./app/src/main/main_test.mbt -w -o ./_build/wasm-gc/release/format/alice/app/main/main_test.mbt
-                moonfmt ./app/src/main/main.mbt -w -o ./_build/wasm-gc/release/format/alice/app/main/main.mbt
-                moonfmt ./liba/src/lib/lib_test.mbt -w -o ./_build/wasm-gc/release/format/alice/liba/lib/lib_test.mbt
-                moonfmt ./liba/src/lib/lib.mbt -w -o ./_build/wasm-gc/release/format/alice/liba/lib/lib.mbt
-            "#]],
-        );
-    } else {
-        check(
-            get_stdout(&dir, ["fmt", "--dry-run", "--sort-input"]),
-            expect![[r#"
-                moon tool format-workspace --old ./moon.work --write --new ./_build/wasm-gc/release/format/moon.work
-                moonfmt ./liba/src/lib/moon.pkg.json -o ./_build/wasm-gc/release/format/alice/liba/lib/moon.pkg
-                cp ./_build/wasm-gc/release/format/alice/liba/lib/moon.pkg ./liba/src/lib/moon.pkg
-                rm ./liba/src/lib/moon.pkg.json
-                moonfmt ./app/src/main/moon.pkg.json -o ./_build/wasm-gc/release/format/alice/app/main/moon.pkg
-                cp ./_build/wasm-gc/release/format/alice/app/main/moon.pkg ./app/src/main/moon.pkg
-                rm ./app/src/main/moon.pkg.json
-                moonfmt ./liba/moon.mod.json -o ./_build/wasm-gc/release/format/alice/liba/moon.mod
-                cp ./_build/wasm-gc/release/format/alice/liba/moon.mod ./liba/moon.mod
-                rm ./liba/moon.mod.json
-                moonfmt ./app/moon.mod.json -o ./_build/wasm-gc/release/format/alice/app/moon.mod
-                cp ./_build/wasm-gc/release/format/alice/app/moon.mod ./app/moon.mod
-                rm ./app/moon.mod.json
-                moonfmt ./app/src/main/main_test.mbt -w -o ./_build/wasm-gc/release/format/alice/app/main/main_test.mbt
-                moonfmt ./app/src/main/main.mbt -w -o ./_build/wasm-gc/release/format/alice/app/main/main.mbt
-                moonfmt ./liba/src/lib/lib_test.mbt -w -o ./_build/wasm-gc/release/format/alice/liba/lib/lib_test.mbt
-                moonfmt ./liba/src/lib/lib.mbt -w -o ./_build/wasm-gc/release/format/alice/liba/lib/lib.mbt
-            "#]],
-        );
-    }
+    check(
+        get_stdout(&dir, ["fmt", "--dry-run", "--sort-input"]),
+        expect![[r#"
+            moon tool format-workspace --old ./moon.work --write --new ./_build/wasm-gc/release/format/moon.work
+            moonfmt ./liba/src/lib/moon.pkg -w -o ./_build/wasm-gc/release/format/alice/liba/lib/moon.pkg
+            moonfmt ./app/src/main/moon.pkg -w -o ./_build/wasm-gc/release/format/alice/app/main/moon.pkg
+            moonfmt ./liba/moon.mod -w -o ./_build/wasm-gc/release/format/alice/liba/moon.mod
+            moonfmt ./app/moon.mod -w -o ./_build/wasm-gc/release/format/alice/app/moon.mod
+            moonfmt ./app/src/main/main_test.mbt -w -o ./_build/wasm-gc/release/format/alice/app/main/main_test.mbt
+            moonfmt ./app/src/main/main.mbt -w -o ./_build/wasm-gc/release/format/alice/app/main/main.mbt
+            moonfmt ./liba/src/lib/lib_test.mbt -w -o ./_build/wasm-gc/release/format/alice/liba/lib/lib_test.mbt
+            moonfmt ./liba/src/lib/lib.mbt -w -o ./_build/wasm-gc/release/format/alice/liba/lib/lib.mbt
+        "#]],
+    );
 
     let stderr = get_stderr(&dir, ["check", "--target", "wasm-gc", "--sort-input"]);
     assert!(stderr.contains("Finished. moon: ran "));
@@ -290,7 +282,6 @@ fn test_workspace_commands() {
         // Type aliases
 
         // Traits
-
     "#]]
     .assert_eq(&lib_mi_out);
 
@@ -309,11 +300,11 @@ fn test_workspace_commands() {
         // Type aliases
 
         // Traits
-
     "#]]
     .assert_eq(&main_mi_out);
 
-    let metadata = std::fs::read_to_string(dir.join("_build/packages.json")).unwrap();
+    let metadata =
+        std::fs::read_to_string(scoped_packages_json_path(&dir, "wasm-gc", "debug")).unwrap();
     let metadata = replace_dir(&metadata, &dir);
     let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
 
@@ -389,38 +380,33 @@ fn test_empty_workspace_fmt_formats_workspace_manifest() {
 }
 
 #[test]
-fn test_workspace_preferred_target_warns() {
+fn test_workspace_rejects_removed_preferred_target() {
     let dir = TestDir::new("workspace_basic.in");
     std::fs::write(
         dir.join("moon.work"),
-        r#"members = [
-  "./app",
-  "./liba",
-]
+        r#"members = ["./app", "./liba"]
 preferred_target = "wasm-gc"
 "#,
     )
     .unwrap();
 
-    check(
-        get_stderr(&dir, ["build", "--dry-run", "--sort-input"]),
-        expect![[r#"
-            Warning: `preferred_target` in `moon.work` is deprecated. Set `preferred_target` in each module manifest instead.
-        "#]],
-    );
+    moon_cmd(&dir)
+        .args(["build", "--dry-run"])
+        .assert()
+        .failure()
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+Error: failed to parse workspace file `[..]/moon.work`
+
+Caused by:
+    unknown field `preferred_target`, expected `members`
+
+"#]]);
 }
 
 #[test]
-fn test_workspace_fmt_removes_deprecated_preferred_target() {
+fn test_workspace_fmt_formats_existing_manifest() {
     let dir = TestDir::new("fmt_moon_work_existing.in");
-
-    check(
-        get_stderr(&dir, ["fmt", "--dry-run", "--sort-input"]),
-        expect![[r#"
-            Warning: `preferred_target` in `moon.work` is deprecated. Set `preferred_target` in each module manifest instead.
-            Warning: Migrating to moon.mod at module root '$ROOT/app', deprecated moon.mod.json is removed.
-        "#]],
-    );
 
     snapbox::cmd::Command::new(moon_bin())
         .current_dir(&dir)
@@ -441,8 +427,8 @@ fn test_workspace_fmt_removes_deprecated_preferred_target() {
 #[test]
 fn test_workspace_fmt_places_moon_mod_under_module_name() {
     let dir = TestDir::new("workspace_basic.in");
-    std::fs::remove_file(dir.join("app/moon.mod.json")).unwrap();
-    std::fs::remove_file(dir.join("liba/moon.mod.json")).unwrap();
+    std::fs::remove_file(dir.join("app/moon.mod")).unwrap();
+    std::fs::remove_file(dir.join("liba/moon.mod")).unwrap();
     std::fs::write(
         dir.join("app/moon.mod"),
         r#"name = "alice/app"
@@ -643,7 +629,7 @@ fn test_work_init_creates_empty_workspace() {
 }
 
 #[test]
-fn test_work_use_updates_workspace_and_preserves_deprecated_preferred_target() {
+fn test_work_use_appends_members_to_existing_workspace() {
     let dir = TestDir::new("workspace_basic.in");
 
     std::fs::write(
@@ -651,7 +637,6 @@ fn test_work_use_updates_workspace_and_preserves_deprecated_preferred_target() {
         r#"members = [
   "./liba",
 ]
-preferred_target = "wasm-gc"
 "#,
     )
     .unwrap();
@@ -664,14 +649,6 @@ preferred_target = "wasm-gc"
     );
 
     let moon_work = std::fs::read_to_string(dir.join("moon.work")).unwrap();
-    let preferred_target = moon_work
-        .lines()
-        .find(|line| line.starts_with("preferred_target"))
-        .unwrap_or("");
-    check(
-        preferred_target,
-        expect![[r#"preferred_target = "wasm-gc""#]],
-    );
     check(
         moon_work,
         expect![[r#"
@@ -679,7 +656,6 @@ preferred_target = "wasm-gc"
               "./liba",
               "./app",
             ]
-            preferred_target = "wasm-gc"
         "#]],
     );
 }
@@ -690,10 +666,10 @@ fn test_work_sync_ignores_unrelated_ancestor_workspace() {
 
     std::fs::create_dir_all(dir.join("extra")).unwrap();
     std::fs::write(
-        dir.join("extra/moon.mod.json"),
-        r#"{
-  "name": "alice/extra"
-}"#,
+        dir.join("extra/moon.mod"),
+        r#"
+name = "alice/extra"
+"#,
     )
     .unwrap();
 
@@ -708,10 +684,10 @@ fn test_work_use_ignores_unrelated_ancestor_workspace() {
 
     std::fs::create_dir_all(dir.join("extra")).unwrap();
     std::fs::write(
-        dir.join("extra/moon.mod.json"),
-        r#"{
-  "name": "alice/extra"
-}"#,
+        dir.join("extra/moon.mod"),
+        r#"
+name = "alice/extra"
+"#,
     )
     .unwrap();
 
@@ -771,39 +747,39 @@ fn test_workspace_sync_updates_member_manifests() {
         get_stdout(&dir, ["work", "sync"]),
         expect![[r#"
             Synced workspace manifests:
-            app/moon.mod.json
+            app/moon.mod
         "#]],
     );
 
     check(
-        std::fs::read_to_string(dir.join("app/moon.mod.json")).unwrap(),
+        std::fs::read_to_string(dir.join("app/moon.mod")).unwrap(),
         expect![[r#"
-            {
-              "name": "alice/app",
-              "version": "0.1.0",
-              "deps": {
-                "alice/liba": "0.1.1"
-              },
-              "source": "src"
+            name = "alice/app"
+
+            version = "0.1.0"
+
+            source = "src"
+
+            import {
+              "alice/liba@0.1.1",
             }"#]],
     );
 
     check(
-        std::fs::read_to_string(dir.join("liba/moon.mod.json")).unwrap(),
+        std::fs::read_to_string(dir.join("liba/moon.mod")).unwrap(),
         expect![[r#"
-            {
-              "name": "alice/liba",
-              "version": "0.1.1",
-              "source": "src"
-            }
-        "#]],
+            name = "alice/liba"
+
+            version = "0.1.1"
+
+            source = "src""#]],
     );
 }
 
 #[test]
 fn test_workspace_sync_patches_moon_mod_imports_without_dropping_comments() {
     let dir = TestDir::new("workspace_basic.in");
-    std::fs::remove_file(dir.join("app/moon.mod.json")).unwrap();
+    std::fs::remove_file(dir.join("app/moon.mod")).unwrap();
     std::fs::write(
         dir.join("app/moon.mod"),
         r#"// app module
@@ -905,17 +881,80 @@ fn test_single_module_commands_from_member_dir_target_member_manifest() {
         expect![[r#""#]],
     );
 
-    let app_manifest = std::fs::read_to_string(dir.join("app/moon.mod.json")).unwrap();
+    let app_manifest = std::fs::read_to_string(dir.join("app/moon.mod")).unwrap();
     check(
         app_manifest.trim_end_matches('\n'),
         expect![[r#"
-            {
-              "name": "alice/app",
-              "version": "0.1.0",
-              "deps": {},
-              "source": "src"
-            }"#]],
+            name = "alice/app"
+
+            version = "0.1.0"
+
+            source = "src"
+
+            import {
+              }"#]],
     );
+}
+
+#[test]
+fn test_member_dir_tree_json_output() {
+    let dir = TestDir::new("workspace_basic.in");
+
+    moon_cmd(&dir)
+        .args(["-C", "app", "tree", "--json"])
+        .assert()
+        .success()
+        .stderr_eq("")
+        .stdout_eq(snapbox::str![[r#"
+{"version":1,"status":"success","error":null,"root":0,"modules":[{"name":"alice/app","version":"0.1.0","source":{"kind":"local","path":"[..]/app"},"workspace_member":true},{"name":"alice/liba","version":"0.1.1","source":{"kind":"local","path":"[..]/liba"},"workspace_member":true}],"edges":[{"from":0,"to":1,"name":"alice/liba","kind":"regular"}],"logs":[]}
+
+"#]]);
+}
+
+#[test]
+fn test_single_member_workspace_tree_json_marks_member() {
+    let dir = TestDir::new("fmt_moon_work_existing.in");
+
+    moon_cmd(&dir)
+        .args(["-C", "app", "tree", "--json"])
+        .assert()
+        .success()
+        .stderr_eq("")
+        .stdout_eq(snapbox::str![[r#"
+{"version":1,"status":"success","error":null,"root":0,"modules":[{"name":"fmt/workspace/app","version":"0.1.0","source":{"kind":"local","path":"[..]/app"},"workspace_member":true}],"edges":[],"logs":[]}
+
+"#]]);
+}
+
+#[test]
+fn test_single_member_workspace_tree_text_omits_member_marker() {
+    let dir = TestDir::new("fmt_moon_work_existing.in");
+
+    moon_cmd(&dir)
+        .args(["-C", "app", "tree"])
+        .assert()
+        .success()
+        .stderr_eq("")
+        .stdout_eq(snapbox::str![[r#"
+fmt/workspace/app@0.1.0 (local [..]/app):
+  (no dependencies)
+
+"#]]);
+}
+
+#[test]
+fn test_member_dir_tree_package_json_output() {
+    let dir = TestDir::new("workspace_basic.in");
+
+    moon_cmd(&dir)
+        .args(["-C", "app", "tree", "--package", "--json"])
+        .assert()
+        .success()
+        .stderr_eq("")
+        .stdout_eq(snapbox::str![[r#"
+{"version":3,"status":"success","error":null,"target":"wasm","root":[0],"nodes":[{"module":"alice/app","version":"0.1.0","source":{"kind":"local","path":"[..]/app"},"rel":"main"},{"module":"alice/liba","version":"0.1.1","source":{"kind":"local","path":"[..]/liba"},"rel":"lib"}],"edges":[{"from":0,"to":1,"alias":"lib","kinds":["source"]}],"logs":[]}
+
+"#]]);
 }
 
 #[test]
@@ -931,9 +970,75 @@ fn test_member_dir_can_disable_implicit_workspace_mode() {
 }
 
 #[test]
+fn test_member_dir_tree_package_text_output() {
+    let dir = TestDir::new("workspace_basic.in");
+
+    check(
+        get_stdout(&dir, ["-C", "app", "tree", "--package"]),
+        expect![[r#"
+            alice/app@0.1.0 (local $ROOT/app) [main]:
+            └─ lib -> alice/liba@0.1.1 (local $ROOT/liba) [lib]
+        "#]],
+    );
+
+    check(
+        get_stdout(&dir, ["-C", "liba", "tree", "--package"]),
+        expect![[r#"
+            alice/liba@0.1.1 (local $ROOT/liba) [lib]:
+              (no dependencies)
+        "#]],
+    );
+}
+
+#[test]
+fn test_tree_package_json_bootstrap_error_keeps_package_schema() {
+    let dir = TestDir::new("workspace_basic.in");
+    let assert = moon_cmd(&dir)
+        .args(["-C", "missing", "tree", "--package", "--json"])
+        .assert()
+        .failure()
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+
+    assert_eq!(report["status"], "failure");
+    assert!(
+        report.get("nodes").is_some(),
+        "package schema must contain nodes"
+    );
+    assert!(
+        report.get("modules").is_none(),
+        "package schema must not contain modules"
+    );
+}
+
+#[test]
+fn test_workspace_maintenance_uses_local_manifest_when_workspace_mode_is_off() {
+    let dir = same_root_workspace_dir();
+
+    check(
+        get_stdout_with_envs(&dir, ["work", "use", "./dep"], [(MOON_WORK_ENV, "off")]),
+        expect![[r#"
+            moon.work is already up to date
+        "#]],
+    );
+    assert!(
+        std::fs::read_to_string(dir.join("moon.work"))
+            .unwrap()
+            .contains(r#"".""#),
+        "work use must preserve existing members"
+    );
+
+    let stdout = get_stdout_with_envs(&dir, ["work", "sync"], [(MOON_WORK_ENV, "off")]);
+    assert!(
+        stdout.contains("Synced workspace manifests:"),
+        "expected work sync to use the local workspace, got:\n{stdout}"
+    );
+}
+
+#[test]
 fn test_member_dir_targets_dsl_member_for_tree() {
     let dir = TestDir::new("workspace_basic.in");
-    std::fs::remove_file(dir.join("app/moon.mod.json")).unwrap();
+    std::fs::remove_file(dir.join("app/moon.mod")).unwrap();
     std::fs::write(
         dir.join("app/moon.mod"),
         r#"name = "alice/app"
@@ -969,7 +1074,7 @@ options(
 #[test]
 fn test_member_dir_targets_dsl_member_for_remove() {
     let dir = TestDir::new("workspace_basic.in");
-    std::fs::remove_file(dir.join("app/moon.mod.json")).unwrap();
+    std::fs::remove_file(dir.join("app/moon.mod")).unwrap();
     std::fs::write(
         dir.join("app/moon.mod"),
         r#"// app module
@@ -1034,6 +1139,33 @@ fn test_same_root_module_can_disable_implicit_workspace_mode() {
 
     let stderr = get_err_stderr_with_envs(&dir, ["build", "--dry-run"], [(MOON_WORK_ENV, "off")]);
     assert_registry_resolution_failure(&stderr);
+}
+
+#[test]
+fn test_same_root_workspace_warns_when_module_is_not_a_member() {
+    let dir = same_root_workspace_dir();
+    write_file(
+        &dir.join("moon.work"),
+        r#"members = [
+  "./dep",
+]
+"#,
+    );
+
+    moon_cmd(&dir)
+        .args(["build", "--dry-run", "--sort-input"])
+        .assert()
+        .success()
+        .stderr_eq(snapbox::str![[r#"
+Warning: `moon.work` takes precedence over the module manifest in the same directory, but that module is not listed as a workspace member. Add `.` to `members` to select it from the workspace root.
+
+"#]]);
+
+    moon_cmd(&dir)
+        .args(["--quiet", "build", "--dry-run", "--sort-input"])
+        .assert()
+        .success()
+        .stderr_eq("");
 }
 
 #[test]
@@ -1277,6 +1409,13 @@ fn test_workspace_root_beats_unrelated_outer_module_boundary() {
         !stdout.contains("alice/outer/outer"),
         "expected workspace-root build to ignore the unrelated outer module, got:\n{stdout}"
     );
+
+    let stderr = get_err_stderr(&dir, ["-C", "outer/ws", "package", "--list"]);
+    assert!(
+        stderr
+            .contains("`moon package` cannot infer a target module in workspace `$ROOT/outer/ws`"),
+        "expected the unrelated outer module not to become the selected member, got:\n{stderr}"
+    );
 }
 
 #[test]
@@ -1307,7 +1446,7 @@ fn test_prove_targets_member_module_with_workspace_resolution() {
 
     let stdout = get_stdout(&dir, ["-C", "app", "prove", "--dry-run"]);
     assert!(
-        stdout.contains("moonc prove ./app/src/main/main.mbt"),
+        stdout.contains(" ./app/src/main/main.mbt -whyml-output-path "),
         "expected app prove dry-run to target the app member, got:\n{stdout}"
     );
     assert!(
@@ -1333,25 +1472,13 @@ fn test_doc_targets_member_module_with_workspace_resolution() {
     let stderr = get_err_stderr(&dir, ["doc", "--dry-run"]);
     assert_requires_target_module(&stderr, "doc");
 
-    let stderr = get_err_stderr(&dir, ["-C", "app", "doc", "--dry-run"]);
-    assert!(
-        stderr.contains(
-            "`moon doc` does not support the deprecated `moon.mod.json` manifest; run `moon fmt` to migrate it to `moon.mod` first"
-        ),
-        "expected doc to reject a workspace member with a legacy manifest, got:\n{stderr}"
-    );
-
-    // `moondoc` only supports the new module manifest, so migrate the shared
-    // legacy workspace fixture before exercising documentation generation.
-    let _ = get_stderr(&dir, ["fmt"]);
-
     let stdout = get_stdout(&dir, ["-C", "app", "doc", "--dry-run"]);
     assert!(
         stdout.contains("moondoc ./app -o ./_build/doc"),
         "expected doc dry-run to use the app module as moondoc root, got:\n{stdout}"
     );
     assert!(
-        stdout.contains("-packages-json ./_build/packages.json"),
+        stdout.contains("-packages-json ./_build/wasm/debug/check/packages.json"),
         "expected doc dry-run to pass workspace metadata to moondoc, got:\n{stdout}"
     );
     assert!(
@@ -1385,7 +1512,8 @@ fn test_doc_targets_member_module_with_workspace_resolution() {
         "expected member docs to be generated under the app module"
     );
 
-    let metadata = std::fs::read_to_string(dir.join("_build/packages.json")).unwrap();
+    let metadata =
+        std::fs::read_to_string(scoped_packages_json_path(&dir, "wasm", "debug")).unwrap();
     let metadata = replace_dir(&metadata, &dir);
     let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
 

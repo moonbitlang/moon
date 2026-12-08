@@ -1,0 +1,7 @@
+import {
+  "local/jsdep/wrapper/lib",
+}
+
+options(
+  "supported-targets": ["js"],
+)

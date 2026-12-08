@@ -1,0 +1,375 @@
+// moon: The build system and package manager for MoonBit.
+// Copyright (C) 2026 International Digital Economy Academy
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
+
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::sync::{Arc, Mutex, Weak};
+
+use crate::async_host::{AsyncHostError, AsyncHostResult};
+use crate::run_signal::{SignalReceiver, SignalTargetGuard, signal_mask};
+use crate::thread_pool::{
+    CancellationOutcome, JobCancellation, JobCancellationOverride, ThreadPoolCompletionNotifier,
+};
+
+#[derive(Clone, Debug)]
+pub(super) struct SigwaitTarget {
+    signals: u32,
+    state: Arc<Mutex<SigwaitState>>,
+    wake: Arc<OwnedFd>,
+}
+
+impl SigwaitTarget {
+    pub(super) fn send(&self, bit: u32) -> AsyncHostResult<bool> {
+        if self.signals & bit == 0 {
+            return Ok(false);
+        }
+
+        let mut state = self.state.lock().map_err(|_| AsyncHostError::Inval)?;
+        if state.cancelled {
+            return Ok(false);
+        }
+
+        // Standard signals coalesce while pending. Holding the state lock
+        // through the nonblocking write makes signal delivery and cancellation
+        // ordered: an accepted signal is always observed before cancellation.
+        if state.pending & bit != 0 {
+            return Ok(true);
+        }
+        state.pending |= bit;
+        match write_wakeup(&self.wake) {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                state.pending &= !bit;
+                Ok(false)
+            }
+            Err(error) => {
+                state.pending &= !bit;
+                Err(error)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct SigwaitState {
+    pending: u32,
+    cancelled: bool,
+}
+
+#[derive(Debug)]
+struct SigwaitCancellation {
+    state: Arc<Mutex<SigwaitState>>,
+    wake: Weak<OwnedFd>,
+}
+
+impl JobCancellationOverride for SigwaitCancellation {
+    fn cancel(&self) -> AsyncHostResult<CancellationOutcome> {
+        let mut state = self.state.lock().map_err(|_| AsyncHostError::Inval)?;
+        if state.cancelled {
+            return Ok(CancellationOutcome::RetryLater);
+        }
+        state.cancelled = true;
+        if let Some(wake) = self.wake.upgrade()
+            && let Err(error) = write_wakeup(&wake)
+        {
+            state.cancelled = false;
+            return Err(error);
+        }
+        Ok(CancellationOutcome::RetryLater)
+    }
+}
+
+pub(crate) struct SigwaitJob {
+    _target: SignalTargetGuard,
+    state: Arc<Mutex<SigwaitState>>,
+    cancellation: JobCancellation,
+    wake: OwnedFd,
+    notifier: Arc<ThreadPoolCompletionNotifier>,
+}
+
+impl std::fmt::Debug for SigwaitJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SigwaitJob").finish_non_exhaustive()
+    }
+}
+
+impl SigwaitJob {
+    pub(crate) fn cancellation_override(&self) -> JobCancellation {
+        Arc::clone(&self.cancellation)
+    }
+
+    pub(crate) fn run(&mut self) -> AsyncHostResult<i64> {
+        run_sigwait_job(self)
+    }
+}
+
+impl SignalReceiver {
+    pub(crate) fn make_sigwait_job(
+        &self,
+        signals: &[i32],
+        notifier: Arc<ThreadPoolCompletionNotifier>,
+    ) -> AsyncHostResult<SigwaitJob> {
+        let [wake_recv, wake_send] = crate::filesystem::pipe(false, true)?.map(OwnedFd::from);
+        let state = Arc::new(Mutex::new(SigwaitState::default()));
+        let wake_send = Arc::new(wake_send);
+        let target = self
+            .attach_target(SigwaitTarget {
+                signals: signal_mask(signals),
+                state: Arc::clone(&state),
+                wake: Arc::clone(&wake_send),
+            })
+            .ok_or(AsyncHostError::Inval)?;
+        let cancellation = Arc::new(SigwaitCancellation {
+            state: Arc::clone(&state),
+            wake: Arc::downgrade(&wake_send),
+        });
+        Ok(SigwaitJob {
+            _target: target,
+            state,
+            cancellation,
+            wake: wake_recv,
+            notifier,
+        })
+    }
+}
+
+// The process broker owns the real sigwait. This per-Run Job preserves the
+// guest's Job lifecycle while receiving forwarded signals through its pipe.
+// Its optional cancellation override wakes the same pipe, preserving native
+// Job cancellation semantics without relying on an interrupt arriving while
+// read(2) happens to be blocked.
+fn run_sigwait_job(job: &mut SigwaitJob) -> AsyncHostResult<i64> {
+    loop {
+        let mut signals = {
+            let mut state = job.state.lock().map_err(|_| AsyncHostError::Inval)?;
+            if state.pending == 0 && state.cancelled {
+                return Ok(0);
+            }
+            std::mem::take(&mut state.pending)
+        };
+        while signals != 0 {
+            let signal = signals.trailing_zeros();
+            signals &= signals - 1;
+            let completion_id = (signal | (1_u32 << 31)) as i32;
+            job.notifier.notify(completion_id)?;
+        }
+
+        let mut wake = [0_u8; 64];
+        let received =
+            unsafe { libc::read(job.wake.as_raw_fd(), wake.as_mut_ptr().cast(), wake.len()) };
+        if received > 0 {
+            continue;
+        }
+        if received == 0 {
+            return Ok(0);
+        }
+        return Err(AsyncHostError::Native(last_native_errno()));
+    }
+}
+
+fn write_wakeup(wake: &OwnedFd) -> AsyncHostResult<bool> {
+    loop {
+        let byte = 0_u8;
+        let written = unsafe { libc::write(wake.as_raw_fd(), std::ptr::from_ref(&byte).cast(), 1) };
+        if written == 1 {
+            return Ok(true);
+        }
+        if written == 0 {
+            return Err(AsyncHostError::Inval);
+        }
+        let errno = last_native_errno();
+        if errno == libc::EINTR {
+            continue;
+        }
+        if errno == libc::EAGAIN || errno == libc::EWOULDBLOCK {
+            return Ok(true);
+        }
+        if errno == libc::EPIPE || errno == libc::EBADF {
+            return Ok(false);
+        }
+        return Err(AsyncHostError::Native(errno));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn last_native_errno() -> i32 {
+    unsafe { *libc::__errno_location() }
+}
+
+#[cfg(target_os = "macos")]
+fn last_native_errno() -> i32 {
+    unsafe { *libc::__error() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SignalSendError, signal_channel};
+    use std::os::fd::RawFd;
+    use std::time::{Duration, Instant};
+
+    fn close(fd: RawFd) {
+        assert_eq!(unsafe { libc::close(fd) }, 0);
+    }
+
+    #[test]
+    fn virtual_waiter_delivers_only_to_its_run_and_coalesces_signals() {
+        let (first_sender, first_receiver) = signal_channel();
+        let (second_sender, second_receiver) = signal_channel();
+        first_receiver.configure(&[libc::SIGINT, libc::SIGTERM], &[libc::SIGINT]);
+        second_receiver.configure(
+            &[libc::SIGINT, libc::SIGTERM],
+            &[libc::SIGINT, libc::SIGTERM],
+        );
+
+        let (first_notifier, first_fd) = ThreadPoolCompletionNotifier::new().unwrap();
+        let first_notifier = Arc::new(first_notifier);
+        let mut first_job = first_receiver
+            .make_sigwait_job(&[libc::SIGINT, libc::SIGTERM], Arc::clone(&first_notifier))
+            .unwrap();
+        assert_eq!(
+            first_receiver
+                .make_sigwait_job(&[libc::SIGINT], Arc::clone(&first_notifier))
+                .unwrap_err(),
+            AsyncHostError::Inval
+        );
+
+        let (second_notifier, second_fd) = ThreadPoolCompletionNotifier::new().unwrap();
+        let second_notifier = Arc::new(second_notifier);
+        let mut second_job = second_receiver
+            .make_sigwait_job(&[libc::SIGINT], Arc::clone(&second_notifier))
+            .unwrap();
+
+        // Signals may become pending after the virtual waiter is installed but
+        // before its Worker begins running it.
+        assert_eq!(first_sender.send(libc::SIGINT), Ok(true));
+        assert_eq!(first_sender.send(libc::SIGINT), Ok(true));
+        assert_eq!(second_sender.send(libc::SIGTERM), Ok(false));
+        let first_thread = std::thread::spawn(move || first_job.run());
+        let second_thread = std::thread::spawn(move || second_job.run());
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut completions = [0; 8];
+        let received = loop {
+            let received = first_notifier.fetch(&mut completions).unwrap();
+            if received != 0 {
+                break received;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "signal completion was not delivered"
+            );
+            std::thread::yield_now();
+        };
+        assert_eq!(received, 4);
+        assert_eq!(
+            i32::from_ne_bytes(completions[..4].try_into().unwrap()),
+            ((libc::SIGINT as u32) | (1_u32 << 31)) as i32
+        );
+        assert_eq!(second_notifier.fetch(&mut [0; 4]).unwrap(), 0);
+
+        drop(first_receiver);
+        drop(second_receiver);
+        assert_eq!(first_thread.join().unwrap(), Ok(0));
+        assert_eq!(second_thread.join().unwrap(), Ok(0));
+
+        drop(first_notifier);
+        drop(second_notifier);
+        close(first_fd);
+        close(second_fd);
+
+        assert_eq!(
+            first_sender.send(libc::SIGINT),
+            Err(SignalSendError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn virtual_waiter_and_direct_delivery_exclusively_own_the_run_target() {
+        let (_sender, receiver) = signal_channel();
+        receiver.configure(&[libc::SIGINT], &[libc::SIGINT]);
+        let (notifier, notifier_fd) = ThreadPoolCompletionNotifier::new().unwrap();
+        let notifier = Arc::new(notifier);
+
+        let waiter = receiver
+            .make_sigwait_job(&[libc::SIGINT], Arc::clone(&notifier))
+            .unwrap();
+        assert_eq!(
+            receiver.start_signal_handler(Arc::clone(&notifier)),
+            Err(AsyncHostError::Inval)
+        );
+        // Stopping direct delivery must not detach a compatibility Job's target.
+        receiver.terminate_signal_handler();
+        assert_eq!(
+            receiver
+                .make_sigwait_job(&[libc::SIGINT], Arc::clone(&notifier))
+                .unwrap_err(),
+            AsyncHostError::Inval
+        );
+        drop(waiter);
+
+        receiver
+            .start_signal_handler(Arc::clone(&notifier))
+            .unwrap();
+        receiver
+            .start_signal_handler(Arc::clone(&notifier))
+            .unwrap();
+        assert_eq!(
+            receiver
+                .make_sigwait_job(&[libc::SIGINT], Arc::clone(&notifier))
+                .unwrap_err(),
+            AsyncHostError::Inval
+        );
+        receiver.terminate_signal_handler();
+        let replacement = receiver.make_sigwait_job(&[libc::SIGINT], Arc::clone(&notifier));
+        assert!(replacement.is_ok());
+
+        drop(replacement);
+        drop(notifier);
+        close(notifier_fd);
+    }
+
+    #[test]
+    fn virtual_waiter_preserves_signal_then_cancellation_before_it_runs() {
+        let (sender, receiver) = signal_channel();
+        receiver.configure(&[libc::SIGINT], &[libc::SIGINT]);
+        let (notifier, notifier_fd) = ThreadPoolCompletionNotifier::new().unwrap();
+        let notifier = Arc::new(notifier);
+        let mut waiter = receiver
+            .make_sigwait_job(&[libc::SIGINT], Arc::clone(&notifier))
+            .unwrap();
+
+        assert_eq!(sender.send(libc::SIGINT), Ok(true));
+        assert_eq!(
+            waiter.cancellation_override().cancel(),
+            Ok(CancellationOutcome::RetryLater)
+        );
+        assert_eq!(sender.send(libc::SIGINT), Ok(false));
+        assert_eq!(waiter.run(), Ok(0));
+
+        let mut completion = [0; 4];
+        assert_eq!(notifier.fetch(&mut completion).unwrap(), 4);
+        assert_eq!(
+            i32::from_ne_bytes(completion),
+            ((libc::SIGINT as u32) | (1_u32 << 31)) as i32
+        );
+
+        drop(waiter);
+        drop(notifier);
+        close(notifier_fd);
+    }
+}

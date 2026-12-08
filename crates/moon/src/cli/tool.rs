@@ -1,65 +1,86 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-pub(crate) mod build_binary_dep;
-pub(crate) mod demangle;
-pub(crate) mod embed;
-pub(crate) mod exec;
-pub(crate) mod format_and_diff;
-pub(crate) mod format_workspace;
-pub(crate) mod write_rsp_file;
+pub(super) mod archive;
+pub(super) mod demangle;
+pub(super) mod embed;
+pub(super) mod exec;
+pub(super) mod format_and_diff;
+pub(super) mod format_workspace;
+pub(super) mod generate_node_test_package_config;
+pub(super) mod migrate_manifest;
 
+use crate::cli::UniversalFlags;
+use anyhow::Context;
+use archive::*;
 use demangle::*;
 use embed::*;
 use format_and_diff::*;
 use format_workspace::*;
-use moonutil::{cli_support::UniversalFlags, user_log::UserLog};
-use write_rsp_file::*;
+use generate_node_test_package_config::*;
+use migrate_manifest::*;
+use std::path::PathBuf;
 
 #[derive(Debug, clap::Parser)]
-pub(crate) struct ToolSubcommand {
+pub(super) struct ToolSubcommand {
     #[clap(subcommand)]
     pub subcommand: ToolSubcommands,
 }
 
 #[derive(Debug, clap::Parser)]
-pub(crate) enum ToolSubcommands {
+pub(super) enum ToolSubcommands {
+    #[clap(hide = true)]
+    Archive(ArchiveSubcommand),
+    /// Disassemble a linked Wasm module.
+    #[clap(hide = true)]
+    PrintWat {
+        input: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     FormatAndDiff(FormatAndDiffSubcommand),
     FormatWorkspace(FormatWorkspaceSubcommand),
+    #[clap(hide = true)]
+    GenerateNodeTestPackageConfig(GenerateNodeTestPackageConfigSubcommand),
+    #[clap(hide = true)]
+    MigrateManifest(MigrateManifestSubcommand),
     Embed(Embed),
-    WriteTccRspFile(WriteTccRspFile),
-    BuildBinaryDep(build_binary_dep::BuildBinaryDepArgs),
     Demangle(DemangleSubcommand),
 }
 
-pub(crate) fn run_tool(
-    cli: &UniversalFlags,
-    cmd: ToolSubcommand,
-    user_log: &UserLog,
-) -> anyhow::Result<i32> {
+pub(super) fn run_tool(cli: &UniversalFlags, cmd: ToolSubcommand) -> anyhow::Result<i32> {
     match cmd.subcommand {
+        ToolSubcommands::Archive(subcmd) => run_archive(cli, subcmd),
+        ToolSubcommands::PrintWat { input, output } => {
+            anyhow::ensure!(!cli.dry_run, "dry-run is not supported for tool print-wat");
+            let wat = wasmprinter::print_file(&input)
+                .with_context(|| format!("failed to disassemble {}", input.display()))?;
+            std::fs::write(&output, wat)
+                .with_context(|| format!("failed to write {}", output.display()))?;
+            Ok(0)
+        }
         ToolSubcommands::FormatAndDiff(subcmd) => run_format_and_diff(subcmd),
         ToolSubcommands::FormatWorkspace(subcmd) => run_format_workspace(subcmd),
-        ToolSubcommands::Embed(subcmd) => run_embed(subcmd),
-        ToolSubcommands::WriteTccRspFile(subcmd) => write_tcc_rsp_file(subcmd),
-        ToolSubcommands::BuildBinaryDep(subcmd) => {
-            build_binary_dep::run_build_binary_dep(cli, &subcmd, user_log)
+        ToolSubcommands::GenerateNodeTestPackageConfig(subcmd) => {
+            generate_node_test_package_config(cli, subcmd)
         }
+        ToolSubcommands::MigrateManifest(subcmd) => run_migrate_manifest(subcmd),
+        ToolSubcommands::Embed(subcmd) => run_embed(subcmd),
         ToolSubcommands::Demangle(subcmd) => Ok(run_demangle(subcmd)),
     }
 }

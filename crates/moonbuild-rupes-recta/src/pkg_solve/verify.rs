@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -22,93 +22,70 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use indexmap::IndexSet;
 use log::debug;
+use moonutil::package::AllowExperimentalPackages;
+use moonutil::resolution::ModuleId;
 use moonutil::target::TargetBackend;
 use petgraph::visit::IntoNodeIdentifiers;
 
+use super::model::{MultipleError, PackageWarning};
 use crate::{
     discover::DiscoverResult,
     model::{BuildTarget, PackageId, TargetKind},
     pkg_solve::{
         DepEdge,
-        model::{DepRelationship, ImportLoop, SolveError},
+        model::{ImportLoop, PackageRelations, PackageResolutionError},
     },
 };
-use moonutil::user_log::UserLog;
 
-use super::model::MultipleError;
-
-/// Verify that this package dependency graph is valid.
+/// Verify this dependency graph and collect targets unsupported by the selected backend.
 ///
 /// This function checks the following:
 /// - No loops (except test imports, which don't currently have a workaround)
-/// - Aliases are unique within one package
-pub(super) fn verify(
-    dep: &DepRelationship,
+/// - Named aliases are unique within one package
+pub(super) fn verify_and_compute_support(
+    dep: &PackageRelations,
     packages: &DiscoverResult,
-    user_log: &UserLog,
-) -> Result<(), SolveError> {
+    root_modules: &[ModuleId],
+    backend: TargetBackend,
+    warnings: &mut Vec<PackageWarning>,
+) -> Result<HashSet<BuildTarget>, PackageResolutionError> {
     debug!("Verifying package dependency graph integrity");
 
     let mut errs = vec![];
 
-    if let Err(e) = verify_no_loop(packages, dep) {
-        errs.push(e);
-    }
+    let unsupported_targets = match check_cycles_and_support(packages, dep, backend) {
+        Ok(unsupported) => unsupported,
+        Err(error) => {
+            errs.push(error);
+            HashSet::new()
+        }
+    };
     debug!("Done loop verification");
 
     verify_no_duplicated_alias(dep, packages, &mut errs);
     debug!("Done uniqueness verification");
     verify_no_forbidden_internal_imports(dep, packages, &mut errs);
     debug!("Done internal import verification");
-    warn_main_package_dependencies(dep, packages, user_log);
-    debug!("Done main package deprecation warnings");
+    warn_executable_package_dependencies(dep, packages, warnings);
+    debug!("Done executable package dependency warnings");
+    warn_experimental_package_dependencies(dep, packages, root_modules, warnings);
+    debug!("Done experimental package warnings");
 
     debug!("Package dependency graph verification completed successfully");
     if errs.is_empty() {
-        Ok(())
+        Ok(unsupported_targets)
     } else {
-        Err(SolveError::Multiple(MultipleError(errs)))
+        Err(PackageResolutionError::Multiple(MultipleError(errs)))
     }
 }
 
-/// Compute per-target realizable backend support.
-///
-/// `verify` must run first so the graph is guaranteed to have no import loops.
-pub(super) fn compute_realizable_supported_targets(
-    dep: &DepRelationship,
+/// Check cycles and propagate backend support in the same depth-first traversal.
+/// A cycle returns an error instead of publishing partial support results.
+fn check_cycles_and_support(
     packages: &DiscoverResult,
-) -> HashMap<BuildTarget, IndexSet<TargetBackend>> {
-    let graph = &dep.dep_graph;
-    let mut topo = petgraph::visit::Topo::new(graph);
-    let mut topo_order = Vec::new();
-    while let Some(node) = topo.next(graph) {
-        topo_order.push(node);
-    }
-
-    let mut realizable_supported_targets = HashMap::new();
-    for node in topo_order.into_iter().rev() {
-        let mut realizable = packages
-            .get_package(node.package)
-            .effective_supported_targets
-            .clone();
-        for dep_target in graph.neighbors(node) {
-            let dep_realizable: &IndexSet<TargetBackend> = realizable_supported_targets
-                .get(&dep_target)
-                .expect("dependency target should be resolved before dependent");
-            realizable.retain(|backend| dep_realizable.contains(backend));
-            if realizable.is_empty() {
-                break;
-            }
-        }
-        realizable_supported_targets.insert(node, realizable);
-    }
-
-    realizable_supported_targets
-}
-
-/// Verify there's no loops within the dependency graph. If there's any import
-/// loop, return an error.
-fn verify_no_loop(packages: &DiscoverResult, dep: &DepRelationship) -> Result<(), SolveError> {
+    dep: &PackageRelations,
+    backend: TargetBackend,
+) -> Result<HashSet<BuildTarget>, PackageResolutionError> {
     // An indexed current-visiting path, for finding loops
     let mut path = IndexSet::new();
     // Work stack.
@@ -116,6 +93,7 @@ fn verify_no_loop(packages: &DiscoverResult, dep: &DepRelationship) -> Result<()
     // The visited list
     let mut vis = HashSet::new();
     let graph = &dep.dep_graph;
+    let mut unsupported_targets = HashSet::new();
 
     // Loop through all nodes for starting
     for starting_node in graph.node_identifiers() {
@@ -130,6 +108,18 @@ fn verify_no_loop(packages: &DiscoverResult, dep: &DepRelationship) -> Result<()
         while let Some(it) = stack.pop() {
             if it.pop {
                 assert_eq!(path.pop(), Some(it.node), "DFS path mismatch");
+                // All dependencies have completed. Absence from the set now
+                // means supported, so each node only needs its direct dependencies.
+                if !packages
+                    .get_package(it.node.package)
+                    .effective_supported_targets
+                    .contains(&backend)
+                    || graph
+                        .neighbors(it.node)
+                        .any(|dependency| unsupported_targets.contains(&dependency))
+                {
+                    unsupported_targets.insert(it.node);
+                }
                 continue;
             }
             let node = it.node;
@@ -142,7 +132,7 @@ fn verify_no_loop(packages: &DiscoverResult, dep: &DepRelationship) -> Result<()
                     .chain([node])
                     .map(|x| packages.fqn(x.package))
                     .collect();
-                return Err(SolveError::ImportLoop {
+                return Err(PackageResolutionError::ImportLoop {
                     loop_path: ImportLoop(loop_path),
                 });
             }
@@ -156,8 +146,7 @@ fn verify_no_loop(packages: &DiscoverResult, dep: &DepRelationship) -> Result<()
             // Add to the path
             path.insert(node);
 
-            // Visit the node, which is currently no-op here
-            // (we may want to do something with the node in the future)
+            // Complete this node after its dependencies.
             stack.push(WorkStackItem::pop(node));
 
             // Push outgoing edges
@@ -167,7 +156,7 @@ fn verify_no_loop(packages: &DiscoverResult, dep: &DepRelationship) -> Result<()
         }
     }
 
-    Ok(())
+    Ok(unsupported_targets)
 }
 
 struct WorkStackItem {
@@ -186,50 +175,88 @@ impl WorkStackItem {
     }
 }
 
-/// Verify that there's no duplicated alias for each build node within the graph.
+/// Verify that there's no duplicated named alias for each build node within the graph.
 fn verify_no_duplicated_alias(
-    dep: &DepRelationship,
+    dep: &PackageRelations,
     packages: &DiscoverResult,
-    errs: &mut Vec<SolveError>,
+    errs: &mut Vec<PackageResolutionError>,
 ) {
+    let mut reported = HashSet::new();
     for node in dep.dep_graph.node_identifiers() {
-        // The alias map for the current node
-        let mut map: HashMap<&arcstr::Substr, (BuildTarget, &DepEdge)> = HashMap::new();
-
-        for (_from, to, edge) in dep
+        let mut first_bindings = HashMap::new();
+        let mut repeats = Vec::new();
+        for (_, to, edge) in dep
             .dep_graph
             .edges_directed(node, petgraph::Direction::Outgoing)
         {
-            match map.entry(&edge.short_alias) {
-                Entry::Occupied(e) => {
-                    let (first_to, first_edge) = e.get();
-
-                    errs.push(SolveError::ConflictingImportAlias {
-                        alias: edge.short_alias.to_string(),
-                        package_node: node,
-                        package_fqn: packages.fqn(node.package).into(),
-                        first_import_node: *first_to,
-                        first_import: packages.fqn(first_to.package).into(),
-                        first_import_kind: first_edge.kind,
-                        second_import_node: to,
-                        second_import: packages.fqn(to.package).into(),
-                        second_import_kind: edge.kind,
-                    });
+            // Side-effect imports have no binding; the legacy "*" imports names unqualified.
+            let Some(alias) = edge.alias.as_ref().filter(|name| name.as_str() != "*") else {
+                continue;
+            };
+            let mut binding = (to, edge);
+            match first_bindings.entry(alias) {
+                Entry::Vacant(entry) => {
+                    entry.insert(binding);
                 }
-
-                Entry::Vacant(vacant_entry) => {
-                    vacant_entry.insert((to, edge));
+                Entry::Occupied(mut entry) => {
+                    // Graph iteration is not source order. Relate every repeated binding to
+                    // the earliest written one, even when three or more imports share a name.
+                    let position = |edge: &DepEdge| {
+                        edge.declaration
+                            .as_ref()
+                            .map_or(usize::MAX, |d| d.path.bytes.start)
+                    };
+                    if position(edge) < position(entry.get().1) {
+                        std::mem::swap(&mut binding, entry.get_mut());
+                    }
+                    repeats.push((alias, binding));
                 }
             }
+        }
+        for (alias, (to, edge)) in repeats {
+            let (first_to, first_edge) = first_bindings[alias];
+            let declarations = match (
+                &first_edge.declaration,
+                &edge.declaration,
+                packages.get_package(node.package).manifest_path.as_ref(),
+            ) {
+                (Some(first), Some(second), Some(path)) => {
+                    // Source imports are inherited by tests. Report each written pair once.
+                    if !reported.insert((
+                        node.package,
+                        first.path.bytes.start,
+                        second.path.bytes.start,
+                    )) {
+                        continue;
+                    }
+                    Some(Box::new((
+                        path.clone(),
+                        [std::sync::Arc::clone(first), std::sync::Arc::clone(second)],
+                    )))
+                }
+                _ => None,
+            };
+            errs.push(PackageResolutionError::ConflictingImportAlias {
+                alias: alias.to_string(),
+                package_node: node,
+                package_fqn: packages.fqn(node.package).into(),
+                first_import_node: first_to,
+                first_import: packages.fqn(first_to.package).into(),
+                first_import_kind: first_edge.kind,
+                second_import_node: to,
+                second_import: packages.fqn(to.package).into(),
+                second_import_kind: edge.kind,
+                declarations,
+            });
         }
     }
 }
 
 /// Verify no forbidden internal imports between package pairs.
 fn verify_no_forbidden_internal_imports(
-    dep: &DepRelationship,
+    dep: &PackageRelations,
     packages: &DiscoverResult,
-    errs: &mut Vec<SolveError>,
+    errs: &mut Vec<PackageResolutionError>,
 ) {
     // De-duplicate by (importer package, dependency package) so we don't spam
     // errors for different target kinds of the same package pair.
@@ -253,7 +280,7 @@ fn verify_no_forbidden_internal_imports(
             let dependency_path = dependency_pkg.fqn.package();
 
             if !importer_path.can_import(dependency_path, same_module) {
-                errs.push(SolveError::InternalImportForbidden {
+                errs.push(PackageResolutionError::InternalImportForbidden {
                     importer_node: from,
                     importer: packages.fqn(from.package).into(),
                     dependency_node: to,
@@ -264,10 +291,47 @@ fn verify_no_forbidden_internal_imports(
     }
 }
 
-fn warn_main_package_dependencies(
-    dep: &DepRelationship,
+fn warn_experimental_package_dependencies(
+    dep: &PackageRelations,
     packages: &DiscoverResult,
-    user_log: &UserLog,
+    root_modules: &[ModuleId],
+    warnings: &mut Vec<PackageWarning>,
+) {
+    // Source imports also create test-target edges. Warn once per package pair,
+    // excluding the implicit dependency from a package's tests to its own source.
+    let mut seen = HashSet::new();
+    for (from, to, _) in dep.dep_graph.all_edges() {
+        if from.package == to.package || !seen.insert((from.package, to.package)) {
+            continue;
+        }
+        let dependency = packages.get_package(to.package);
+        if !dependency.raw.experimental {
+            continue;
+        }
+        let importer = packages.get_package(from.package);
+        // Dependency-internal imports are for that module's author to acknowledge.
+        if !root_modules.contains(&importer.module) {
+            continue;
+        }
+        let dependency_name = dependency.fqn.to_string();
+        let allowed = match &importer.raw.allow_experimental_packages {
+            Some(AllowExperimentalPackages::Bool(allowed)) => *allowed,
+            Some(AllowExperimentalPackages::Packages(names)) => names.contains(&dependency_name),
+            None => false,
+        };
+        if !allowed {
+            warnings.push(PackageWarning::ExperimentalDependency {
+                importer: from.package,
+                dependency: to.package,
+            });
+        }
+    }
+}
+
+fn warn_executable_package_dependencies(
+    dep: &PackageRelations,
+    packages: &DiscoverResult,
+    warnings: &mut Vec<PackageWarning>,
 ) {
     let mut seen: HashSet<(PackageId, PackageId, TargetKind)> = HashSet::new();
 
@@ -296,23 +360,11 @@ fn warn_main_package_dependencies(
                 continue;
             }
 
-            let importer_pkg = packages.get_package(from.package);
-            let import_field = match edge.kind {
-                TargetKind::Source => "import",
-                TargetKind::WhiteboxTest => "wbtest-import",
-                TargetKind::BlackboxTest => "test-import",
-                _ => unreachable!("only package import fields should reach this warning"),
-            };
-
-            user_log.warn(format!(
-                "Package `{}` depends on main package `{}` via `{}` in package directory \"{}\". \
-This dependency will become an error in a future release. \
-Move reusable APIs into a non-main package and keep main packages as entrypoints.",
-                importer_pkg.fqn,
-                dependency_pkg.fqn,
-                import_field,
-                importer_pkg.root_path.display(),
-            ));
+            warnings.push(PackageWarning::ExecutableDependency {
+                importer: from.package,
+                dependency: to.package,
+                import_kind: edge.kind,
+            });
         }
     }
 }

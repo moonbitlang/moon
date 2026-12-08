@@ -1,39 +1,38 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! User intent, a small shim to reduce friction between user commands and
-//! build plan nodes.
+//! User intent, a small shim from command semantics to requested artifacts.
 //!
-//! A user intent may map to 0 or more build plan nodes, based on the actual
-//! package definition and status. This is for simplifying the CLI command
-//! node generation logic.
+//! A user intent may map to zero or more logical results based on the resolved
+//! package. Build planning, rather than the CLI adapter, selects the actions
+//! that provide those results for the current backend.
 
 use moonutil::{resolution::ModuleId, target::TargetBackend, user_log::UserLog};
 
 use crate::{
-    build_plan::InputDirective,
+    build_plan::{ArtifactKey, InputDirective},
     cond_comp::get_file_target_backend,
     discover::DiscoveredPackage,
-    model::{BuildPlanNode, BuildTarget, PackageId, TargetKind},
-    resolve::ResolveOutput,
+    model::{BackendConfig, BuildTarget, PackageId, TargetKind},
+    resolve::ResolvedProject,
 };
 
-/// A concise set of user actions that expand into concrete BuildPlanNode groups.
+/// A concise set of user actions that expand into requested artifact groups.
 #[derive(Clone, Copy, Debug)]
 pub enum UserIntent {
     /// Build a package (produce either .core or an executable).
@@ -46,9 +45,11 @@ pub enum UserIntent {
     Prove(PackageId),
     /// Test a package (emit test driver and build for all test targets).
     Test(PackageId),
-    /// Bench a package (same node set shape as Test; runtime behavior differs elsewhere).
+    /// List a package's tests (generate test metadata without building executables).
+    TestOutline(PackageId),
+    /// Bench a package (same artifact set as Test; runtime behavior differs elsewhere).
     Bench(PackageId),
-    /// Bundle all non-virtual packages in a module.
+    /// Build per-package artifacts for module packaging.
     Bundle(ModuleId),
     /// Build docs for a single module.
     Doc(ModuleId),
@@ -57,29 +58,63 @@ pub enum UserIntent {
 }
 
 impl UserIntent {
-    /// Append the BuildPlanNode(s) represented by this intent to `out`.
+    fn append_program(
+        self,
+        out: &mut Vec<ArtifactKey>,
+        backend: &BackendConfig,
+        target: BuildTarget,
+    ) {
+        if matches!(backend, BackendConfig::Wasm { use_wat: true, .. }) {
+            out.push(ArtifactKey::WasmText {
+                package: target.package,
+                target_kind: target.kind,
+            });
+            // Build reports the requested WAT. Run, test and bench also need
+            // the executable as a requested result for their runtime.
+            if matches!(self, Self::Build(_)) {
+                return;
+            }
+        }
+        out.push(ArtifactKey::Executable {
+            package: target.package,
+            target_kind: target.kind,
+        });
+    }
+
+    /// Append the logical artifacts represented by this intent to `out`.
     ///
     /// This does not deduplicate; callers can handle that if necessary.
-    pub fn append_nodes(
+    pub fn append_artifacts(
         self,
-        resolved: &ResolveOutput,
-        out: &mut Vec<BuildPlanNode>,
+        resolved: &ResolvedProject,
+        out: &mut Vec<ArtifactKey>,
         user_log: &UserLog,
         directive: &InputDirective,
-        target_backend: TargetBackend,
+        backend: &BackendConfig,
     ) {
+        let target_backend = backend.target_backend();
         match self {
             UserIntent::Build(pkg) => {
                 let pkg_info = resolved.pkg_dirs.get_package(pkg);
                 if !pkg_info.has_implementation() {
                     // Pure virtual package: compile its interface instead of building code
-                    out.push(BuildPlanNode::BuildVirtual(pkg));
+                    out.push(ArtifactKey::VirtualContractMi { package: pkg });
                 } else {
-                    let t = pkg.build_target(TargetKind::Source);
-                    if is_linkable(pkg_info) {
-                        out.push(BuildPlanNode::make_executable(t));
+                    // FIXME: Wasm and JS still request `Executable` for a
+                    // foreign library. Request `ForeignLibrary` on every
+                    // backend so a foreign library has one
+                    // artifact identity on all backends.
+                    if is_foreign_library(pkg_info) && target_backend.is_native() {
+                        // Native and LLVM hosts link a foreign library as a
+                        // static archive instead of running an executable.
+                        out.push(ArtifactKey::ForeignLibrary { package: pkg });
+                    } else if is_linkable(pkg_info) {
+                        self.append_program(out, backend, pkg.build_target(TargetKind::Source));
                     } else {
-                        out.push(BuildPlanNode::build_core(t));
+                        out.push(ArtifactKey::CoreIr {
+                            package: pkg,
+                            target_kind: TargetKind::Source,
+                        });
                     }
                 }
             }
@@ -88,8 +123,7 @@ impl UserIntent {
                 if !pkg_info.has_implementation() {
                     // Pure virtual package: we can't do anything
                 } else {
-                    let t = pkg.build_target(TargetKind::Source);
-                    out.push(BuildPlanNode::make_executable(t));
+                    self.append_program(out, backend, pkg.build_target(TargetKind::Source));
                 }
             }
             UserIntent::Check(pkg) => {
@@ -100,14 +134,17 @@ impl UserIntent {
                     // make whitebox/blackbox unrealizable even when the source
                     // target is still valid for the selected backend.
                     let source_supports_backend =
-                        target_realizes_backend(resolved, source_target, target_backend);
+                        target_supports_backend(resolved, source_target, target_backend);
 
                     // - Always check Source.
                     // - If this package is not a virtual implementation, we can
                     //   check tests (virtual impls cannot be tested).
                     // - When checking tests, always check blackbox tests, and
                     //   only check whitebox if it has related files.
-                    out.push(BuildPlanNode::check(source_target));
+                    out.push(ArtifactKey::CheckMi {
+                        package: pkg,
+                        target_kind: TargetKind::Source,
+                    });
                     if !pkg_info.is_virtual_impl()
                         && resolved.local_modules().contains(&pkg_info.module)
                     {
@@ -124,7 +161,10 @@ impl UserIntent {
                                 target_backend,
                                 user_log,
                             ) {
-                                out.push(BuildPlanNode::check(whitebox_target));
+                                out.push(ArtifactKey::CheckMi {
+                                    package: pkg,
+                                    target_kind: TargetKind::WhiteboxTest,
+                                });
                             }
                         }
                         let blackbox_target = pkg.build_target(TargetKind::BlackboxTest);
@@ -135,18 +175,24 @@ impl UserIntent {
                             target_backend,
                             user_log,
                         ) {
-                            out.push(BuildPlanNode::check(blackbox_target));
+                            out.push(ArtifactKey::CheckMi {
+                                package: pkg,
+                                target_kind: TargetKind::BlackboxTest,
+                            });
                         }
                     }
                 } else {
                     // Pure virtual package: compile its interface
-                    out.push(BuildPlanNode::BuildVirtual(pkg));
+                    out.push(ArtifactKey::VirtualContractMi { package: pkg });
                 }
             }
             UserIntent::Prove(pkg) => {
-                out.push(BuildPlanNode::prove(pkg.build_target(TargetKind::Source)));
+                out.push(ArtifactKey::ProofWhyml {
+                    package: pkg,
+                    target_kind: TargetKind::Source,
+                });
             }
-            UserIntent::Test(pkg) | UserIntent::Bench(pkg) => {
+            UserIntent::Test(pkg) | UserIntent::TestOutline(pkg) | UserIntent::Bench(pkg) => {
                 let pkg_info = resolved.pkg_dirs.get_package(pkg);
                 if !pkg_info.has_implementation() {
                     // Pure virtual package: we can't do anything
@@ -156,13 +202,14 @@ impl UserIntent {
                     // `moon test` should still run realizable targets of the
                     // package even if test-only imports make some test targets
                     // backend-incompatible.
-                    let source_supports_backend = target_realizes_backend(
+                    let source_supports_backend = target_supports_backend(
                         resolved,
                         pkg.build_target(TargetKind::Source),
                         target_backend,
                     );
 
-                    // Emit paired nodes per test target; skip Whitebox if no *_wbtest.mbt declared.
+                    // Use the same target selection for execution and outline; skip
+                    // Whitebox if no *_wbtest.mbt is declared.
                     for &k in TargetKind::all_tests() {
                         if k == TargetKind::WhiteboxTest
                             && !has_whitebox_decl(resolved, pkg, directive)
@@ -181,28 +228,67 @@ impl UserIntent {
                         {
                             continue;
                         }
-                        out.push(BuildPlanNode::make_executable(t));
-                        out.push(BuildPlanNode::generate_test_info(t));
+                        if !matches!(self, UserIntent::TestOutline(_)) {
+                            self.append_program(out, backend, t);
+                            out.push(ArtifactKey::GeneratedTestDriver {
+                                package: pkg,
+                                target_kind: k,
+                            });
+                        }
+                        out.push(ArtifactKey::GeneratedTestMetadata {
+                            package: pkg,
+                            target_kind: k,
+                        });
+                    }
+                    if target_backend == TargetBackend::Js
+                        && !matches!(self, UserIntent::TestOutline(_))
+                    {
+                        out.push(ArtifactKey::NodeTestPackageConfig { package: pkg });
                     }
                 }
             }
-            UserIntent::Bundle(m) => {
-                out.push(BuildPlanNode::Bundle(m));
+            UserIntent::Bundle(module) => {
+                // Request each package directly, including orphan packages. The
+                // build graph orders dependencies; no aggregate core is needed.
+                let packages = resolved
+                    .pkg_dirs
+                    .packages_for_module(module)
+                    .expect("bundle module should exist");
+                // TODO(bundle-virtual): Request the contract as a bundle root
+                // when the stdlib gains a pure virtual package, and cover its
+                // installed interface in a bundle fixture.
+                out.extend(packages.values().filter_map(|&package| {
+                    let pkg = resolved.pkg_dirs.get_package(package);
+                    (pkg.effective_supported_targets.contains(&target_backend)
+                        && pkg.has_implementation())
+                    .then_some(ArtifactKey::CoreIr {
+                        package,
+                        target_kind: TargetKind::Source,
+                    })
+                }));
             }
             UserIntent::Doc(module_id) => {
-                out.push(BuildPlanNode::BuildDocs(module_id));
+                out.push(ArtifactKey::DocsDir { module: module_id });
             }
             UserIntent::Info(pkg) => {
                 let pkg_info = resolved.pkg_dirs.get_package(pkg);
                 if !(pkg_info.is_virtual_impl() || pkg_info.is_virtual()) {
-                    out.push(BuildPlanNode::GenerateMbti(
-                        pkg.build_target(TargetKind::Source),
-                    ));
+                    out.push(ArtifactKey::GeneratedMbti {
+                        package: pkg,
+                        target_kind: TargetKind::Source,
+                    });
                 }
                 // else: skip virtual packages to mirror `moon info` behavior
             }
         }
     }
+}
+
+/// Whether the package is declared with `pkgtype(kind: "foreign_library")`,
+/// or the legacy `link: true`, without also being a main package.
+#[inline]
+fn is_foreign_library(pkg: &DiscoveredPackage) -> bool {
+    pkg.raw.force_link && !pkg.raw.is_main
 }
 
 #[inline]
@@ -212,7 +298,7 @@ fn is_linkable(pkg: &DiscoveredPackage) -> bool {
 
 /// Determine if any *_wbtest.mbt files are declared by the package.
 fn has_whitebox_decl(
-    resolved: &ResolveOutput,
+    resolved: &ResolvedProject,
     pkg_id: PackageId,
     directive: &InputDirective,
 ) -> bool {
@@ -234,78 +320,45 @@ fn has_whitebox_decl(
 }
 
 fn should_skip_test_target(
-    resolved: &ResolveOutput,
+    resolved: &ResolvedProject,
     source_supports_backend: bool,
     target: BuildTarget,
     target_backend: TargetBackend,
     user_log: &UserLog,
 ) -> bool {
-    if !source_supports_backend || target_realizes_backend(resolved, target, target_backend) {
+    if !source_supports_backend || target_supports_backend(resolved, target, target_backend) {
         return false;
     }
-
-    warn_or_info_test_target_skip(resolved, target, target_backend, user_log);
-    true
-}
-
-fn target_realizes_backend(
-    resolved: &ResolveOutput,
-    target: BuildTarget,
-    target_backend: TargetBackend,
-) -> bool {
-    realizable_supported_backends(resolved, target).contains(&target_backend)
-}
-
-fn realizable_supported_backends(
-    resolved: &ResolveOutput,
-    target: BuildTarget,
-) -> &indexmap::IndexSet<TargetBackend> {
-    resolved
-        .pkg_rel
-        .realizable_supported_targets
-        .get(&target)
-        // Targets without edges are absent from the graph; in that case their
-        // realizable support is just the package-level support.
-        .unwrap_or(
-            &resolved
-                .pkg_dirs
-                .get_package(target.package)
-                .effective_supported_targets,
-        )
-}
-
-fn warn_or_info_test_target_skip(
-    resolved: &ResolveOutput,
-    target: BuildTarget,
-    target_backend: TargetBackend,
-    user_log: &UserLog,
-) {
-    let realizable = realizable_supported_backends(resolved, target);
 
     let pkg = resolved.pkg_dirs.get_package(target.package);
     let test_kind = match target.kind {
         TargetKind::WhiteboxTest => "whitebox",
         TargetKind::BlackboxTest => "blackbox",
-        _ => return,
+        _ => return true,
     };
-
-    if realizable.is_empty() {
-        user_log.warn(format!(
-            "Skipping {test_kind} tests for package `{}`: the test target is unrealizable on every backend because its dependency graph has no supported backend intersection",
-            pkg.fqn
-        ));
-        return;
-    }
-
-    let mut supported_backends = realizable
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    supported_backends.sort();
+    // This graph only decides compatibility for the selected backend. A
+    // different backend can activate different imports, so do not infer that
+    // these tests are unsupported everywhere.
     user_log.info(format!(
-        "Skipping {test_kind} tests for package `{}` on backend `{}`: target is not realizable for this backend. Realizable backends: [{}]",
-        pkg.fqn,
-        target_backend,
-        supported_backends.join(", ")
+        "Skipping {test_kind} tests for package `{}` on backend `{}`: its active dependency graph does not support this backend",
+        pkg.fqn, target_backend,
     ));
+    true
+}
+
+fn target_supports_backend(
+    resolved: &ResolvedProject,
+    target: BuildTarget,
+    target_backend: TargetBackend,
+) -> bool {
+    // Targets without edges may be absent from the graph, so check the package
+    // declaration as well as the propagated incompatibilities.
+    resolved
+        .pkg_dirs
+        .get_package(target.package)
+        .effective_supported_targets
+        .contains(&target_backend)
+        && !resolved.package_relations[&target_backend]
+            .unsupported_targets
+            .contains(&target)
 }

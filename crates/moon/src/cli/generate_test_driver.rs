@@ -1,57 +1,42 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use crate::cli::UniversalFlags;
 use anyhow::{Context, bail};
-use moonutil::cli_support::UniversalFlags;
-use moonutil::{
-    constants::{
-        MOON_TEST_DELIMITER_BEGIN, MOON_TEST_DELIMITER_END, MOONBITLANG_CORE,
-        MOONBITLANG_CORE_BUILTIN, MOONBITLANG_CORE_PRELUDE,
-    },
-    target::TargetBackend,
-    test_metadata::{DriverKind, MooncGenTestInfo},
+use indexmap::IndexMap;
+use moonutil::constants::{
+    MOON_TEST_DELIMITER_BEGIN, MOON_TEST_DELIMITER_END, MOONBITLANG_CORE, MOONBITLANG_CORE_BUILTIN,
+    MOONBITLANG_CORE_PRELUDE,
 };
-use std::ffi::OsStr;
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// Generate tests for a provided package. This is a thin wrapper around
-/// `moonc gen-test-info`, which does the actual parsing and generation.
+use crate::test_metadata::{FileName, MbtTestInfo, MooncGenTestInfo};
+
+/// Render a test entry point from compiler-generated test metadata.
 #[derive(Debug, clap::Parser)]
-pub(crate) struct GenerateTestDriverSubcommand {
-    /// The paths of the source files to be mapped
-    files: Vec<PathBuf>,
-
-    /// Files that need to be mapped, but only extract the doctests, not main contents
-    #[clap(long = "doctest-only")]
-    doctest_only_files: Vec<PathBuf>,
+pub(super) struct GenerateTestDriverSubcommand {
+    /// Test metadata produced by `moonc gen-test-info`.
+    #[clap(long)]
+    input_metadata: PathBuf,
 
     /// The output test driver `.mbt` file
     #[clap(long)]
     output_driver: PathBuf,
-
-    /// The output test metadata file
-    #[clap(long)]
-    output_metadata: PathBuf,
-
-    /// The target backend for the generated test driver.
-    #[clap(long = "target")]
-    target_backend: TargetBackend,
 
     /// The name of the package for which the test driver is generated for.
     #[clap(long)]
@@ -71,102 +56,16 @@ pub(crate) struct GenerateTestDriverSubcommand {
     #[clap(long)]
     coverage_package_override: Option<String>,
 
-    /// The test driver kind
-    #[clap(long)]
-    driver_kind: DriverKind,
-
-    /// Path to the patch file
-    #[clap(long)]
-    patch_file: Option<PathBuf>,
-
     /// Max concurrent tests for `async test`
     #[clap(long)]
     max_concurrent_tests: Option<u32>,
+
+    /// Package that provides the async test runtime
+    #[clap(long)]
+    async_runtime_package: String,
 }
 
-fn moonc_gen_test_info(
-    files: &[PathBuf],
-    doctest_only_files: &[PathBuf],
-    driver_kind: DriverKind,
-    output_path: &Path,
-    patch_file: Option<PathBuf>,
-    target_backend: TargetBackend,
-) -> anyhow::Result<MooncGenTestInfo> {
-    let patch_args = if let Some(patch_file) = patch_file {
-        vec!["-patch-file".to_string(), patch_file.display().to_string()]
-    } else {
-        vec![]
-    };
-    let include_doctests = match driver_kind {
-        DriverKind::Blackbox => Some("-include-doctests"),
-        _ => None,
-    };
-    let mut generated = std::process::Command::new(&*moonutil::toolchain::BINARIES.moonc)
-        .arg("gen-test-info")
-        .arg("-json")
-        .args(files)
-        .args(
-            doctest_only_files
-                .iter()
-                .flat_map(|x| [OsStr::new("-doctest-only"), x.as_os_str()]),
-        )
-        .arg("-target")
-        .arg(target_backend.to_flag())
-        .args(patch_args)
-        .args(include_doctests)
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .with_context(|| gen_error_message(files))?;
-    let mut out = String::new();
-    generated
-        .stdout
-        .take()
-        .context("failed to capture `moonc gen-test-info` stdout")?
-        .read_to_string(&mut out)
-        .with_context(|| gen_error_message(files))?;
-    generated.wait()?;
-
-    // when mauanlly execute command to generate test driver, we need to create the parent directory
-    let output_parent = output_path
-        .parent()
-        .with_context(|| format!("output path `{}` has no parent", output_path.display()))?;
-    if !output_parent.exists() {
-        std::fs::create_dir_all(output_parent)?;
-    }
-
-    let test_info_json_path = output_path;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(test_info_json_path)
-        .context(format!(
-            "failed to open file: {}",
-            test_info_json_path.display()
-        ))?
-        .write_all(out.as_bytes())
-        .context(format!(
-            "failed to write file: {}",
-            test_info_json_path.display()
-        ))?;
-
-    let t: MooncGenTestInfo = serde_json_lenient::from_str(&out)?;
-    return Ok(t);
-
-    fn gen_error_message(files: &[PathBuf]) -> String {
-        format!(
-            "failed to execute `{:?} gen-test-info {}`",
-            moonutil::toolchain::BINARIES.moonc,
-            files
-                .iter()
-                .map(|it| it.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join(" ")
-        )
-    }
-}
-
-pub(crate) fn generate_test_driver(
+pub(super) fn generate_test_driver(
     cli: UniversalFlags,
     cmd: GenerateTestDriverSubcommand,
 ) -> anyhow::Result<i32> {
@@ -174,81 +73,72 @@ pub(crate) fn generate_test_driver(
         bail!("dry-run is not supported for generate-test-driver");
     }
 
-    // Create directories if not exists
-    cmd.output_metadata
-        .parent()
-        .map(std::fs::create_dir_all)
-        .transpose()?;
-    cmd.output_driver
-        .parent()
-        .map(std::fs::create_dir_all)
-        .transpose()?;
-
-    let mbts_test_data = moonc_gen_test_info(
-        &cmd.files,
-        &cmd.doctest_only_files,
-        cmd.driver_kind,
-        &cmd.output_metadata,
-        cmd.patch_file.clone(),
-        cmd.target_backend,
-    )?;
-
+    let metadata = MooncGenTestInfo::read(&cmd.input_metadata)?;
     let generated_content = generate_driver(
-        &mbts_test_data,
+        &metadata,
         &cmd.pkg_name,
         cmd.enable_coverage,
         cmd.bench,
         cmd.coverage_package_override.as_deref(),
         cmd.max_concurrent_tests,
+        &cmd.async_runtime_package,
     );
-    std::fs::write(&cmd.output_driver, generated_content)?;
+    if let Some(parent) = cmd.output_driver.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&cmd.output_driver, generated_content).with_context(|| {
+        format!(
+            "Failed to write test driver at {}",
+            cmd.output_driver.display()
+        )
+    })?;
 
     Ok(0)
 }
 
 const TYPES_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moonbuild/template/test_driver_project/types.mbt"
+    "/template/test_driver_project/types.mbt"
 ));
 
 const COMMON_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moonbuild/template/test_driver_project/common.mbt"
+    "/template/test_driver_project/common.mbt"
 ));
 
 const ENTRY_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moonbuild/template/test_driver_project/entry.mbt"
+    "/template/test_driver_project/entry.mbt"
 ));
 
 const TEMPLATE_NO_ARGS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moonbuild/template/test_driver_project/template_no_args.mbt"
+    "/template/test_driver_project/template_no_args.mbt"
 ));
 
 const TEMPLATE_WITH_ARGS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moonbuild/template/test_driver_project/template_with_args.mbt"
+    "/template/test_driver_project/template_with_args.mbt"
 ));
 
 const TEMPLATE_ASYNC_RUNTIME: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moonbuild/template/test_driver_project/template_async.mbt"
+    "/template/test_driver_project/template_async.mbt"
 ));
 
 const TEMPLATE_NO_ARGS_ASYNC: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moonbuild/template/test_driver_project/template_no_args_async.mbt"
+    "/template/test_driver_project/template_no_args_async.mbt"
 ));
 
 const TEMPLATE_WITH_ARGS_ASYNC: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moonbuild/template/test_driver_project/template_with_args_async.mbt"
+    "/template/test_driver_project/template_with_args_async.mbt"
 ));
 
 const TEMPLATE_WITH_BENCH_ARGS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moonbuild/template/test_driver_project/template_with_bench_args.mbt"
+    "/template/test_driver_project/template_with_bench_args.mbt"
 ));
 
 fn replace_template_initializer(template: &str, name: &str, replacement: &str) -> String {
@@ -276,6 +166,44 @@ fn replace_template_initializer(template: &str, name: &str, replacement: &str) -
     result
 }
 
+/// Convert part of the driver metadata into MoonBit declaration code for
+/// the test driver to use. Files without tests are omitted to avoid
+/// generating ambiguous empty map literals.
+fn section_to_mbt(section: &IndexMap<FileName, Vec<MbtTestInfo>>) -> String {
+    use std::fmt::Write;
+
+    if section.values().all(Vec::is_empty) {
+        return "MoonBitTestDriverInternalTestMap(@moonbitlang/core/prelude.Default::default())"
+            .into();
+    }
+
+    let mut result = String::new();
+
+    // Writing to string cannot fail, so unwrap() is safe here.
+    writeln!(result, "{{").unwrap();
+    for (file, tests) in section.iter().filter(|(_, tests)| !tests.is_empty()) {
+        // Rust's quoted debug strings also use valid MoonBit escapes.
+        // Metadata names are raw strings and may contain quotes or newlines.
+        writeln!(result, "  {file:?}: {{").unwrap();
+        for test in tests {
+            // tests with #skip attribute are also included in the driver, they will
+            // eventually be skipped by using cli arguments to the driver executable
+            writeln!(
+                result,
+                "    {}: ({}, \"{}\"),",
+                test.index,
+                test.func,
+                test.name.as_deref().unwrap_or_default()
+            )
+            .unwrap();
+        }
+        writeln!(result, "  }},").unwrap();
+    }
+    writeln!(result, "}}").unwrap();
+
+    result
+}
+
 fn generate_driver(
     data: &MooncGenTestInfo,
     pkgname: &str,
@@ -283,6 +211,7 @@ fn generate_driver(
     enable_bench: bool,
     coverage_package_override: Option<&str>,
     max_concurrent_tests: Option<u32>,
+    async_runtime_package: &str,
 ) -> String {
     // Driver selection : determine which templates to include
     let has_no_args = data.no_args_tests.values().any(|v| !v.is_empty());
@@ -293,57 +222,63 @@ fn generate_driver(
 
     let has_any_async = has_no_args_async || has_with_args_async;
 
+    // Adapt template code before interpolating filenames and test names.
+    let adapt = |template| adapt_core_references_for_package(template, pkgname);
     let mut template = String::new();
-    template.push_str(TYPES_TEMPLATE);
-    template.push_str(COMMON_TEMPLATE);
+    template.push_str(&adapt(TYPES_TEMPLATE));
+    template.push_str(&adapt(COMMON_TEMPLATE));
 
     if enable_bench {
         if has_bench_args {
             template.push_str(&replace_template_initializer(
-                TEMPLATE_WITH_BENCH_ARGS,
+                &adapt(TEMPLATE_WITH_BENCH_ARGS),
                 "moonbit_test_driver_internal_with_bench_args_tests",
-                &MooncGenTestInfo::section_to_mbt(&data.with_bench_args_tests),
+                &section_to_mbt(&data.with_bench_args_tests),
             ));
         }
     } else {
         if has_no_args {
             template.push_str(&replace_template_initializer(
-                TEMPLATE_NO_ARGS,
+                &adapt(TEMPLATE_NO_ARGS),
                 "moonbit_test_driver_internal_no_args_tests",
-                &MooncGenTestInfo::section_to_mbt(&data.no_args_tests),
+                &section_to_mbt(&data.no_args_tests),
             ));
         }
         if has_with_args {
             template.push_str(&replace_template_initializer(
-                TEMPLATE_WITH_ARGS,
+                &adapt(TEMPLATE_WITH_ARGS),
                 "moonbit_test_driver_internal_with_args_tests",
-                &MooncGenTestInfo::section_to_mbt(&data.with_args_tests),
+                &section_to_mbt(&data.with_args_tests),
             ));
         }
         if has_any_async {
+            let async_runtime_template = adapt_async_runtime_references(
+                adapt(TEMPLATE_ASYNC_RUNTIME),
+                async_runtime_package,
+            );
             template.push_str(&replace_template_initializer(
-                TEMPLATE_ASYNC_RUNTIME,
+                &async_runtime_template,
                 "moonbit_test_driver_internal_max_concurrent_tests",
                 &max_concurrent_tests.unwrap_or(10).to_string(),
             ));
         }
         if has_no_args_async {
             template.push_str(&replace_template_initializer(
-                TEMPLATE_NO_ARGS_ASYNC,
+                &adapt(TEMPLATE_NO_ARGS_ASYNC),
                 "moonbit_test_driver_internal_async_tests",
-                &MooncGenTestInfo::section_to_mbt(&data.async_tests),
+                &section_to_mbt(&data.async_tests),
             ));
         }
         if has_with_args_async {
             template.push_str(&replace_template_initializer(
-                TEMPLATE_WITH_ARGS_ASYNC,
+                &adapt(TEMPLATE_WITH_ARGS_ASYNC),
                 "moonbit_test_driver_internal_async_tests_with_args",
-                &MooncGenTestInfo::section_to_mbt(&data.async_tests_with_args),
+                &section_to_mbt(&data.async_tests_with_args),
             ));
         }
     }
 
-    template.push_str(ENTRY_TEMPLATE);
+    template.push_str(&adapt(ENTRY_TEMPLATE));
 
     let template = template.replace("\r\n", "\n");
 
@@ -363,25 +298,29 @@ fn generate_driver(
         "".into()
     };
 
-    let template = template
+    template
         .replace("{PACKAGE}", pkgname)
         .replace("{BEGIN_MOONTEST}", MOON_TEST_DELIMITER_BEGIN)
         .replace("{END_MOONTEST}", MOON_TEST_DELIMITER_END)
-        .replace("// {COVERAGE_END}", &coverage_end_template);
-
-    adapt_core_references_for_package(template, pkgname)
+        .replace("// {COVERAGE_END}", &coverage_end_template)
 }
 
-fn adapt_core_references_for_package(template: String, pkgname: &str) -> String {
+fn adapt_async_runtime_references(template: String, async_runtime_package: &str) -> String {
+    template.replace("@moonbitlang/async.", &format!("@{async_runtime_package}."))
+}
+
+fn adapt_core_references_for_package(template: &str, pkgname: &str) -> String {
     if pkgname == MOONBITLANG_CORE_BUILTIN {
-        template.replace(&format!("@{MOONBITLANG_CORE_PRELUDE}."), "")
+        template
+            .replace(&format!("@{MOONBITLANG_CORE_PRELUDE}."), "")
+            .replace(&format!("@{MOONBITLANG_CORE_BUILTIN}."), "")
     } else if pkgname.starts_with(MOONBITLANG_CORE) {
         template.replace(
             &format!("@{MOONBITLANG_CORE_PRELUDE}."),
             &format!("@{MOONBITLANG_CORE_BUILTIN}."),
         )
     } else {
-        template
+        template.to_owned()
     }
 }
 
@@ -444,7 +383,15 @@ fn empty_test_sections_are_not_rendered() {
         async_tests_with_args: empty,
     };
 
-    let generated = generate_driver(&data, "username/test", false, false, None, None);
+    let generated = generate_driver(
+        &data,
+        "username/test",
+        false,
+        false,
+        None,
+        None,
+        "moonbitlang/core/async",
+    );
     assert!(!generated.contains("REPLACE ME:"));
 }
 
@@ -494,15 +441,89 @@ fn test_driver_default_reference_is_adapted_for_core_packages() {
         "MoonBitTestDriverInternalTestMap(@moonbitlang/core/prelude.Default::default())";
 
     assert_eq!(
-        adapt_core_references_for_package(INITIALIZER.into(), "username/test"),
+        adapt_core_references_for_package(INITIALIZER, "username/test"),
         INITIALIZER
     );
     assert_eq!(
-        adapt_core_references_for_package(INITIALIZER.into(), MOONBITLANG_CORE_PRELUDE),
+        adapt_core_references_for_package(INITIALIZER, MOONBITLANG_CORE_PRELUDE),
         "MoonBitTestDriverInternalTestMap(@moonbitlang/core/builtin.Default::default())"
     );
     assert_eq!(
-        adapt_core_references_for_package(INITIALIZER.into(), MOONBITLANG_CORE_BUILTIN),
+        adapt_core_references_for_package(INITIALIZER, MOONBITLANG_CORE_BUILTIN),
         "MoonBitTestDriverInternalTestMap(Default::default())"
     );
+}
+
+#[test]
+fn async_runtime_references_use_selected_package() {
+    let template = "@moonbitlang/async.run_async_main(() => ())".to_string();
+
+    assert_eq!(
+        adapt_async_runtime_references(template, "moonbitlang/core/async"),
+        "@moonbitlang/core/async.run_async_main(() => ())"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+
+    use super::*;
+
+    #[test]
+    fn section_to_mbt_omits_files_without_tests() {
+        let section = IndexMap::from([
+            ("empty.mbt".into(), vec![]),
+            (
+                "tests.mbt".into(),
+                vec![MbtTestInfo {
+                    index: 2,
+                    func: "__test_tests_2".into(),
+                    name: Some("works".into()),
+                    line_number: Some(3),
+                    attrs: vec![],
+                }],
+            ),
+        ]);
+
+        expect![[r#"
+            {
+              "tests.mbt": {
+                2: (__test_tests_2, "works"),
+              },
+            }
+        "#]]
+        .assert_eq(&section_to_mbt(&section));
+    }
+
+    #[test]
+    fn section_to_mbt_escapes_file_names() {
+        let section = IndexMap::from([(
+            "quote\"'\\line\nbreak\ttab:测试.mbt".into(),
+            vec![MbtTestInfo {
+                index: 0,
+                func: "__test_0".into(),
+                name: None,
+                line_number: None,
+                attrs: vec![],
+            }],
+        )]);
+        expect![[r#"
+            {
+              "quote\"'\\line\nbreak\ttab:测试.mbt": {
+                0: (__test_0, ""),
+              },
+            }
+        "#]]
+        .assert_eq(&section_to_mbt(&section));
+    }
+
+    #[test]
+    fn section_to_mbt_uses_default_when_all_files_are_omitted() {
+        expect!["MoonBitTestDriverInternalTestMap(@moonbitlang/core/prelude.Default::default())"]
+            .assert_eq(&section_to_mbt(&IndexMap::from([(
+                "empty.mbt".into(),
+                vec![],
+            )])));
+    }
 }

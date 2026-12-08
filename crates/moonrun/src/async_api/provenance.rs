@@ -1,26 +1,23 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 #[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SourceRoot {
-    MoonbitAsync,
-}
+pub(crate) use crate::upstream::SourceRoot;
 
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,18 +35,39 @@ pub(crate) struct PortedImport {
     pub(crate) sources: &'static [SourceLocation],
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompatImport {
+    pub(crate) rust_module: &'static str,
+    pub(crate) rust_symbol: &'static str,
+    pub(crate) original_symbol: &'static str,
+    pub(crate) historical_source: &'static str,
+    pub(crate) upstream_pr: u32,
+    pub(crate) replacement: &'static str,
+    pub(crate) no_op: bool,
+    pub(crate) api_only: bool,
+}
+
 macro_rules! ported_imports {
-    (@collect [$($entries:tt)*] [$($out:tt)*]) => {
+    (@root source) => { $crate::upstream::SourceRoot::MoonbitAsync };
+    (@root runtime) => { $crate::upstream::SourceRoot::MoonbitRuntime };
+    (@collect [$($entries:tt)*] [$($compat_entries:tt)*] [$($out:tt)*]) => {
         #[cfg(test)]
         pub(super) const PORTED_IMPORTS: &[$crate::async_api::provenance::PortedImport] = &[
             $($entries)*
         ];
 
+        #[cfg(test)]
+        #[allow(dead_code)]
+        pub(super) const COMPAT_IMPORTS: &[$crate::async_api::provenance::CompatImport] = &[
+            $($compat_entries)*
+        ];
+
         $($out)*
     };
     (
-        @collect [$($entries:tt)*] [$($out:tt)*]
-        #[ported(source = $source_path:literal, original = $original:literal)]
+        @collect [$($entries:tt)*] [$($compat_entries:tt)*] [$($out:tt)*]
+        #[ported($source_root:ident = $source_path:literal, original = $original:literal)]
         #[cfg($($cfg:tt)*)]
         $(#[$meta:meta])*
         $vis:vis fn $function:ident($($params:tt)*) $(-> $ret:ty)? $body:block
@@ -65,12 +83,12 @@ macro_rules! ported_imports {
                     native_symbol: Some($original),
                     sources: &[
                         $crate::async_api::provenance::SourceLocation {
-                            root: $crate::async_api::provenance::SourceRoot::MoonbitAsync,
+                            root: ported_imports!(@root $source_root),
                             path: $source_path,
                         },
                     ],
                 },
-            ] [
+            ] [$($compat_entries)*] [
                 $($out)*
                 #[cfg($($cfg)*)]
                 $(#[$meta])*
@@ -80,8 +98,8 @@ macro_rules! ported_imports {
         );
     };
     (
-        @collect [$($entries:tt)*] [$($out:tt)*]
-        #[ported(source = $source_path:literal, original = $original:literal)]
+        @collect [$($entries:tt)*] [$($compat_entries:tt)*] [$($out:tt)*]
+        #[ported($source_root:ident = $source_path:literal, original = $original:literal)]
         $(#[$meta:meta])*
         $vis:vis fn $function:ident($($params:tt)*) $(-> $ret:ty)? $body:block
         $($rest:tt)*
@@ -95,12 +113,12 @@ macro_rules! ported_imports {
                     native_symbol: Some($original),
                     sources: &[
                         $crate::async_api::provenance::SourceLocation {
-                            root: $crate::async_api::provenance::SourceRoot::MoonbitAsync,
+                            root: ported_imports!(@root $source_root),
                             path: $source_path,
                         },
                     ],
                 },
-            ] [
+            ] [$($compat_entries)*] [
                 $($out)*
                 $(#[$meta])*
                 $vis fn $function($($params)*) $(-> $ret)? $body
@@ -109,8 +127,8 @@ macro_rules! ported_imports {
         );
     };
     (
-        @collect [$($entries:tt)*] [$($out:tt)*]
-        #[ported(source = $source_path:literal)]
+        @collect [$($entries:tt)*] [$($compat_entries:tt)*] [$($out:tt)*]
+        #[ported($source_root:ident = $source_path:literal)]
         #[cfg($($cfg:tt)*)]
         $(#[$meta:meta])*
         $vis:vis fn $function:ident($($params:tt)*) $(-> $ret:ty)? $body:block
@@ -126,12 +144,12 @@ macro_rules! ported_imports {
                     native_symbol: None,
                     sources: &[
                         $crate::async_api::provenance::SourceLocation {
-                            root: $crate::async_api::provenance::SourceRoot::MoonbitAsync,
+                            root: ported_imports!(@root $source_root),
                             path: $source_path,
                         },
                     ],
                 },
-            ] [
+            ] [$($compat_entries)*] [
                 $($out)*
                 #[cfg($($cfg)*)]
                 $(#[$meta])*
@@ -141,8 +159,8 @@ macro_rules! ported_imports {
         );
     };
     (
-        @collect [$($entries:tt)*] [$($out:tt)*]
-        #[ported(source = $source_path:literal)]
+        @collect [$($entries:tt)*] [$($compat_entries:tt)*] [$($out:tt)*]
+        #[ported($source_root:ident = $source_path:literal)]
         $(#[$meta:meta])*
         $vis:vis fn $function:ident($($params:tt)*) $(-> $ret:ty)? $body:block
         $($rest:tt)*
@@ -156,12 +174,12 @@ macro_rules! ported_imports {
                     native_symbol: None,
                     sources: &[
                         $crate::async_api::provenance::SourceLocation {
-                            root: $crate::async_api::provenance::SourceRoot::MoonbitAsync,
+                            root: ported_imports!(@root $source_root),
                             path: $source_path,
                         },
                     ],
                 },
-            ] [
+            ] [$($compat_entries)*] [
                 $($out)*
                 $(#[$meta])*
                 $vis fn $function($($params)*) $(-> $ret)? $body
@@ -169,11 +187,112 @@ macro_rules! ported_imports {
             $($rest)*
         );
     };
-    (@collect [$($entries:tt)*] [$($out:tt)*] $item:item $($rest:tt)*) => {
-        ported_imports!(@collect [$($entries)*] [$($out)* $item] $($rest)*);
+    (
+        @collect [$($entries:tt)*] [$($compat_entries:tt)*] [$($out:tt)*]
+        #[compat(
+            source = $source:literal,
+            original = $original:literal,
+            upstream_pr = $upstream_pr:literal,
+            replacement = $replacement:literal,
+            no_op = true
+        )]
+        $(#[$meta:meta])*
+        $vis:vis fn $name:ident($($args:tt)*) $(-> $ret:ty)? $body:block
+        $($rest:tt)*
+    ) => {
+        ported_imports!(
+            @collect [$($entries)*] [
+                $($compat_entries)*
+                $crate::async_api::provenance::CompatImport {
+                    rust_module: module_path!(),
+                    rust_symbol: stringify!($name),
+                    original_symbol: $original,
+                    historical_source: $source,
+                    upstream_pr: $upstream_pr,
+                    replacement: $replacement,
+                    no_op: true,
+                    api_only: false,
+                },
+            ] [
+                $($out)*
+                $(#[$meta])*
+                $vis fn $name($($args)*) $(-> $ret)? $body
+            ]
+            $($rest)*
+        );
+    };
+    (
+        @collect [$($entries:tt)*] [$($compat_entries:tt)*] [$($out:tt)*]
+        #[compat(
+            source = $source:literal,
+            original = $original:literal,
+            upstream_pr = $upstream_pr:literal,
+            replacement = $replacement:literal,
+            api_only = true
+        )]
+        $(#[$meta:meta])*
+        $vis:vis fn $name:ident($($args:tt)*) $(-> $ret:ty)? $body:block
+        $($rest:tt)*
+    ) => {
+        ported_imports!(
+            @collect [$($entries)*] [
+                $($compat_entries)*
+                $crate::async_api::provenance::CompatImport {
+                    rust_module: module_path!(),
+                    rust_symbol: stringify!($name),
+                    original_symbol: $original,
+                    historical_source: $source,
+                    upstream_pr: $upstream_pr,
+                    replacement: $replacement,
+                    no_op: false,
+                    api_only: true,
+                },
+            ] [
+                $($out)*
+                $(#[$meta])*
+                $vis fn $name($($args)*) $(-> $ret)? $body
+            ]
+            $($rest)*
+        );
+    };
+    (
+        @collect [$($entries:tt)*] [$($compat_entries:tt)*] [$($out:tt)*]
+        #[compat(
+            source = $source:literal,
+            original = $original:literal,
+            upstream_pr = $upstream_pr:literal,
+            replacement = $replacement:literal
+        )]
+        $(#[$meta:meta])*
+        $vis:vis fn $name:ident($($args:tt)*) $(-> $ret:ty)? $body:block
+        $($rest:tt)*
+    ) => {
+        ported_imports!(
+            @collect [$($entries)*] [
+                $($compat_entries)*
+                $crate::async_api::provenance::CompatImport {
+                    rust_module: module_path!(),
+                    rust_symbol: stringify!($name),
+                    original_symbol: $original,
+                    historical_source: $source,
+                    upstream_pr: $upstream_pr,
+                    replacement: $replacement,
+                    no_op: false,
+                    api_only: false,
+                },
+            ] [
+                $($out)*
+                $(#[$meta])*
+                $vis fn $name($($args)*) $(-> $ret)? $body
+            ]
+            $($rest)*
+        );
+    };
+    (@collect [$($entries:tt)*] [$($compat_entries:tt)*] [$($out:tt)*] $item:item $($rest:tt)*) => {
+        ported_imports!(@collect [$($entries)*] [$($compat_entries)*] [$($out)* $item] $($rest)*);
     };
     ($($items:tt)*) => {
-        ported_imports!(@collect [] [] $($items)*);
+        ported_imports!(@collect [] [] [] $($items)*);
     };
 }
 

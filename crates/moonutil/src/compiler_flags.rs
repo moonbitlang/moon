@@ -1,40 +1,55 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use crate::moon_dir::MOON_DIRS;
 use anyhow::Context;
-use colored::Colorize;
-use derive_builder::Builder;
-#[cfg(windows)]
-use std::sync::OnceLock;
 use std::{
     env,
     ffi::OsStr,
     path::{Path, PathBuf},
     process::Command,
+    sync::{LazyLock, OnceLock},
 };
 
-const ENV_MOON_CC: &str = "MOON_CC";
-const ENV_MOON_AR: &str = "MOON_AR";
+mod gcc_like;
+mod msvc;
+mod tcc;
 
+#[cfg(all(test, target_os = "macos"))]
+use gcc_like::resolve_apple_libtool_path;
+use msvc::default_librarian;
+#[cfg(all(test, windows))]
+use msvc::windows_msvc_host_target_triple;
+pub use msvc::{
+    WINDOWS_MSVC_C_STANDARD_FLAG, WINDOWS_MSVC_DEFAULT_LIBS, WINDOWS_MSVC_STATIC_RUNTIME_FLAG,
+    resolve_windows_msvc_toolchain,
+};
+#[cfg(windows)]
+use msvc::{discovered_windows_msvc_toolchain, resolve_requested_msvc_toolchain};
+
+const ENV_MOON_CC: &str = "MOON_CC";
+const ENV_MOON_CC_WRAPPER: &str = "MOON_CC_WRAPPER";
+const ENV_MOON_AR: &str = "MOON_AR";
+const ENV_MOONBIT_ALLOCATOR: &str = "MOONBIT_ALLOCATOR";
 #[derive(Copy, Clone, Debug)]
 pub enum CCKind {
-    Msvc,     // cl-compatible driver, such as cl.exe or clang-cl.exe
+    Msvc,     // cl.exe
+    ClangCl,  // clang-cl.exe: Clang semantics with a cl-compatible CLI
     SystemCC, // cc
     Gcc,      // gcc
     Clang,    // clang
@@ -51,6 +66,8 @@ pub enum ARKind {
 }
 
 #[derive(Clone, Debug)]
+// TODO: Make CC resolved compiler facts only once native toolchain resolution
+// owns probing and archiver selection; constructors still perform I/O here.
 pub struct CC {
     pub cc_kind: CCKind,
     pub cc_path: String,
@@ -72,6 +89,9 @@ pub struct Toolchain {
     cc: CC,
     source: ToolchainSource,
     msvc_environment: Option<MsvcEnvironment>,
+    /// A resolved launcher for C compilation only. Compiler identity, probes,
+    /// linking, and archiving continue to use the underlying tools.
+    cc_wrapper: Option<PathBuf>,
 }
 
 /// Environment variables required by a discovered MSVC toolchain.
@@ -92,19 +112,75 @@ pub enum MsvcCrtPolicy {
     StaticMt,
 }
 
-impl MsvcCrtPolicy {
-    pub fn compiler_flag(self) -> &'static str {
-        match self {
-            Self::StaticMt => WINDOWS_MSVC_STATIC_RUNTIME_FLAG,
-        }
-    }
-}
-
 /// ABI family carried by a native compiler/linker selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeAbiFamily {
     Msvc,
     Other,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NativeAllocator {
+    #[default]
+    Default,
+    Mimalloc,
+    System,
+}
+
+impl NativeAllocator {
+    pub fn from_env() -> anyhow::Result<Self> {
+        match env::var(ENV_MOONBIT_ALLOCATOR) {
+            Ok(value) => Self::parse(&value),
+            Err(env::VarError::NotPresent) => Ok(Self::Default),
+            Err(env::VarError::NotUnicode(value)) => anyhow::bail!(
+                "{ENV_MOONBIT_ALLOCATOR} must be valid Unicode, got `{}`",
+                value.to_string_lossy()
+            ),
+        }
+    }
+
+    fn parse(value: &str) -> anyhow::Result<Self> {
+        match value {
+            "mimalloc" => Ok(Self::Mimalloc),
+            "system" => Ok(Self::System),
+            _ => anyhow::bail!(
+                "invalid {ENV_MOONBIT_ALLOCATOR} value `{value}`; expected `mimalloc` or `system`"
+            ),
+        }
+    }
+
+    /// The `MOONBIT_ALLOCATOR` macro value for every translation unit that
+    /// includes `moonbit.h`: the shipped runtime sources and the C emitted by
+    /// `moonc link-core`. Both must agree, otherwise the program inlines a
+    /// different allocator than the runtime it links against.
+    pub fn moonbit_allocator_macro(self, cc: &CC, link_moonbitrun: bool) -> &'static str {
+        match self {
+            Self::Default if link_moonbitrun && self.should_link_moonbitrun(cc) => {
+                "MOONBIT_ALLOCATOR_MIMALLOC"
+            }
+            Self::Default => "MOONBIT_ALLOCATOR_SYSTEM",
+            Self::Mimalloc => "MOONBIT_ALLOCATOR_MIMALLOC",
+            Self::System => "MOONBIT_ALLOCATOR_SYSTEM",
+        }
+    }
+
+    pub fn validate_for_cc(self, cc: &CC) -> anyhow::Result<()> {
+        if self == Self::Mimalloc && !cc.can_link_libmoonbitrun_o() {
+            anyhow::bail!(
+                "{ENV_MOONBIT_ALLOCATOR}=mimalloc is unavailable with native compiler `{}` on this platform",
+                cc.cc_path
+            );
+        }
+        Ok(())
+    }
+
+    fn should_link_moonbitrun(self, cc: &CC) -> bool {
+        match self {
+            Self::Default => cc.is_libmoonbitrun_o_available(),
+            Self::Mimalloc => cc.can_link_libmoonbitrun_o(),
+            Self::System => false,
+        }
+    }
 }
 
 impl Toolchain {
@@ -113,6 +189,7 @@ impl Toolchain {
             cc,
             source: ToolchainSource::EnvOverride,
             msvc_environment: None,
+            cc_wrapper: None,
         }
     }
 
@@ -121,6 +198,7 @@ impl Toolchain {
             cc,
             source: ToolchainSource::PathProbe,
             msvc_environment: None,
+            cc_wrapper: None,
         }
     }
 
@@ -129,14 +207,7 @@ impl Toolchain {
             cc,
             source: ToolchainSource::PackageOverride,
             msvc_environment: None,
-        }
-    }
-
-    pub fn from_cc(cc: CC) -> Self {
-        if cc.is_env_override {
-            Toolchain::from_env_override(cc)
-        } else {
-            Toolchain::from_path_probe(cc)
+            cc_wrapper: None,
         }
     }
 
@@ -149,27 +220,25 @@ impl Toolchain {
     }
 
     pub fn abi_family(&self) -> NativeAbiFamily {
-        if self.cc.is_msvc() || self.cc.targets_msvc() {
+        if self.cc.uses_msvc_cli() || self.cc.targets_msvc() {
             NativeAbiFamily::Msvc
         } else {
             NativeAbiFamily::Other
         }
     }
 
+    /// Whether the toolchain uses the MSVC ABI, independently of its CLI syntax.
     pub fn uses_msvc_abi(&self) -> bool {
         self.abi_family() == NativeAbiFamily::Msvc
     }
 
-    pub fn uses_msvc_driver(&self) -> bool {
-        self.cc.is_msvc()
-    }
-
-    pub fn uses_msvc_link_library_names(&self) -> bool {
-        self.uses_msvc_abi()
+    /// Whether the compiler accepts the cl-compatible CLI, including clang-cl.
+    pub fn uses_msvc_cli(&self) -> bool {
+        self.cc.uses_msvc_cli()
     }
 
     pub fn msvc_crt_policy(&self) -> Option<MsvcCrtPolicy> {
-        self.uses_msvc_driver().then_some(MsvcCrtPolicy::StaticMt)
+        self.uses_msvc_abi().then_some(MsvcCrtPolicy::StaticMt)
     }
 
     pub fn with_msvc_environment(mut self, environment: MsvcEnvironment) -> Self {
@@ -185,22 +254,14 @@ impl Toolchain {
         self.cc.cc_path.clone()
     }
 
-    pub fn with_package_override(&self, package_cc: Option<&CC>) -> Toolchain {
-        match (self.source, package_cc) {
-            (ToolchainSource::EnvOverride, Some(_)) => {
-                static WARN_ONCE: std::sync::Once = std::sync::Once::new();
-                WARN_ONCE.call_once(|| {
-                    eprintln!(
-                        "{}: Both MOON_CC environment variable and user-specified CC are provided. \
-                        MOON_CC takes precedence.",
-                        "Warning".yellow().bold(),
-                    );
-                });
-                self.clone()
-            }
-            (ToolchainSource::EnvOverride, None) | (_, None) => self.clone(),
-            (_, Some(package_cc)) => Toolchain::from_package_override(package_cc.clone()),
-        }
+    pub fn cc_wrapper(&self) -> Option<&Path> {
+        self.cc_wrapper.as_deref()
+    }
+
+    /// Attach an already resolved executable without changing compiler selection.
+    pub fn with_cc_wrapper(mut self, wrapper: PathBuf) -> Self {
+        self.cc_wrapper = Some(wrapper);
+        self
     }
 }
 
@@ -217,154 +278,53 @@ const CAN_USE_MOONBITRUN: bool = false;
 // backend still needs a no-stdlib runtime build there, plus an /MT vs /MD call.
 const CAN_USE_SIMDUTF: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
-pub const WINDOWS_MSVC_DEFAULT_LIBS: &[&str] = &[
-    "libcmt.lib",
-    "oldnames.lib",
-    "kernel32.lib",
-    "shell32.lib",
-    "user32.lib",
-    "dbghelp.lib",
-    "uuid.lib",
-];
-pub const WINDOWS_MSVC_STATIC_RUNTIME_FLAG: &str = "/MT";
-
-#[cfg(windows)]
-static WINDOWS_MSVC_TOOLCHAIN: OnceLock<Option<DiscoveredMsvcToolchain>> = OnceLock::new();
-
-#[derive(Clone, Debug)]
-struct DiscoveredMsvcToolchain {
-    cc: CC,
-    environment: MsvcEnvironment,
-}
-
-#[cfg(windows)]
-fn windows_msvc_host_target_triple() -> Option<String> {
-    let arch = env::consts::ARCH;
-    match arch {
-        "x86_64" | "aarch64" => Some(format!("{arch}-pc-windows-msvc")),
-        _ => None,
+/// Normalize OS spellings reported by compiler drivers, including versioned
+/// components such as `darwin25.6.0` and the MinGW target `mingw32`.
+fn target_os_name(component: &str) -> &str {
+    match component.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.') {
+        "darwin" | "macosx" => "macos",
+        "mingw" | "cygwin" => "windows",
+        os => os,
     }
 }
 
-#[cfg(windows)]
-fn find_windows_msvc_toolchain(target: &str) -> Option<DiscoveredMsvcToolchain> {
-    let tool = find_msvc_tools::find_tool(target, "cl.exe")
-        .or_else(|| find_msvc_tools::find_tool(target, "clang-cl.exe"))?;
-    let cc = CC::try_from_path(&tool.path().display().to_string()).ok()?;
-    if !Path::new(&cc.ar_path).is_file() {
-        return None;
-    }
-    Some(DiscoveredMsvcToolchain {
-        cc,
-        environment: MsvcEnvironment {
-            command_env: tool
-                .env()
-                .into_iter()
-                .map(|(key, value)| {
-                    (
-                        key.to_string_lossy().into_owned(),
-                        value.to_string_lossy().into_owned(),
-                    )
-                })
-                .collect(),
-        },
-    })
+fn target_os_components(triple: &str) -> impl Iterator<Item = &str> {
+    triple.split('-').skip(1).map(target_os_name)
 }
 
-fn resolve_windows_msvc_discovery() -> anyhow::Result<DiscoveredMsvcToolchain> {
-    #[cfg(not(windows))]
+/// Whether a target triple names the given host architecture and operating
+/// system, as reported by `std::env::consts::{ARCH, OS}`, with the default
+/// ABI of that host.
+fn triple_matches_host(triple: &str, host_arch: &str, host_os: &str) -> bool {
+    let triple = triple.to_ascii_lowercase();
+    let mut components = triple.split('-');
+    let arch = match components.next().unwrap_or_default() {
+        "arm64" | "arm64e" => "aarch64",
+        "amd64" => "x86_64",
+        "i386" | "i486" | "i586" | "i686" => "x86",
+        arch => arch,
+    };
+    if arch != host_arch {
+        return false;
+    }
+    if !components
+        .by_ref()
+        .any(|part| target_os_name(part) == host_os)
     {
-        anyhow::bail!("Windows MSVC environment resolution is only supported on Windows")
+        return false;
     }
-
-    #[cfg(windows)]
-    {
-        let target = windows_msvc_host_target_triple()
-            .context("Windows MSVC discovery currently supports 64-bit x64 and ARM64 hosts")?;
-
-        WINDOWS_MSVC_TOOLCHAIN
-            .get_or_init(|| find_windows_msvc_toolchain(&target))
-            .clone()
-            .with_context(|| {
-                "Windows native backend requires MSVC Build Tools with C++ tools and Windows SDK"
-            })
+    // The component after the OS names the ABI, as in `gnu`, `gnux32` or
+    // `musl`. Host-only objects use glibc on Linux and no named ABI on other
+    // Unix hosts. On Windows they are not used, and the MSVC toolchain
+    // policy selects the ABI, so the ABI is not compared there.
+    match (host_os, components.next()) {
+        ("windows", _) | (_, None) => true,
+        ("linux", Some(abi)) => abi == "gnu",
+        (_, Some(_)) => false,
     }
 }
 
-fn discovered_windows_msvc_toolchain() -> anyhow::Result<Toolchain> {
-    let discovered = resolve_windows_msvc_discovery()?;
-    Ok(Toolchain::from_path_probe(discovered.cc).with_msvc_environment(discovered.environment))
-}
-
-pub fn resolve_windows_msvc_toolchain() -> anyhow::Result<Toolchain> {
-    resolve_native_toolchain_executables(discovered_windows_msvc_toolchain()?)
-}
-
-fn ensure_windows_msvc_compatible(cc: &CC) -> anyhow::Result<()> {
-    if cc.is_msvc() {
-        Ok(())
-    } else {
-        anyhow::bail!(
-            "Windows native backend requires an MSVC cl-compatible compiler driver such as cl.exe or clang-cl.exe; found {}",
-            cc.cc_path
-        )
-    }
-}
-
-pub fn windows_msvc_native_toolchain(package_cc: Option<&CC>) -> anyhow::Result<Toolchain> {
-    if let Some(env_cc) = ENV_CC.as_ref().filter(|cc| cc.is_msvc()) {
-        let override_toolchain = Toolchain::from_env_override(env_cc.clone());
-        let resolved = if is_path_like_tool(&env_cc.cc_path) {
-            override_toolchain
-        } else {
-            let discovered = discovered_windows_msvc_toolchain()?;
-            resolve_msvc_toolchain_override(override_toolchain, &discovered)
-        };
-        return windows_msvc_toolchain_with_package_override(resolved, package_cc);
-    }
-
-    if let Some(package_cc) = package_cc {
-        ensure_windows_msvc_compatible(package_cc)?;
-    }
-
-    let resolved = discovered_windows_msvc_toolchain()?;
-    windows_msvc_toolchain_with_package_override(resolved, package_cc)
-}
-
-pub fn has_incompatible_windows_msvc_env_override() -> bool {
-    ENV_CC.as_ref().is_some_and(|cc| !cc.is_msvc())
-}
-
-fn windows_msvc_toolchain_with_package_override(
-    resolved: Toolchain,
-    package_cc: Option<&CC>,
-) -> anyhow::Result<Toolchain> {
-    let mut toolchain = resolved.with_package_override(package_cc);
-    ensure_windows_msvc_compatible(toolchain.cc())?;
-
-    if toolchain.source() == ToolchainSource::PackageOverride {
-        toolchain = resolve_msvc_toolchain_override(toolchain, &resolved);
-    }
-
-    resolve_native_toolchain_executables(toolchain)
-}
-
-// A bare override selects the discovered toolchain as a whole. Path-like overrides
-// remain self-contained so they cannot inherit an environment for another installation.
-fn resolve_msvc_toolchain_override(mut toolchain: Toolchain, resolved: &Toolchain) -> Toolchain {
-    if is_path_like_tool(&toolchain.cc.cc_path) {
-        return toolchain;
-    }
-
-    toolchain.cc.cc_path.clone_from(&resolved.cc.cc_path);
-    toolchain.cc.ar_path.clone_from(&resolved.cc.ar_path);
-
-    match resolved.msvc_environment() {
-        Some(environment) => toolchain.with_msvc_environment(environment.clone()),
-        None => toolchain,
-    }
-}
-
+#[cfg(windows)]
 fn is_path_like_tool(tool: &str) -> bool {
     let path = Path::new(tool);
     let has_parent = path
@@ -384,7 +344,7 @@ fn resolve_native_toolchain_executables_with(
         .to_string();
 
     if toolchain.cc.is_tcc() {
-        toolchain.cc.ar_path.clone_from(&toolchain.cc.cc_path);
+        tcc::resolve_archiver_path(&mut toolchain.cc);
         return Ok(toolchain);
     }
 
@@ -399,21 +359,39 @@ fn resolve_native_toolchain_executables_with(
 /// Finalizes the effective native toolchain after source selection and overrides.
 /// Toolchains returned across this boundary always contain concrete executable paths.
 fn resolve_native_toolchain_executables(toolchain: Toolchain) -> anyhow::Result<Toolchain> {
-    #[cfg(windows)]
-    if toolchain.cc.is_msvc() && !is_path_like_tool(&toolchain.cc.cc_path) {
-        let discovered = resolve_windows_msvc_toolchain()?;
-        return Ok(resolve_msvc_toolchain_override(toolchain, &discovered));
-    }
-
-    resolve_native_toolchain_executables_with(toolchain, |tool| {
+    let mut toolchain = resolve_native_toolchain_executables_with(toolchain, |tool| {
         crate::toolchain::resolve_executable(tool)
-    })
+    })?;
+    toolchain.cc_wrapper = ENV_CC_WRAPPER
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?
+        .clone();
+    Ok(toolchain)
 }
+
+// Resolve only when a native toolchain is actually needed. Lightweight commands
+// such as `moon check` must not require an installed compiler wrapper.
+static ENV_CC_WRAPPER: std::sync::LazyLock<anyhow::Result<Option<PathBuf>>> =
+    std::sync::LazyLock::new(|| {
+        let wrapper = match env::var(ENV_MOON_CC_WRAPPER) {
+            Ok(wrapper) if !wrapper.is_empty() => wrapper,
+            Ok(_) | Err(env::VarError::NotPresent) => return Ok(None),
+            Err(error) => return Err(error).context(ENV_MOON_CC_WRAPPER),
+        };
+        crate::toolchain::resolve_executable(&wrapper)
+            .with_context(|| {
+                format!(
+                    "failed to resolve C compiler wrapper `{wrapper}` from {ENV_MOON_CC_WRAPPER}"
+                )
+            })
+            .map(Some)
+    });
 
 impl CC {
     pub fn cc_name(&self) -> &'static str {
         match self.cc_kind {
             CCKind::Msvc => "cl.exe",
+            CCKind::ClangCl => "clang-cl.exe",
             CCKind::SystemCC => "cc",
             CCKind::Gcc => "gcc",
             CCKind::Clang => "clang",
@@ -429,6 +407,12 @@ impl CC {
             ARKind::LlvmAr => "llvm-ar",
             ARKind::TccAr => "tcc",
         }
+    }
+
+    /// Whether invoking this archiver can leave members from an existing archive
+    /// that are absent from the current input list.
+    pub fn archiver_updates_existing_archive(&self) -> bool {
+        matches!(self.ar_kind, ARKind::GnuAr | ARKind::LlvmAr | ARKind::TccAr)
     }
 
     pub fn cc_path(&self) -> &str {
@@ -452,34 +436,46 @@ impl CC {
         }
     }
 
-    fn parse_compiler_name(path: &Path) -> anyhow::Result<String> {
-        let name = path.file_name().and_then(OsStr::to_str).context(
-            "Invalid compiler path: path must point to a file with valid UTF-8 filename",
-        )?;
-        Ok(name.to_string())
+    fn compiler_kind(path: &Path) -> anyhow::Result<CCKind> {
+        let name = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .context("Invalid compiler path: path must point to a file with valid UTF-8 filename")?
+            .to_ascii_lowercase();
+        let stem = Self::strip_exe_suffix(&name);
+        Ok(if stem.ends_with("clang-cl") {
+            CCKind::ClangCl
+        } else if stem.ends_with("cl") {
+            CCKind::Msvc
+        } else if stem.ends_with("gcc") {
+            CCKind::Gcc
+        } else if stem.ends_with("clang") {
+            CCKind::Clang
+        } else if stem.ends_with("tcc") {
+            CCKind::Tcc
+        } else {
+            CCKind::SystemCC
+        })
     }
 
     fn strip_exe_suffix(name: &str) -> &str {
         name.strip_suffix(".exe").unwrap_or(name)
     }
 
-    fn probe_target_triple(cc_path: &Path, cc_kind: CCKind) -> Option<String> {
-        if matches!(cc_kind, CCKind::Msvc) {
-            return None;
+    fn probe_target_triple(cc_path: &Path, cc_kind: CCKind) -> std::io::Result<Option<String>> {
+        if matches!(cc_kind, CCKind::Msvc | CCKind::ClangCl) {
+            return Ok(None);
         }
-
-        let output = Command::new(cc_path).arg("-dumpmachine").output().ok()?;
+        let output = Command::new(cc_path).arg("-dumpmachine").output()?;
         if !output.status.success() {
-            return None;
+            return Ok(None);
         }
-
-        let triple = String::from_utf8_lossy(&output.stdout);
-        let triple = triple.lines().next()?.trim().to_ascii_lowercase();
-        if triple.is_empty() {
-            None
-        } else {
-            Some(triple)
-        }
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase))
     }
 
     fn replace_compiler_suffix(name: &str, from_suffix: &str, to_suffix: &str) -> Option<String> {
@@ -515,210 +511,72 @@ impl CC {
         }
     }
 
-    fn probe_prog_name(cc_path: &Path, name: &str) -> Option<String> {
-        let output = Command::new(cc_path)
-            .arg(format!("-print-prog-name={name}"))
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let prog = String::from_utf8_lossy(&output.stdout);
-        let prog = prog.lines().next()?.trim();
-        (!prog.is_empty()).then(|| prog.to_string())
-    }
-
-    fn resolve_reported_prog_path(prog: &str) -> Option<String> {
-        let prog_path = Path::new(prog);
-        let has_non_empty_parent = prog_path
-            .parent()
-            .is_some_and(|parent| !parent.as_os_str().is_empty());
-
-        if prog_path.is_absolute() || has_non_empty_parent {
-            if prog_path.is_file() {
-                return Some(prog.to_string());
-            }
-
-            #[cfg(windows)]
-            if prog_path.extension().is_none() {
-                let exe_path = prog_path.with_extension("exe");
-                if exe_path.is_file() {
-                    return Some(exe_path.display().to_string());
-                }
-            }
-
-            return None;
-        }
-
-        which::which(prog)
-            .ok()
-            .map(|path| path.display().to_string())
-    }
-
-    fn probe_existing_prog_name(cc_path: &Path, name: &str) -> Option<String> {
-        let prog = CC::probe_prog_name(cc_path, name)?;
-        CC::resolve_reported_prog_path(&prog)
-    }
-
-    fn default_msvc_librarian(cc_path: &Path) -> String {
-        let lib = CC::resolve_tool_path(cc_path, "lib.exe");
-        if Path::new(&lib).is_file() {
-            return lib;
-        }
-
-        let compiler_name = cc_path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if CC::strip_exe_suffix(&compiler_name).ends_with("clang-cl") {
-            let llvm_lib = CC::resolve_tool_path(cc_path, "llvm-lib.exe");
-            if Path::new(&llvm_lib).is_file() {
-                return llvm_lib;
-            }
-        }
-
-        lib
-    }
-
-    fn with_default_platform_archiver(mut self) -> Self {
-        #[cfg(target_os = "macos")]
-        if self.targets_apple_darwin()
-            && !self.is_tcc()
-            && let Some(libtool) = resolve_apple_libtool_path()
-        {
-            self.ar_kind = ARKind::AppleLibtool;
-            self.ar_path = libtool.display().to_string();
-            return self;
-        }
-
-        if matches!(self.cc_kind, CCKind::Clang)
-            && self.targets_msvc()
-            && let Some(llvm_lib) =
-                CC::probe_existing_prog_name(Path::new(&self.cc_path), "llvm-lib")
-        {
-            self.ar_kind = ARKind::MsvcLib;
-            self.ar_path = llvm_lib;
-        }
-
-        self
-    }
-
-    fn is_llvm_ar_name(ar_name_or_path: &str) -> bool {
-        let file_name = Path::new(ar_name_or_path)
-            .file_name()
-            .and_then(OsStr::to_str)
-            .unwrap_or(ar_name_or_path)
-            .to_ascii_lowercase();
-        CC::strip_exe_suffix(&file_name) == "llvm-ar"
-    }
-
-    fn is_msvc_librarian_name(ar_name_or_path: &str) -> bool {
-        let file_name = Path::new(ar_name_or_path)
-            .file_name()
-            .and_then(OsStr::to_str)
-            .unwrap_or(ar_name_or_path)
-            .to_ascii_lowercase();
-        matches!(CC::strip_exe_suffix(&file_name), "lib" | "llvm-lib")
-    }
-
-    fn is_apple_libtool_name(ar_name_or_path: &str) -> bool {
-        let file_name = Path::new(ar_name_or_path)
-            .file_name()
-            .and_then(OsStr::to_str)
-            .unwrap_or(ar_name_or_path)
-            .to_ascii_lowercase();
-        CC::strip_exe_suffix(&file_name) == "libtool"
-    }
-
-    fn classify_gcc_like_archiver(ar_name_or_path: &str, target_triple: Option<&str>) -> ARKind {
-        if target_triple.is_some_and(|target| target.contains("msvc"))
-            && CC::is_msvc_librarian_name(ar_name_or_path)
-        {
-            ARKind::MsvcLib
-        } else if target_triple.is_some_and(|target| target.contains("apple-darwin"))
-            && CC::is_apple_libtool_name(ar_name_or_path)
-        {
-            ARKind::AppleLibtool
-        } else if CC::is_llvm_ar_name(ar_name_or_path) {
-            ARKind::LlvmAr
-        } else {
-            ARKind::GnuAr
-        }
-    }
-
     pub fn try_from_cc_path_and_kind(
         ar_name: &str,
         cc_path: &Path,
         cc_kind: CCKind,
     ) -> anyhow::Result<Self> {
-        let target_triple = CC::probe_target_triple(cc_path, cc_kind);
+        let target = Self::probe_target_triple(cc_path, cc_kind).ok().flatten();
+        Ok(Self::with_archiver(ar_name, cc_path, cc_kind, target))
+    }
+
+    fn with_archiver(
+        ar_name: &str,
+        cc_path: &Path,
+        cc_kind: CCKind,
+        target_triple: Option<String>,
+    ) -> Self {
         let (ar_kind, ar_path) = match cc_kind {
-            CCKind::Msvc => (ARKind::MsvcLib, CC::default_msvc_librarian(cc_path)),
+            CCKind::Msvc | CCKind::ClangCl => {
+                (ARKind::MsvcLib, default_librarian(cc_path, cc_kind))
+            }
             CCKind::SystemCC | CCKind::Gcc | CCKind::Clang => (
                 CC::classify_gcc_like_archiver(ar_name, target_triple.as_deref()),
                 CC::resolve_tool_path(cc_path, ar_name),
             ),
-            CCKind::Tcc => (ARKind::TccAr, cc_path.display().to_string()),
+            CCKind::Tcc => tcc::default_archiver(cc_path),
         };
-        Ok(CC::new(
+        CC::new(
             cc_kind,
             cc_path.display().to_string(),
             ar_kind,
             ar_path,
             target_triple,
-        ))
+        )
+    }
+
+    fn from_driver(cc: &str, kind: CCKind, target: Option<String>, ar: Option<&str>) -> Self {
+        let path = Path::new(cc);
+        if let Some(ar) = ar {
+            return Self::with_archiver(ar, path, kind, target);
+        }
+        let fallback_ar =
+            |suffix| Self::replace_compiler_suffix(cc, suffix, "ar").unwrap_or_else(|| "ar".into());
+        let ar = match kind {
+            CCKind::Clang => Self::probe_existing_prog_name(path, "ar")
+                .or_else(|| Self::probe_existing_prog_name(path, "llvm-ar"))
+                .unwrap_or_else(|| fallback_ar("clang")),
+            CCKind::Gcc => fallback_ar("gcc"),
+            CCKind::SystemCC => fallback_ar("cc"),
+            CCKind::Msvc | CCKind::ClangCl | CCKind::Tcc => String::new(),
+        };
+        Self::with_archiver(&ar, path, kind, target).with_default_platform_archiver()
     }
 
     pub fn try_from_path_with_ar(cc: &str, ar: &str) -> anyhow::Result<Self> {
-        let path = PathBuf::from(cc);
-        let name = CC::parse_compiler_name(&path)?;
-        let name_lower = name.to_ascii_lowercase();
-        let stem = CC::strip_exe_suffix(&name_lower);
-        if stem.ends_with("cl") {
-            CC::try_from_cc_path_and_kind(ar, &path, CCKind::Msvc)
-        } else if stem.ends_with("gcc") {
-            CC::try_from_cc_path_and_kind(ar, &path, CCKind::Gcc)
-        } else if stem.ends_with("clang") {
-            CC::try_from_cc_path_and_kind(ar, &path, CCKind::Clang)
-        } else if stem.ends_with("tcc") {
-            CC::try_from_cc_path_and_kind(ar, &path, CCKind::Tcc)
-        } else if stem.ends_with("cc") {
-            CC::try_from_cc_path_and_kind(ar, &path, CCKind::SystemCC)
-        } else {
-            // assume it's a system cc
-            CC::try_from_cc_path_and_kind(ar, &path, CCKind::SystemCC)
-        }
+        let path = Path::new(cc);
+        Self::try_from_cc_path_and_kind(ar, path, Self::compiler_kind(path)?)
     }
 
     pub fn try_from_path(cc: &str) -> anyhow::Result<Self> {
-        let path = PathBuf::from(cc);
-        let name = CC::parse_compiler_name(&path)?;
-        let name_lower = name.to_ascii_lowercase();
-        let stem = CC::strip_exe_suffix(&name_lower);
-        let replaced_ar =
-            |s: &str| CC::replace_compiler_suffix(&name, s, "ar").unwrap_or_else(|| "ar".into());
-        let cc = if stem.ends_with("cl") {
-            CC::try_from_cc_path_and_kind("lib.exe", &path, CCKind::Msvc)
-        } else if stem.ends_with("gcc") {
-            CC::try_from_cc_path_and_kind(&replaced_ar("gcc"), &path, CCKind::Gcc)
-        } else if stem.ends_with("clang") {
-            if let Some(ar) = CC::probe_existing_prog_name(&path, "ar") {
-                CC::try_from_cc_path_and_kind(&ar, &path, CCKind::Clang)
-            } else if let Some(llvm_ar) = CC::probe_existing_prog_name(&path, "llvm-ar") {
-                CC::try_from_cc_path_and_kind(&llvm_ar, &path, CCKind::Clang)
-            } else {
-                CC::try_from_cc_path_and_kind(&replaced_ar("clang"), &path, CCKind::Clang)
-            }
-        } else if stem.ends_with("tcc") {
-            CC::try_from_cc_path_and_kind("", &path, CCKind::Tcc)
-        } else if stem.ends_with("cc") {
-            CC::try_from_cc_path_and_kind(&replaced_ar("cc"), &path, CCKind::SystemCC)
-        } else {
-            // assume it's a system cc
-            CC::try_from_cc_path_and_kind("ar", &path, CCKind::SystemCC)
-        }?;
-        Ok(cc.with_default_platform_archiver())
+        let path = Path::new(cc);
+        let kind = Self::compiler_kind(path)?;
+        Ok(Self::from_driver(
+            cc,
+            kind,
+            Self::probe_target_triple(path, kind).ok().flatten(),
+            None,
+        ))
     }
 
     fn try_from_detected_path(cc_path: &Path, cc_kind: CCKind) -> anyhow::Result<Self> {
@@ -729,12 +587,12 @@ impl CC {
         }
 
         let ar_name = match cc_kind {
-            CCKind::Msvc => "lib.exe",
+            CCKind::Msvc | CCKind::ClangCl => "lib.exe",
             CCKind::Tcc => "",
             CCKind::SystemCC | CCKind::Gcc | CCKind::Clang => "ar",
         };
-        CC::try_from_cc_path_and_kind(ar_name, cc_path, cc_kind)
-            .map(CC::with_default_platform_archiver)
+        Self::try_from_cc_path_and_kind(ar_name, cc_path, cc_kind)
+            .map(Self::with_default_platform_archiver)
     }
 
     pub fn is_gcc_like(&self) -> bool {
@@ -748,18 +606,32 @@ impl CC {
         matches!(self.cc_kind, CCKind::SystemCC | CCKind::Gcc | CCKind::Clang)
     }
 
-    pub fn is_msvc(&self) -> bool {
-        matches!(self.cc_kind, CCKind::Msvc)
+    /// Whether the compiler accepts the cl-compatible CLI, including clang-cl.
+    pub fn uses_msvc_cli(&self) -> bool {
+        matches!(self.cc_kind, CCKind::Msvc | CCKind::ClangCl)
     }
 
     pub fn is_tcc(&self) -> bool {
         matches!(self.cc_kind, CCKind::Tcc)
     }
 
+    /// Discover the SDK library directory only when constructing a TCC command.
+    /// Other toolchains must not trigger the macOS SDK probe.
+    pub fn macos_sdk_library_path(&self) -> Option<&'static Path> {
+        self.is_tcc().then(tcc::macos_sdk_library_path).flatten()
+    }
+
+    /// Whether the probed target triple identifies the MSVC ABI.
     pub fn targets_msvc(&self) -> bool {
-        self.target_triple
-            .as_deref()
-            .is_some_and(|target| target.contains("msvc"))
+        self.target_triple.as_deref().is_some_and(|target| {
+            let mut fields = target.split('-').skip(1);
+            let abi = match (fields.next(), fields.next(), fields.next()) {
+                // arch-vendor-os-abi, or arch-windows-abi when the vendor is omitted.
+                (_, _, Some(abi)) | (Some("windows"), Some(abi), None) => abi,
+                _ => return false,
+            };
+            abi.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.') == "msvc"
+        })
     }
 
     pub fn targets_apple_darwin(&self) -> bool {
@@ -768,69 +640,125 @@ impl CC {
             .is_some_and(|target| target.contains("apple-darwin"))
     }
 
+    /// Whether the probed triple names this OS, independently of its CPU and ABI.
+    pub fn targets_os(&self, os: &str) -> bool {
+        self.target_triple
+            .as_deref()
+            .is_some_and(|triple| target_os_components(triple).any(|component| component == os))
+    }
+
+    /// Whether the compiler builds for the machine and ABI that run Moon.
+    ///
+    /// The prebuilt objects in the MoonBit lib directory (`libmoonbitrun.o`,
+    /// the simdutf objects and `libbacktrace.a`) are built for that machine,
+    /// so a cross compiler must not link them. A compiler whose target triple
+    /// could not be probed is assumed to target the host.
+    pub fn targets_host(&self) -> bool {
+        self.target_triple
+            .as_deref()
+            .is_none_or(|triple| triple_matches_host(triple, env::consts::ARCH, env::consts::OS))
+    }
+
     pub fn should_link_libm(&self) -> bool {
         self.is_full_featured_gcc_like() && !self.targets_msvc()
     }
 
     pub fn can_use_simdutf(&self) -> bool {
-        CAN_USE_SIMDUTF && !self.is_tcc() && !self.is_msvc() && !self.targets_msvc()
+        CAN_USE_SIMDUTF
+            && !self.is_tcc()
+            && !self.uses_msvc_cli()
+            && !self.targets_msvc()
+            && self.targets_host()
+    }
+
+    pub fn can_link_libmoonbitrun_o(&self) -> bool {
+        CAN_USE_MOONBITRUN && !self.uses_msvc_cli() && !self.is_tcc() && self.targets_host()
     }
 
     pub fn is_libmoonbitrun_o_available(&self) -> bool {
         // If users set MOON_CC, we believe they know what they are doing
         // And we conservatively disable libmoonbitrun.o
-        CAN_USE_MOONBITRUN && !self.is_msvc() && !self.is_env_override
-    }
-
-    // Constructors for TCC toolchain
-
-    /// Create a CC configured for the internal TCC shipped with Moon.
-    /// Resolves MOON_DIRS.internal_tcc_path via which::which.
-    pub fn internal_tcc() -> anyhow::Result<Self> {
-        try_internal_tcc()
+        self.can_link_libmoonbitrun_o() && !self.is_env_override
     }
 }
 
-pub static ENV_CC: std::sync::LazyLock<Option<CC>> = std::sync::LazyLock::new(|| {
-    let env_cc = env::var(ENV_MOON_CC);
-    let env_ar = env::var(ENV_MOON_AR);
+/// A global driver supplies one target for MoonBit sources and for native tool actions.
+pub struct GlobalCompiler {
+    path: String,
+    kind: CCKind,
+    target_triple: Option<String>,
+    cc: OnceLock<CC>,
+}
 
-    match (env_cc, env_ar) {
-        (Ok(cc), Ok(ar)) => {
-            let cc = CC::try_from_path_with_ar(&cc, &ar)
-                .context(format!("failed to parse cc from env {ENV_MOON_CC}"))
-                .unwrap();
-            Some(CC {
-                is_env_override: true,
-                ..cc
-            })
-        }
-        (Ok(cc), _) => {
-            let cc = CC::try_from_path(&cc)
-                .context(format!("failed to parse cc from env {ENV_MOON_CC}"))
-                .unwrap();
-            Some(CC {
-                is_env_override: true,
-                ..cc
-            })
-        }
-        _ => None,
+impl GlobalCompiler {
+    /// The OS of a reported target triple, for the supported native platforms.
+    pub fn target_os(&self) -> Option<&str> {
+        target_os_components(self.target_triple.as_deref()?)
+            .find(|os| matches!(*os, "windows" | "linux" | "macos"))
     }
-});
+
+    /// Discover the archiver only when planning a native tool action.
+    pub fn cc(&self) -> &CC {
+        self.cc.get_or_init(|| CC {
+            is_env_override: true,
+            ..CC::from_driver(
+                &self.path,
+                self.kind,
+                self.target_triple.clone(),
+                env::var(ENV_MOON_AR).ok().as_deref(),
+            )
+        })
+    }
+}
+
+pub fn global_compiler() -> anyhow::Result<Option<&'static GlobalCompiler>> {
+    static COMPILER: LazyLock<anyhow::Result<Option<GlobalCompiler>>> = LazyLock::new(|| {
+        let path = match env::var(ENV_MOON_CC) {
+            Ok(path) => path,
+            Err(env::VarError::NotPresent) => return Ok(None),
+            Err(err) => return Err(err).context(ENV_MOON_CC),
+        };
+        let kind = CC::compiler_kind(Path::new(&path)).context(ENV_MOON_CC)?;
+        // Bare cl is discovered through Visual Studio when a native action needs it.
+        let target_triple = if cfg!(windows)
+            && (path.eq_ignore_ascii_case("cl") || path.eq_ignore_ascii_case("cl.exe"))
+        {
+            None
+        } else {
+            let executable = crate::toolchain::resolve_executable(&path).with_context(|| {
+                format!("failed to resolve native compiler executable `{path}` from {ENV_MOON_CC}")
+            })?;
+            CC::probe_target_triple(&executable, kind).with_context(|| {
+                format!("failed to probe native compiler executable `{path}` from {ENV_MOON_CC}")
+            })?
+        };
+        Ok(Some(GlobalCompiler {
+            path,
+            kind,
+            target_triple,
+            cc: OnceLock::new(),
+        }))
+    });
+    COMPILER
+        .as_ref()
+        .map(Option::as_ref)
+        .map_err(|err| anyhow::anyhow!("{err:#}"))
+}
 
 fn detect_path_candidate(cc_path: &Path, cc_kind: CCKind) -> anyhow::Result<CC> {
     CC::try_from_detected_path(cc_path, cc_kind)
         .with_context(|| format!("failed to use C compiler at {}", cc_path.display()))
 }
 
-fn detect_system_cc() -> anyhow::Result<CC> {
-    let mut errors = Vec::new();
-    for (name, kind) in [
-        ("cl", CCKind::Msvc),
+fn detect_cc_on_path() -> anyhow::Result<CC> {
+    // MSVC discovery separately resolves the target architecture and command environment.
+    let candidates = [
         ("cc", CCKind::SystemCC),
         ("gcc", CCKind::Gcc),
         ("clang", CCKind::Clang),
-    ] {
+    ];
+    let mut errors = Vec::new();
+    for (name, kind) in candidates {
         let Ok(cc_path) = which::which(name) else {
             continue;
         };
@@ -841,7 +769,8 @@ fn detect_system_cc() -> anyhow::Result<CC> {
     }
 
     if errors.is_empty() {
-        anyhow::bail!("no system C compiler found; tried cl, cc, gcc, clang")
+        let names = candidates.map(|(name, _)| name).join(", ");
+        anyhow::bail!("no system C compiler found; tried {names}")
     }
     anyhow::bail!(
         "failed to resolve system C compiler candidates: {}",
@@ -849,20 +778,8 @@ fn detect_system_cc() -> anyhow::Result<CC> {
     )
 }
 
-fn detect_internal_tcc() -> anyhow::Result<CC> {
-    let cc_path = which::which(&MOON_DIRS.internal_tcc_path).with_context(|| {
-        format!(
-            "internal tcc not found at {}",
-            MOON_DIRS.internal_tcc_path.display()
-        )
-    })?;
-    detect_path_candidate(&cc_path, CCKind::Tcc)
-}
-
-static DETECTED_SYSTEM_CC: std::sync::LazyLock<anyhow::Result<CC>> =
-    std::sync::LazyLock::new(detect_system_cc);
-static DETECTED_INTERNAL_TCC: std::sync::LazyLock<anyhow::Result<CC>> =
-    std::sync::LazyLock::new(detect_internal_tcc);
+static DETECTED_CC_ON_PATH: std::sync::LazyLock<anyhow::Result<CC>> =
+    std::sync::LazyLock::new(detect_cc_on_path);
 
 fn cached_cc(result: &std::sync::LazyLock<anyhow::Result<CC>>) -> anyhow::Result<CC> {
     result
@@ -871,16 +788,8 @@ fn cached_cc(result: &std::sync::LazyLock<anyhow::Result<CC>>) -> anyhow::Result
         .map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
-pub fn try_system_cc() -> anyhow::Result<CC> {
-    cached_cc(&DETECTED_SYSTEM_CC)
-}
-
-pub fn try_internal_tcc() -> anyhow::Result<CC> {
-    cached_cc(&DETECTED_INTERNAL_TCC)
-}
-
-pub fn has_cc_env_override() -> bool {
-    env::var_os(ENV_MOON_CC).is_some()
+pub fn try_cc_on_path() -> anyhow::Result<CC> {
+    cached_cc(&DETECTED_CC_ON_PATH)
 }
 
 fn detected_default_native_toolchain() -> anyhow::Result<Toolchain> {
@@ -891,136 +800,42 @@ fn detected_default_native_toolchain() -> anyhow::Result<Toolchain> {
         }
     }
 
-    try_system_cc().map(Toolchain::from_path_probe)
+    try_cc_on_path().map(Toolchain::from_path_probe)
 }
 
-fn selected_default_native_toolchain(
-    internal_tcc_fallback: Option<&CC>,
-) -> anyhow::Result<Toolchain> {
-    if let Some(env_cc) = ENV_CC.as_ref() {
-        return Ok(Toolchain::from_env_override(env_cc.clone()));
-    }
-    match detected_default_native_toolchain() {
-        Ok(toolchain) => Ok(toolchain),
-        Err(err) => match internal_tcc_fallback {
-            Some(internal_tcc) => Ok(Toolchain::from_path_probe(internal_tcc.clone())),
-            None => Err(err),
-        },
-    }
-}
-
-pub fn default_native_toolchain(internal_tcc_fallback: Option<&CC>) -> anyhow::Result<Toolchain> {
-    resolve_native_toolchain_executables(selected_default_native_toolchain(internal_tcc_fallback)?)
-}
-
+/// Resolve the winning explicit override, or discover a toolchain when none applies.
 pub fn effective_native_toolchain(
-    package_cc: Option<&CC>,
-    internal_tcc_fallback: Option<&CC>,
+    env_cc: Option<&CC>,
+    package_cc: Option<&str>,
 ) -> anyhow::Result<Toolchain> {
-    let selected = if let Some(env_cc) = ENV_CC.as_ref() {
-        Toolchain::from_env_override(env_cc.clone()).with_package_override(package_cc)
+    let (cc, source) = if let Some(cc) = env_cc {
+        (cc.clone(), ToolchainSource::EnvOverride)
     } else if let Some(package_cc) = package_cc {
-        Toolchain::from_package_override(package_cc.clone())
+        (
+            CC::try_from_path(package_cc)?,
+            ToolchainSource::PackageOverride,
+        )
     } else {
-        selected_default_native_toolchain(internal_tcc_fallback)?
+        return resolve_native_toolchain_executables(detected_default_native_toolchain()?);
     };
-    resolve_native_toolchain_executables(selected)
-}
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum OutputType {
-    Object,     // .o or .obj
-    SharedLib,  // .so or .dll or .dylib
-    Executable, // .exe or no extension
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum OptLevel {
-    Speed,
-    Size,
-    Debug,
-    None,
-}
-
-#[derive(Clone, Builder)]
-#[builder(setter(into))]
-pub struct CCConfig {
-    #[builder(default = false)]
-    // indicates -g for gcc-like compilers
-    // we don't set /Zi as it will have concurrency problem
-    // like multiple msvc instances race to write the same .pdb file
-    pub debug_info: bool,
-    // TCC cannot link libmoonbitrun.o
-    pub link_moonbitrun: bool,
-    #[builder(default = false)]
-    // Link libbacktrace.a from the configured MoonBit lib path if it exists.
-    pub link_libbacktrace: bool,
-    // Define MOONBIT_NATIVE_NO_SYS_HEADER
-    // Usually used with TCC
-    // TCC may not be able to handle the system header
-    pub no_sys_header: bool,
-    #[builder(default = OutputType::Object)]
-    pub output_ty: OutputType,
-    #[builder(default = OptLevel::Speed)]
-    pub opt_level: OptLevel,
-    #[builder(default = false)]
-    // Define MOONBIT_ALLOW_STACKTRACE
-    pub allow_stacktrace: bool,
-    #[builder(default = false)]
-    // Define __TINYC__
-    pub define_tinyc_macro: bool,
-    #[builder(default = false)]
-    // Preserve frame pointers for backtrace walkers.
-    pub preserve_frame_pointer: bool,
-    // Define MOONBIT_USE_SHARED_RUNTIME
-    // It's non-op on Linux and MacOS
-    // But on Windows, it will mark runtime function declarations
-    // with extra __declspec(dllimport)
-    // This is needed to use the shared runtime
-    pub define_use_shared_runtime_macro: bool,
-    #[builder(default = false)]
-    // Define MOONBIT_USE_SIMDUTF.
-    pub use_simdutf: bool,
-}
-
-#[derive(Clone, Builder)]
-#[builder(setter(into))]
-pub struct LinkerConfig<P: AsRef<Path>> {
-    #[builder(default = false)]
-    pub link_moonbitrun: bool,
-    #[builder(default = false)]
-    // Link libbacktrace.a from the configured MoonBit lib path if it exists.
-    pub link_libbacktrace: bool,
-    #[builder(default = OutputType::Executable)]
-    pub output_ty: OutputType,
-    #[builder(default = None)]
-    // This is the parent directory to the shared runtime library
-    pub link_shared_runtime: Option<P>,
-}
-
-#[derive(Clone, Builder)]
-#[builder(setter(into))]
-pub struct ArchiverConfig {
-    #[builder(default = false)]
-    pub archive_moonbitrun: bool,
-}
-
-/// Resolve the C compiler to use from global state
-pub fn resolve_cc(cc: &CC, user_cc: Option<&CC>) -> CC {
-    if ENV_CC.is_some() && user_cc.is_some() {
-        eprintln!(
-            "{}: Both MOON_CC environment variable and user-specified CC are provided. \
-            MOON_CC takes precedence.",
-            "Warning".yellow().bold(),
-        );
-    }
-    ENV_CC
-        .clone()
-        .unwrap_or_else(|| user_cc.cloned().unwrap_or_else(|| cc.clone()))
+    let toolchain = match cc {
+        #[cfg(windows)]
+        cc if cc.uses_msvc_cli() && !is_path_like_tool(&cc.cc_path) => {
+            resolve_requested_msvc_toolchain(cc, source)?
+        }
+        cc => Toolchain {
+            cc,
+            source,
+            msvc_environment: None,
+            cc_wrapper: None,
+        },
+    };
+    resolve_native_toolchain_executables(toolchain)
 }
 
 // Struct to hold path configuration for commands
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct CompilerPaths {
     pub include_path: String,
     pub lib_path: String,
@@ -1039,774 +854,24 @@ impl CompilerPaths {
         let simdutf = Path::new(&self.lib_path).join("simdutf.o");
         (moonbit_simdutf.exists() && simdutf.exists()).then_some([moonbit_simdutf, simdutf])
     }
-}
 
-// Helper functions for archiver command building
-fn add_archiver_flags(cc: &CC, buf: &mut Vec<String>, dest: &str) {
-    match cc.ar_kind {
-        ARKind::MsvcLib => {
-            buf.push("/nologo".to_string());
-            buf.push(format!("/Out:{dest}"));
+    /// Select the allocator support object using the toolchain's host/ABI policy.
+    pub fn moonbitrun_object(&self, cc: &CC, allocator: NativeAllocator) -> Option<PathBuf> {
+        allocator
+            .should_link_moonbitrun(cc)
+            .then(|| Path::new(&self.lib_path).join("libmoonbitrun.o"))
+    }
+
+    /// Observe the optional host-only backtrace archive when a link requests it.
+    pub fn libbacktrace_path(&self, cc: &CC) -> Option<PathBuf> {
+        if !cc.targets_host() {
+            return None;
         }
-        ARKind::AppleLibtool => {
-            buf.push("-static".to_string());
-            buf.push("-o".to_string());
-            buf.push(dest.to_string());
-        }
-        ARKind::GnuAr | ARKind::LlvmAr => {
-            buf.push("-r".to_string());
-            buf.push("-c".to_string());
-            buf.push("-s".to_string());
-            buf.push(dest.to_string());
-        }
-        ARKind::TccAr => {
-            // tcc doesn't have a separate archiver command.
-            buf.push("-ar".to_string());
-            buf.push("rcs".to_string());
-            buf.push(dest.to_string());
-        }
+        let path = Path::new(&self.lib_path).join("libbacktrace.a");
+        path.exists().then_some(path)
     }
 }
 
-// Archiver compiler-specific handling for moonbitrun
-fn add_archiver_moonbitrun_with_warnings(
-    cc: &CC,
-    buf: &mut Vec<String>,
-    config: &ArchiverConfig,
-    paths: &CompilerPaths,
-) {
-    if cc.is_libmoonbitrun_o_available() && config.archive_moonbitrun {
-        if cc.is_tcc() {
-            eprintln!(
-                "{}: Cannot archive libmoonbitrun.o when using tcc",
-                "Warning".yellow().bold(),
-            );
-        } else {
-            buf.push(
-                Path::new(&paths.lib_path)
-                    .join("libmoonbitrun.o")
-                    .display()
-                    .to_string(),
-            );
-        }
-    }
-}
-
-pub fn make_archiver_command<S>(
-    cc: CC,
-    user_cc: Option<CC>,
-    config: ArchiverConfig,
-    src: &[S],
-    dest: &str,
-) -> Vec<String>
-where
-    S: AsRef<str>,
-{
-    let resolved_cc = resolve_cc(&cc, user_cc.as_ref());
-    let paths = CompilerPaths::from_moon_dirs();
-    make_archiver_command_resolved(resolved_cc, config, src, dest, &paths)
-}
-
-pub fn make_archiver_command_resolved<S>(
-    cc: CC,
-    config: ArchiverConfig,
-    src: &[S],
-    dest: &str,
-    paths: &CompilerPaths,
-) -> Vec<String>
-where
-    S: AsRef<str>,
-{
-    let mut buf = vec![cc.ar_path.clone()];
-
-    add_archiver_flags(&cc, &mut buf, dest);
-    add_archiver_moonbitrun_with_warnings(&cc, &mut buf, &config, paths);
-    buf.extend(src.iter().map(|s| s.as_ref().to_string()));
-
-    buf
-}
-
-// Helper functions for linker command building
-fn add_linker_output_flags(
-    cc: &CC,
-    buf: &mut Vec<String>,
-    config: &LinkerConfig<impl AsRef<Path>>,
-    dest: &str,
-) {
-    if cc.is_msvc() {
-        match config.output_ty {
-            OutputType::SharedLib | OutputType::Executable => {
-                // /F(executable)
-                buf.push(format!("/Fe{dest}"));
-            }
-            _ => panic!("Linker only supports shared lib, executable and static lib"),
-        }
-    } else if cc.is_gcc_like() {
-        buf.push("-o".to_string());
-        buf.push(dest.to_string());
-    }
-}
-
-fn add_linker_library_paths<P: AsRef<Path>>(
-    cc: &CC,
-    buf: &mut Vec<String>,
-    config: &LinkerConfig<P>,
-    lpath: &str,
-) {
-    if cc.is_tcc() {
-        add_tcc_macos_sdk_library_path(buf);
-        buf.push(format!("-L{lpath}"));
-    }
-    if cc.is_gcc_like()
-        && let Some(dyn_lib_path) = config.link_shared_runtime.as_ref()
-    {
-        buf.push(format!("-L{}", dyn_lib_path.as_ref().display()));
-    }
-}
-
-fn add_linker_intermediate_dir_flags(cc: &CC, buf: &mut Vec<String>, dest_dir: &str) {
-    // MSVC may throw intermediate files into current directory
-    // Explicitly set the output directory of these files
-    if cc.is_msvc() {
-        // /F(object)
-        buf.push(format!("/Fo{dest_dir}\\"));
-    }
-}
-
-fn add_linker_shared_lib_flags(
-    cc: &CC,
-    buf: &mut Vec<String>,
-    config: &LinkerConfig<impl AsRef<Path>>,
-) {
-    if config.output_ty == OutputType::SharedLib {
-        if cc.is_msvc() {
-            buf.push("/LD".to_string());
-        } else if cc.is_gcc_like() {
-            buf.push("-shared".to_string());
-            buf.push("-fPIC".to_string());
-        }
-    }
-}
-
-// Linker compiler-specific flags
-fn add_linker_msvc_specific_flags(cc: &CC, buf: &mut Vec<String>) {
-    if cc.is_msvc() {
-        buf.push("/nologo".to_string());
-    }
-}
-
-// Linker compiler-specific handling for moonbitrun
-fn add_linker_moonbitrun_with_warnings(
-    cc: &CC,
-    buf: &mut Vec<String>,
-    config: &LinkerConfig<impl AsRef<Path>>,
-    lpath: &str,
-) {
-    if config.link_moonbitrun && cc.is_libmoonbitrun_o_available() {
-        if cc.is_tcc() {
-            eprintln!(
-                "{}: Cannot link libmoonbitrun.o when using tcc",
-                "Warning".yellow().bold(),
-            );
-        } else {
-            buf.push(
-                Path::new(lpath)
-                    .join("libmoonbitrun.o")
-                    .display()
-                    .to_string(),
-            );
-        }
-    }
-}
-
-fn add_linker_common_libraries<P: AsRef<Path>>(
-    cc: &CC,
-    buf: &mut Vec<String>,
-    config: &LinkerConfig<P>,
-) {
-    if cc.is_gcc_like() {
-        if cc.should_link_libm() {
-            buf.push("-lm".to_string());
-        }
-        if let Some(dyn_lib_path) = config.link_shared_runtime.as_ref() {
-            buf.push("-lruntime".to_string());
-            buf.push(format!("-Wl,-rpath,{}", dyn_lib_path.as_ref().display()));
-        }
-    }
-}
-
-fn add_linker_msvc_runtime<P: AsRef<Path>>(
-    cc: &CC,
-    buf: &mut Vec<String>,
-    config: &LinkerConfig<P>,
-    lpath: &str,
-) {
-    if cc.is_msvc() {
-        if let Some(dyn_lib_path) = config.link_shared_runtime.as_ref() {
-            buf.push(
-                dyn_lib_path
-                    .as_ref()
-                    .join("libruntime.lib")
-                    .display()
-                    .to_string(),
-            );
-        }
-        buf.push("/link".to_string());
-        buf.push(format!("/LIBPATH:{lpath}"));
-    }
-}
-
-pub fn make_linker_command<S, P>(
-    cc: CC,
-    user_cc: Option<CC>,
-    config: LinkerConfig<P>,
-    user_link_flags: &[S],
-    src: &[S],
-    dest_dir: &str,
-    dest: &str,
-) -> Vec<String>
-where
-    S: AsRef<str>,
-    P: AsRef<Path>,
-{
-    let resolved_cc = resolve_cc(&cc, user_cc.as_ref());
-    let lib_path = &MOON_DIRS.moon_lib_path.display().to_string();
-    make_linker_command_resolved(
-        resolved_cc,
-        config,
-        user_link_flags,
-        src,
-        dest_dir,
-        dest,
-        lib_path,
-    )
-}
-
-pub fn make_linker_command_resolved<S, P>(
-    cc: CC,
-    config: LinkerConfig<P>,
-    user_link_flags: &[S],
-    src: &[S],
-    dest_dir: &str,
-    dest: &str,
-    lpath: &str,
-) -> Vec<String>
-where
-    S: AsRef<str>,
-    P: AsRef<Path>,
-{
-    let mut buf = vec![cc.cc_path.clone()];
-    add_linker_output_flags(&cc, &mut buf, &config, dest);
-    add_linker_library_paths(&cc, &mut buf, &config, lpath);
-    add_linker_intermediate_dir_flags(&cc, &mut buf, dest_dir);
-    add_linker_shared_lib_flags(&cc, &mut buf, &config);
-
-    // Linker compiler-specific flags
-    add_linker_msvc_specific_flags(&cc, &mut buf);
-
-    add_linker_moonbitrun_with_warnings(&cc, &mut buf, &config, lpath);
-
-    buf.extend(src.iter().map(|s| s.as_ref().to_string()));
-
-    add_linker_common_libraries(&cc, &mut buf, &config);
-    add_linker_msvc_runtime(&cc, &mut buf, &config, lpath);
-
-    buf.extend(user_link_flags.iter().map(|s| s.as_ref().to_string()));
-    if config.link_libbacktrace {
-        let libbacktrace_path = Path::new(lpath).join("libbacktrace.a");
-        if libbacktrace_path.exists() {
-            buf.push(libbacktrace_path.display().to_string());
-        }
-    }
-
-    buf
-}
-
-// Helper functions for CC command building
-fn add_cc_output_flags(cc: &CC, buf: &mut Vec<String>, config: &CCConfig, dest: Option<&str>) {
-    let Some(dest) = dest else {
-        return;
-    };
-    if cc.is_msvc() {
-        match config.output_ty {
-            OutputType::Object => {
-                buf.push(format!("/Fo{dest}"));
-            }
-            OutputType::SharedLib | OutputType::Executable => {
-                buf.push(format!("/Fe{dest}"));
-            }
-        }
-    } else if cc.is_gcc_like() {
-        buf.push("-o".to_string());
-        buf.push(dest.to_string());
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn resolve_apple_libtool_path() -> Option<PathBuf> {
-    let output = Command::new("xcrun")
-        .args(["--find", "libtool"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-
-    let libtool = String::from_utf8_lossy(&output.stdout);
-    let libtool = PathBuf::from(libtool.lines().next()?.trim());
-    libtool.is_file().then_some(libtool)
-}
-
-#[cfg(target_os = "macos")]
-fn resolve_macos_sdk_lib_path() -> Option<PathBuf> {
-    let output = Command::new("xcrun")
-        .args(["--sdk", "macosx", "--show-sdk-path"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-
-    let sdk_root = String::from_utf8_lossy(&output.stdout);
-    let sdk_root = sdk_root.lines().next()?.trim();
-    if sdk_root.is_empty() {
-        return None;
-    }
-
-    let sdk_lib_path = Path::new(sdk_root).join("usr").join("lib");
-    sdk_lib_path.is_dir().then_some(sdk_lib_path)
-}
-
-#[cfg(target_os = "macos")]
-static MACOS_SDK_LIB_PATH: std::sync::LazyLock<Option<PathBuf>> =
-    std::sync::LazyLock::new(resolve_macos_sdk_lib_path);
-
-#[cfg(target_os = "macos")]
-fn add_tcc_macos_sdk_library_path(buf: &mut Vec<String>) {
-    if let Some(sdk_lib_path) = MACOS_SDK_LIB_PATH.as_ref() {
-        buf.push(format!("-L{}", sdk_lib_path.display()));
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn add_tcc_macos_sdk_library_path(_buf: &mut Vec<String>) {}
-
-fn add_cc_include_and_lib_paths(cc: &CC, buf: &mut Vec<String>, ipath: &str, lpath: &str) {
-    if cc.is_msvc() {
-        buf.push(format!("/I{ipath}"));
-    } else if cc.is_tcc() {
-        buf.push(format!("-I{ipath}"));
-        add_tcc_macos_sdk_library_path(buf);
-        buf.push(format!("-L{lpath}"));
-    } else if cc.is_gcc_like() {
-        buf.push(format!("-I{ipath}"));
-    }
-}
-
-fn add_cc_intermediate_dir_flags(
-    cc: &CC,
-    buf: &mut Vec<String>,
-    config: &CCConfig,
-    dest_dir: &str,
-) {
-    // MSVC may throw intermediate files into current directory
-    // Explicitly set the output directory of these files
-    if cc.is_msvc() && config.output_ty != OutputType::Object {
-        buf.push(format!("/Fo{dest_dir}\\"));
-    }
-}
-
-fn add_cc_debug_flags(cc: &CC, buf: &mut Vec<String>, config: &CCConfig) {
-    if config.debug_info {
-        if cc.is_gcc_like() {
-            buf.push("-g".to_string());
-        } else if cc.is_msvc() {
-            buf.push("/Z7".to_string());
-        }
-    }
-}
-
-fn add_cc_shared_lib_flags(cc: &CC, buf: &mut Vec<String>, config: &CCConfig) {
-    if config.output_ty == OutputType::SharedLib {
-        if cc.is_msvc() {
-            buf.push("/LD".to_string());
-        } else if cc.is_gcc_like() {
-            buf.push("-shared".to_string());
-            buf.push("-fPIC".to_string());
-        }
-    }
-}
-
-fn add_cc_compile_only_flags(cc: &CC, buf: &mut Vec<String>, config: &CCConfig) {
-    if config.output_ty == OutputType::Object {
-        if cc.is_msvc() {
-            buf.push("/c".to_string());
-        } else if cc.is_gcc_like() {
-            buf.push("-c".to_string());
-        }
-    }
-}
-
-// Compiler-specific flags grouped together
-fn add_cc_msvc_specific_flags(cc: &CC, buf: &mut Vec<String>, has_user_flags: bool) {
-    if !cc.is_msvc() {
-        return;
-    }
-
-    // MSVC-specific misc options
-    if !has_user_flags {
-        buf.push("/utf-8".to_string());
-        buf.push("/wd4819".to_string());
-    }
-    buf.push("/nologo".to_string());
-}
-
-fn add_cc_msvc_runtime_flags(cc: &CC, toolchain: Option<&Toolchain>, buf: &mut Vec<String>) {
-    if cc.is_msvc()
-        && let Some(crt) = toolchain.and_then(Toolchain::msvc_crt_policy)
-    {
-        buf.push(crt.compiler_flag().to_string());
-    }
-}
-
-fn add_cc_gcc_like_specific_flags(cc: &CC, buf: &mut Vec<String>) {
-    // the below flags are needed, ref: https://github.com/moonbitlang/core/issues/1594#issuecomment-2649652455
-    if cc.is_full_featured_gcc_like() {
-        buf.push("-fwrapv".to_string());
-        buf.push("-fno-strict-aliasing".to_string());
-        // Apple clang is usually detected as SystemCC on macOS.
-        if matches!(cc.cc_kind, CCKind::Clang)
-            || (cfg!(target_os = "macos") && matches!(cc.cc_kind, CCKind::SystemCC))
-        {
-            buf.push("-Wno-unused-value".to_string());
-        }
-    }
-}
-
-fn add_cc_tcc_specific_flags(cc: &CC, buf: &mut Vec<String>, config: &CCConfig) {
-    if !cc.is_tcc() {
-        return;
-    }
-
-    if config.no_sys_header {
-        buf.push("-DMOONBIT_NATIVE_NO_SYS_HEADER".to_string());
-    } else {
-        eprintln!(
-            "{}: Use tcc without set MOONBIT_NATIVE_NO_SYS_HEADER.",
-            "Warning".yellow().bold(),
-        );
-    }
-}
-
-fn add_cc_optimization_flags(
-    cc: &CC,
-    buf: &mut Vec<String>,
-    config: &CCConfig,
-    has_user_flags: bool,
-) {
-    if !has_user_flags {
-        match config.opt_level {
-            OptLevel::Speed => {
-                if cc.is_msvc() {
-                    buf.push("/O2".to_string());
-                } else if cc.is_full_featured_gcc_like() {
-                    buf.push("-O2".to_string());
-                }
-            }
-            OptLevel::Size => {
-                if cc.is_msvc() {
-                    buf.push("/Os".to_string());
-                } else if cc.is_full_featured_gcc_like() {
-                    buf.push("-Os".to_string());
-                }
-            }
-            OptLevel::Debug => {
-                if cc.is_msvc() {
-                    buf.push("/Od".to_string());
-                } else if cc.is_full_featured_gcc_like() {
-                    buf.push("-Og".to_string());
-                }
-            }
-            OptLevel::None => {
-                if cc.is_msvc() {
-                    buf.push("/Od".to_string());
-                } else if cc.is_full_featured_gcc_like() {
-                    buf.push("-O0".to_string());
-                }
-            }
-        }
-    }
-}
-
-fn add_cc_build_system_flags(cc: &CC, buf: &mut Vec<String>, config: &CCConfig) {
-    if cc.is_msvc() {
-        if config.allow_stacktrace {
-            buf.push("/DMOONBIT_ALLOW_STACKTRACE".to_string());
-        }
-        if config.define_tinyc_macro {
-            buf.push("/D__TINYC__".to_string());
-        }
-    } else if cc.is_gcc_like() {
-        if config.allow_stacktrace {
-            buf.push("-DMOONBIT_ALLOW_STACKTRACE".to_string());
-        }
-        if config.define_tinyc_macro {
-            buf.push("-D__TINYC__".to_string());
-        }
-    }
-
-    if config.preserve_frame_pointer && cc.is_full_featured_gcc_like() {
-        buf.push("-fno-omit-frame-pointer".to_string());
-    }
-}
-
-fn add_cc_shared_runtime_flags(cc: &CC, buf: &mut Vec<String>, config: &CCConfig) {
-    // always set this even if user cc flags are set
-    // user cannot easily know when we use shared runtime
-    if config.define_use_shared_runtime_macro {
-        if cc.is_msvc() {
-            buf.push("/DMOONBIT_USE_SHARED_RUNTIME".to_string());
-        } else if cc.is_gcc_like() {
-            buf.push("-fPIC".to_string());
-            buf.push("-DMOONBIT_USE_SHARED_RUNTIME".to_string());
-        }
-    }
-}
-
-fn add_cc_simdutf_flags(cc: &CC, buf: &mut Vec<String>, config: &CCConfig) {
-    if !config.use_simdutf {
-        return;
-    }
-
-    if cc.is_msvc() {
-        buf.push("/DMOONBIT_USE_SIMDUTF".to_string());
-    } else if cc.is_gcc_like() {
-        buf.push("-DMOONBIT_USE_SIMDUTF".to_string());
-    }
-}
-
-// CC compiler-specific handling for moonbitrun
-fn add_cc_moonbitrun_with_warnings(
-    cc: &CC,
-    buf: &mut Vec<String>,
-    config: &CCConfig,
-    paths: &CompilerPaths,
-) {
-    if config.output_ty != OutputType::Object
-        && config.link_moonbitrun
-        && cc.is_libmoonbitrun_o_available()
-    {
-        if cc.is_tcc() {
-            eprintln!(
-                "{}: Cannot link libmoonbitrun.o when using tcc",
-                "Warning".yellow().bold(),
-            );
-        } else {
-            buf.push(
-                Path::new(&paths.lib_path)
-                    .join("libmoonbitrun.o")
-                    .display()
-                    .to_string(),
-            );
-        }
-    }
-}
-
-fn add_cc_common_libraries(cc: &CC, buf: &mut Vec<String>, config: &CCConfig) {
-    if cc.should_link_libm() && config.output_ty != OutputType::Object {
-        buf.push("-lm".to_string());
-    }
-}
-
-fn add_cc_msvc_linker_flags(cc: &CC, buf: &mut Vec<String>, config: &CCConfig, lpath: &str) {
-    if cc.is_msvc() && config.output_ty != OutputType::Object {
-        buf.push("/link".to_string());
-        buf.push(format!("/LIBPATH:{lpath}"));
-    }
-}
-
-pub fn make_cc_command<S>(
-    cc: CC,
-    user_cc: Option<CC>,
-    config: CCConfig,
-    cc_flags: &[S],
-    src: impl IntoIterator<Item = impl Into<String>>,
-    intermediate_dir: &str,
-    dest: &str,
-) -> Vec<String>
-where
-    S: AsRef<str>,
-{
-    let resolved_cc = resolve_cc(&cc, user_cc.as_ref());
-    let paths = CompilerPaths::from_moon_dirs();
-    make_cc_command_resolved(
-        resolved_cc,
-        config,
-        cc_flags,
-        src,
-        intermediate_dir,
-        Some(dest),
-        &paths,
-    )
-}
-
-/// Build a C compiler command after the caller has already selected the exact
-/// compiler and MoonBit include/lib paths.
-///
-/// Use this when there are no extra link-only flags. It still may produce a
-/// link command when `config.output_ty` is `Executable` or `SharedLib`; the
-/// name only means there is no separate `user_link_flags` input.
-pub fn make_cc_command_resolved<S>(
-    cc: CC,
-    config: CCConfig,
-    cc_flags: &[S],
-    src: impl IntoIterator<Item = impl Into<String>>,
-    intermediate_dir: &str,
-    dest: Option<&str>,
-    paths: &CompilerPaths,
-) -> Vec<String>
-where
-    S: AsRef<str>,
-{
-    make_cc_command_resolved_with_link_flags(
-        cc,
-        config,
-        cc_flags,
-        &[] as &[&str],
-        src,
-        intermediate_dir,
-        dest,
-        paths,
-    )
-}
-
-/// Build a C compiler-driver command with separate compile and link flag inputs.
-///
-/// `resolved` means this function does not consult `MOON_CC`, package CC
-/// overrides, or global `MOON_HOME` paths. Callers pass the effective `CC` and
-/// `CompilerPaths` decided by build planning/lowering.
-///
-/// `cc_flags` are compile-driver flags. Non-empty C flags are treated as user
-/// overrides and suppress default optimization flags. `user_link_flags` are
-/// appended only for the link step and do not suppress compiler defaults.
-#[allow(clippy::too_many_arguments)]
-pub fn make_cc_command_resolved_with_link_flags<S, L>(
-    cc: CC,
-    config: CCConfig,
-    cc_flags: &[S],
-    user_link_flags: &[L],
-    src: impl IntoIterator<Item = impl Into<String>>,
-    intermediate_dir: &str,
-    dest: Option<&str>,
-    paths: &CompilerPaths,
-) -> Vec<String>
-where
-    S: AsRef<str>,
-    L: AsRef<str>,
-{
-    make_cc_command_resolved_with_link_flags_and_toolchain(
-        None,
-        cc,
-        config,
-        cc_flags,
-        user_link_flags,
-        src,
-        intermediate_dir,
-        dest,
-        paths,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn make_cc_command_resolved_for_toolchain<S, L>(
-    toolchain: &Toolchain,
-    config: CCConfig,
-    cc_flags: &[S],
-    user_link_flags: &[L],
-    src: impl IntoIterator<Item = impl Into<String>>,
-    intermediate_dir: &str,
-    dest: Option<&str>,
-    paths: &CompilerPaths,
-) -> Vec<String>
-where
-    S: AsRef<str>,
-    L: AsRef<str>,
-{
-    make_cc_command_resolved_with_link_flags_and_toolchain(
-        Some(toolchain),
-        toolchain.cc().clone(),
-        config,
-        cc_flags,
-        user_link_flags,
-        src,
-        intermediate_dir,
-        dest,
-        paths,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn make_cc_command_resolved_with_link_flags_and_toolchain<S, L>(
-    toolchain: Option<&Toolchain>,
-    cc: CC,
-    config: CCConfig,
-    cc_flags: &[S],
-    user_link_flags: &[L],
-    src: impl IntoIterator<Item = impl Into<String>>,
-    intermediate_dir: &str,
-    dest: Option<&str>,
-    paths: &CompilerPaths,
-) -> Vec<String>
-where
-    S: AsRef<str>,
-    L: AsRef<str>,
-{
-    let mut buf = vec![
-        toolchain
-            .map(Toolchain::cc_command_path)
-            .unwrap_or_else(|| cc.cc_path.clone()),
-    ];
-
-    // If user C flags are set, we only set necessary flags
-    // that are tightly coupled with the paths and output types
-    // as user cannot easily specify them in the configuration file
-    // Link-only flags should not affect compiler defaults.
-    let has_user_flags = !cc_flags.is_empty();
-
-    add_cc_output_flags(&cc, &mut buf, &config, dest);
-    add_cc_include_and_lib_paths(&cc, &mut buf, &paths.include_path, &paths.lib_path);
-    add_cc_intermediate_dir_flags(&cc, &mut buf, &config, intermediate_dir);
-    add_cc_debug_flags(&cc, &mut buf, &config);
-    add_cc_shared_lib_flags(&cc, &mut buf, &config);
-    add_cc_compile_only_flags(&cc, &mut buf, &config);
-
-    // Compiler-specific flags
-    add_cc_msvc_specific_flags(&cc, &mut buf, has_user_flags);
-    add_cc_gcc_like_specific_flags(&cc, &mut buf);
-    add_cc_tcc_specific_flags(&cc, &mut buf, &config);
-
-    add_cc_optimization_flags(&cc, &mut buf, &config, has_user_flags);
-    add_cc_build_system_flags(&cc, &mut buf, &config);
-    add_cc_shared_runtime_flags(&cc, &mut buf, &config);
-    add_cc_simdutf_flags(&cc, &mut buf, &config);
-    add_cc_moonbitrun_with_warnings(&cc, &mut buf, &config, paths);
-
-    buf.extend(src.into_iter().map(|s| s.into()));
-
-    add_cc_common_libraries(&cc, &mut buf, &config);
-    buf.extend(cc_flags.iter().map(|s| s.as_ref().to_string()));
-    add_cc_msvc_runtime_flags(&cc, toolchain, &mut buf);
-    buf.extend(user_link_flags.iter().map(|s| s.as_ref().to_string()));
-    if config.link_libbacktrace && config.output_ty != OutputType::Object {
-        let libbacktrace_path = Path::new(&paths.lib_path).join("libbacktrace.a");
-        if libbacktrace_path.exists() {
-            buf.push(libbacktrace_path.display().to_string());
-        }
-    }
-    add_cc_msvc_linker_flags(&cc, &mut buf, &config, &paths.lib_path);
-
-    buf
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1823,6 +888,15 @@ mod tests {
         }
     }
 
+    /// A target triple that names the machine running the tests.
+    fn host_triple() -> String {
+        let os = match env::consts::OS {
+            "macos" => "apple-darwin",
+            os => os,
+        };
+        format!("{}-unknown-{os}", env::consts::ARCH)
+    }
+
     fn fake_cc(kind: CCKind, target_triple: Option<&str>) -> CC {
         CC {
             cc_kind: kind,
@@ -1834,20 +908,42 @@ mod tests {
         }
     }
 
-    fn executable_cc_config() -> CCConfig {
-        CCConfig {
-            debug_info: false,
-            link_moonbitrun: false,
-            link_libbacktrace: false,
-            no_sys_header: false,
-            output_ty: OutputType::Executable,
-            opt_level: OptLevel::Speed,
-            allow_stacktrace: false,
-            define_tinyc_macro: false,
-            preserve_frame_pointer: false,
-            define_use_shared_runtime_macro: false,
-            use_simdutf: false,
+    #[test]
+    fn archive_membership_fingerprint_is_limited_to_update_style_archivers() {
+        let mut cc = fake_cc(CCKind::SystemCC, None);
+
+        for ar_kind in [ARKind::GnuAr, ARKind::LlvmAr, ARKind::TccAr] {
+            cc.ar_kind = ar_kind;
+            assert!(cc.archiver_updates_existing_archive());
         }
+        for ar_kind in [ARKind::AppleLibtool, ARKind::MsvcLib] {
+            cc.ar_kind = ar_kind;
+            assert!(!cc.archiver_updates_existing_archive());
+        }
+    }
+
+    #[test]
+    fn native_allocator_parses_environment_values() {
+        assert_eq!(
+            NativeAllocator::parse("mimalloc").unwrap(),
+            NativeAllocator::Mimalloc
+        );
+        assert_eq!(
+            NativeAllocator::parse("system").unwrap(),
+            NativeAllocator::System
+        );
+        assert!(NativeAllocator::parse("malloc").is_err());
+    }
+
+    #[test]
+    fn explicit_mimalloc_rejects_toolchains_without_support_object() {
+        let msvc = fake_cc(CCKind::Msvc, Some("x86_64-pc-windows-msvc"));
+        let tcc = fake_cc(CCKind::Tcc, None);
+
+        assert!(NativeAllocator::Mimalloc.validate_for_cc(&msvc).is_err());
+        assert!(NativeAllocator::Mimalloc.validate_for_cc(&tcc).is_err());
+        assert!(NativeAllocator::System.validate_for_cc(&msvc).is_ok());
+        assert!(NativeAllocator::Default.validate_for_cc(&tcc).is_ok());
     }
 
     #[test]
@@ -1861,20 +957,29 @@ mod tests {
     #[test]
     fn detects_msvc_target_triple() {
         assert!(fake_cc(CCKind::Clang, Some("x86_64-pc-windows-msvc")).targets_msvc());
+        assert!(fake_cc(CCKind::Clang, Some("x86_64-pc-windows-msvc19.43")).targets_msvc());
+        assert!(fake_cc(CCKind::Clang, Some("x86_64-windows-msvc")).targets_msvc());
+        assert!(!fake_cc(CCKind::Clang, Some("x86_64-msvc-windows-gnu")).targets_msvc());
         assert!(fake_cc(CCKind::Gcc, Some("aarch64-pc-windows-msvc")).targets_msvc());
         assert!(!fake_cc(CCKind::Gcc, Some("x86_64-w64-windows-gnu")).targets_msvc());
         assert!(!fake_cc(CCKind::Gcc, None).targets_msvc());
     }
 
     #[test]
-    fn explicit_archiver_names_follow_the_target_abi() {
-        assert_eq!(
-            CC::classify_gcc_like_archiver(
-                "C:/LLVM/bin/llvm-lib.exe",
-                Some("x86_64-pc-windows-msvc")
-            ),
-            ARKind::MsvcLib
-        );
+    fn explicit_archiver_names_select_the_matching_cli() {
+        for target in [
+            None,
+            Some("x86_64-pc-windows-msvc"),
+            Some("aarch64-pc-windows-msvc"),
+        ] {
+            for archiver in ["lib", "LIB.ExE", "llvm-lib", "C:/LLVM/bin/LLVM-LIB.exe"] {
+                assert_eq!(
+                    CC::classify_gcc_like_archiver(archiver, target),
+                    ARKind::MsvcLib,
+                    "archiver: {archiver}, target: {target:?}"
+                );
+            }
+        }
         assert_eq!(
             CC::classify_gcc_like_archiver(
                 "/Applications/Xcode.app/usr/bin/libtool",
@@ -1910,19 +1015,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_msvc_compatibility_rejects_gnu_toolchains() {
-        assert!(ensure_windows_msvc_compatible(&fake_cc(CCKind::Msvc, None)).is_ok());
-        assert!(
-            ensure_windows_msvc_compatible(&fake_cc(CCKind::Clang, Some("x86_64-pc-windows-msvc")))
-                .is_err()
-        );
-        assert!(
-            ensure_windows_msvc_compatible(&fake_cc(CCKind::Gcc, Some("x86_64-w64-windows-gnu")))
-                .is_err()
-        );
-    }
-
-    #[test]
     fn toolchain_detects_msvc_abi_and_crt_policy() {
         let mut cc = fake_cc(CCKind::Msvc, None);
         cc.cc_path = "cl.exe".to_string();
@@ -1933,27 +1025,34 @@ mod tests {
 
         assert_eq!(toolchain.abi_family(), NativeAbiFamily::Msvc);
         assert!(toolchain.uses_msvc_abi());
-        assert!(toolchain.uses_msvc_driver());
+        assert!(toolchain.uses_msvc_cli());
         assert_eq!(toolchain.msvc_crt_policy(), Some(MsvcCrtPolicy::StaticMt));
-        assert_eq!(
-            toolchain
-                .msvc_crt_policy()
-                .expect("MSVC toolchain has CRT policy")
-                .compiler_flag(),
-            WINDOWS_MSVC_STATIC_RUNTIME_FLAG
-        );
     }
 
     #[test]
-    fn toolchain_tracks_msvc_abi_without_cl_driver_crt_policy() {
+    fn msvc_abi_uses_static_crt_with_plain_clang() {
         let toolchain =
             Toolchain::from_path_probe(fake_cc(CCKind::Clang, Some("x86_64-pc-windows-msvc")));
 
         assert_eq!(toolchain.abi_family(), NativeAbiFamily::Msvc);
         assert!(toolchain.uses_msvc_abi());
-        assert!(!toolchain.uses_msvc_driver());
-        assert!(toolchain.uses_msvc_link_library_names());
-        assert_eq!(toolchain.msvc_crt_policy(), None);
+        assert!(!toolchain.uses_msvc_cli());
+        assert_eq!(toolchain.msvc_crt_policy(), Some(MsvcCrtPolicy::StaticMt));
+    }
+
+    #[test]
+    fn compiler_wrapper_does_not_override_toolchain_selection() {
+        let toolchain = Toolchain::from_path_probe(fake_cc(CCKind::Clang, None));
+        let wrapped = toolchain
+            .clone()
+            .with_cc_wrapper(PathBuf::from("/tools/ccache"));
+        assert_eq!(wrapped.source(), toolchain.source());
+        assert_eq!(wrapped.cc().cc_path, toolchain.cc().cc_path);
+        assert_eq!(wrapped.cc().ar_path, toolchain.cc().ar_path);
+        assert_eq!(
+            wrapped.cc().is_libmoonbitrun_o_available(),
+            toolchain.cc().is_libmoonbitrun_o_available()
+        );
     }
 
     #[test]
@@ -2042,99 +1141,58 @@ mod tests {
     }
 
     #[test]
-    fn windows_msvc_package_override_preserves_env_override_precedence() {
-        let fixture = native_toolchain_fixture();
-        let compiler = fixture.join("env/env-cl.exe");
-        let archiver = fixture.join("env/env-lib.exe");
-
-        let mut env_cc = fake_cc(CCKind::Msvc, None);
-        env_cc.cc_path = compiler.display().to_string();
-        env_cc.ar_kind = ARKind::MsvcLib;
-        env_cc.ar_path = archiver.display().to_string();
-        env_cc.is_env_override = true;
-        let resolved =
-            Toolchain::from_env_override(env_cc).with_msvc_environment(MsvcEnvironment {
-                command_env: vec![("INCLUDE".to_string(), "env/include".to_string())],
-            });
-        let mut package_cc = fake_cc(CCKind::Clang, Some("x86_64-pc-windows-msvc"));
-        package_cc.cc_path = "clang.exe".to_string();
-
-        let toolchain = windows_msvc_toolchain_with_package_override(resolved, Some(&package_cc))
-            .expect("MOON_CC-style source should ignore package cc");
-
-        assert_eq!(toolchain.source(), ToolchainSource::EnvOverride);
-        assert_eq!(Path::new(&toolchain.cc().cc_path), compiler);
-        assert_eq!(Path::new(&toolchain.cc().ar_path), archiver);
-        assert_eq!(
-            toolchain
-                .msvc_environment()
-                .expect("env toolchain keeps MSVC environment")
-                .command_env(),
-            &[("INCLUDE".to_string(), "env/include".to_string())]
-        );
+    fn compiler_selection_applies_precedence_before_parsing_package_override() {
+        for compiler in [
+            native_toolchain_fixture().join("custom/bin/cl.exe"),
+            native_toolchain_fixture()
+                .join("bin")
+                .join(test_executable_name("fake-gcc")),
+        ] {
+            let env = CC {
+                is_env_override: true,
+                ..CC::try_from_path(compiler.to_str().unwrap()).unwrap()
+            };
+            let toolchain = effective_native_toolchain(Some(&env), Some("")).unwrap();
+            assert_eq!(Path::new(&toolchain.cc().cc_path), compiler);
+            assert_eq!(toolchain.source(), ToolchainSource::EnvOverride);
+        }
     }
 
     #[test]
-    fn bare_windows_msvc_package_override_uses_discovered_tool_paths() {
+    fn path_like_msvc_request_does_not_require_discovery() {
         let fixture = native_toolchain_fixture();
-        let compiler = fixture.join("msvc/bin/cl.exe");
-        let archiver = fixture.join("msvc/bin/lib.exe");
-
-        let discovered_cc = CC::try_from_path(&compiler.display().to_string())
-            .expect("parse discovered MSVC compiler path");
-        let resolved =
-            Toolchain::from_path_probe(discovered_cc).with_msvc_environment(MsvcEnvironment {
-                command_env: vec![("PATH".to_string(), "msvc/bin".to_string())],
-            });
-        let package_cc = CC::try_from_path("cl.exe").expect("parse bare MSVC package override");
-
-        let toolchain = windows_msvc_toolchain_with_package_override(resolved, Some(&package_cc))
-            .expect("bare cl.exe package override should remain MSVC-compatible");
-
-        assert_eq!(toolchain.source(), ToolchainSource::PackageOverride);
+        let compiler = fixture.join("custom/bin/cl.exe");
+        let archiver = fixture.join("custom/bin/lib.exe");
+        // This also runs outside Windows, where MSVC discovery always errors.
+        let toolchain = effective_native_toolchain(None, compiler.to_str()).unwrap();
         assert_eq!(Path::new(&toolchain.cc().cc_path), compiler);
-        assert_eq!(Path::new(&toolchain.cc_command_path()), compiler);
         assert_eq!(Path::new(&toolchain.cc().ar_path), archiver);
-        assert!(toolchain.msvc_environment().is_some());
+        assert_eq!(toolchain.msvc_environment(), None);
+        assert_eq!(toolchain.source(), ToolchainSource::PackageOverride);
     }
 
     #[cfg(windows)]
     #[test]
-    fn bare_windows_msvc_resolution_uses_discovery() {
-        let cc = CC::try_from_path("cl.exe").expect("parse bare MSVC override");
-        let toolchain = resolve_native_toolchain_executables(Toolchain::from_package_override(cc))
-            .expect("resolve bare MSVC override through discovery");
-
-        assert!(Path::new(&toolchain.cc().cc_path).is_absolute());
-        assert!(Path::new(&toolchain.cc().cc_path).is_file());
-        assert!(Path::new(&toolchain.cc().ar_path).is_absolute());
-        assert!(Path::new(&toolchain.cc().ar_path).is_file());
-        assert!(toolchain.msvc_environment().is_some());
-    }
-
-    #[test]
-    fn path_like_windows_msvc_package_override_keeps_its_own_toolchain() {
-        let fixture = native_toolchain_fixture();
-        let discovered_compiler = fixture.join("msvc/bin/cl.exe");
-        let custom_compiler = fixture.join("custom/bin/cl.exe");
-        let custom_archiver = fixture.join("custom/bin/lib.exe");
-
-        let discovered_cc = CC::try_from_path(&discovered_compiler.display().to_string())
-            .expect("parse discovered MSVC compiler path");
-        let resolved =
-            Toolchain::from_path_probe(discovered_cc).with_msvc_environment(MsvcEnvironment {
-                command_env: vec![("PATH".to_string(), "msvc/bin".to_string())],
-            });
-        let package_cc = CC::try_from_path(&custom_compiler.display().to_string())
-            .expect("parse path-like package override");
-
-        let toolchain = windows_msvc_toolchain_with_package_override(resolved, Some(&package_cc))
-            .expect("path-like package override should remain MSVC-compatible");
-
-        assert_eq!(toolchain.source(), ToolchainSource::PackageOverride);
-        assert_eq!(Path::new(&toolchain.cc().cc_path), custom_compiler);
-        assert_eq!(Path::new(&toolchain.cc().ar_path), custom_archiver);
-        assert_eq!(toolchain.msvc_environment(), None);
+    fn bare_msvc_requests_resolve_the_requested_compiler() {
+        for name in ["cl", "cl.exe", "clang-cl", "clang-cl.exe"] {
+            // SDK discovery can find cl outside PATH; only clang-cl is optional.
+            if name.starts_with("clang-cl") && which::which(name).is_err() {
+                assert!(env::var_os("CI").is_none(), "{name} missing in CI");
+                eprintln!("skipping compiler selection case: {name} is unavailable");
+                continue;
+            }
+            let toolchain = effective_native_toolchain(None, Some(name))
+                .expect("resolve requested compiler and SDK");
+            assert_eq!(
+                Path::new(&toolchain.cc().cc_path).file_stem().unwrap(),
+                Path::new(name).file_stem().unwrap()
+            );
+            assert!(Path::new(&toolchain.cc().cc_path).is_absolute());
+            assert!(Path::new(&toolchain.cc().ar_path).is_absolute());
+            assert!(toolchain.msvc_environment().is_some());
+        }
+        let err = effective_native_toolchain(None, Some("moon-missing-clang-cl")).unwrap_err();
+        assert!(format!("{err:#}").contains("native compiler executable `moon-missing-clang-cl`"));
     }
 
     #[test]
@@ -2161,194 +1219,9 @@ mod tests {
     }
 
     #[test]
-    fn archiver_flags_follow_the_resolved_archiver_kind() {
-        let paths = CompilerPaths {
-            include_path: "include".to_string(),
-            lib_path: "lib".to_string(),
-        };
-        let mut apple_cc = fake_cc(CCKind::Clang, Some("arm64-apple-darwin"));
-        apple_cc.ar_kind = ARKind::AppleLibtool;
-        apple_cc.ar_path = "libtool".to_string();
-        assert_eq!(
-            make_archiver_command_resolved(
-                apple_cc,
-                ArchiverConfig {
-                    archive_moonbitrun: false,
-                },
-                &["runtime.o"],
-                "runtime.a",
-                &paths,
-            ),
-            ["libtool", "-static", "-o", "runtime.a", "runtime.o"].map(str::to_string)
-        );
-
-        let mut clang_msvc = fake_cc(CCKind::Clang, Some("x86_64-pc-windows-msvc"));
-        clang_msvc.ar_kind = ARKind::MsvcLib;
-        clang_msvc.ar_path = "llvm-lib.exe".to_string();
-        assert_eq!(
-            make_archiver_command_resolved(
-                clang_msvc,
-                ArchiverConfig {
-                    archive_moonbitrun: false,
-                },
-                &["runtime.obj"],
-                "runtime.lib",
-                &paths,
-            ),
-            ["llvm-lib.exe", "/nologo", "/Out:runtime.lib", "runtime.obj"].map(str::to_string)
-        );
-    }
-
-    #[test]
-    fn msvc_toolchain_adds_mt_to_cc_command() {
-        let mut cc = fake_cc(CCKind::Msvc, None);
-        cc.cc_path = "cl.exe".to_string();
-        cc.ar_kind = ARKind::MsvcLib;
-        cc.ar_path = "lib.exe".to_string();
-        let toolchain = Toolchain::from_path_probe(cc);
-        let paths = CompilerPaths {
-            include_path: "moon/include".to_string(),
-            lib_path: "moon/lib".to_string(),
-        };
-
-        let command = make_cc_command_resolved_for_toolchain(
-            &toolchain,
-            CCConfigBuilder::default()
-                .no_sys_header(true)
-                .link_moonbitrun(false)
-                .output_ty(OutputType::Object)
-                .define_use_shared_runtime_macro(false)
-                .build()
-                .expect("MSVC command config should build"),
-            &["/MD"],
-            &[] as &[&str],
-            ["stub.c".to_string()],
-            "pkg",
-            Some("stub.obj"),
-            &paths,
-        );
-
-        let md_position = command
-            .iter()
-            .position(|arg| arg == "/MD")
-            .expect("test command should include user runtime flag");
-        let mt_position = command
-            .iter()
-            .position(|arg| arg == WINDOWS_MSVC_STATIC_RUNTIME_FLAG)
-            .expect("test command should force static runtime flag");
-        assert!(mt_position > md_position);
-    }
-
-    #[test]
-    fn tcc_compile_driver_keeps_configured_toolchain_lib_path() {
-        let paths = CompilerPaths {
-            include_path: "include".to_string(),
-            lib_path: "custom-lib".to_string(),
-        };
-        let mut config = executable_cc_config();
-        config.no_sys_header = true;
-
-        let command = make_cc_command_resolved_with_link_flags(
-            fake_cc(CCKind::Tcc, None),
-            config,
-            &[] as &[&str],
-            &[] as &[&str],
-            ["main.c"],
-            "build/main",
-            Some("build/main/main"),
-            &paths,
-        );
-
-        assert!(command.iter().any(|flag| flag == "-Lcustom-lib"));
-    }
-
-    #[test]
-    fn tcc_linker_keeps_configured_toolchain_lib_path() {
-        let command = make_linker_command_resolved(
-            fake_cc(CCKind::Tcc, None),
-            LinkerConfig::<&Path> {
-                link_moonbitrun: false,
-                link_libbacktrace: false,
-                output_ty: OutputType::Executable,
-                link_shared_runtime: None,
-            },
-            &[] as &[&str],
-            &["main.o"],
-            "build/main",
-            "build/main/main",
-            "custom-lib",
-        );
-
-        assert!(command.iter().any(|flag| flag == "-Lcustom-lib"));
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn resolved_archiver_uses_configured_lib_path_for_available_moonbitrun() {
-        let paths = CompilerPaths {
-            include_path: "include".to_string(),
-            lib_path: "custom-lib".to_string(),
-        };
-
-        let command = make_archiver_command_resolved(
-            fake_cc(CCKind::Gcc, Some("x86_64-unknown-linux-gnu")),
-            ArchiverConfig {
-                archive_moonbitrun: true,
-            },
-            &["stub.o"],
-            "libstub.a",
-            &paths,
-        );
-
-        let libmoonbitrun_arg = Path::new("custom-lib")
-            .join("libmoonbitrun.o")
-            .display()
-            .to_string();
-        assert!(command.iter().any(|arg| arg == &libmoonbitrun_arg));
-    }
-
-    #[test]
-    fn clang_msvc_target_does_not_link_libm() {
-        let cc = fake_cc(CCKind::Clang, Some("x86_64-pc-windows-msvc"));
-
-        let mut cc_flags = vec![];
-        add_cc_common_libraries(&cc, &mut cc_flags, &executable_cc_config());
-        assert!(!cc_flags.iter().any(|f| f == "-lm"));
-
-        let linker_config = LinkerConfig::<&Path> {
-            link_moonbitrun: false,
-            link_libbacktrace: false,
-            output_ty: OutputType::Executable,
-            link_shared_runtime: None,
-        };
-        let mut linker_flags = vec![];
-        add_linker_common_libraries(&cc, &mut linker_flags, &linker_config);
-        assert!(!linker_flags.iter().any(|f| f == "-lm"));
-    }
-
-    #[test]
-    fn clang_gnu_target_keeps_linking_libm() {
-        let cc = fake_cc(CCKind::Clang, Some("x86_64-unknown-linux-gnu"));
-
-        let mut cc_flags = vec![];
-        add_cc_common_libraries(&cc, &mut cc_flags, &executable_cc_config());
-        assert!(cc_flags.iter().any(|f| f == "-lm"));
-
-        let linker_config = LinkerConfig::<&Path> {
-            link_moonbitrun: false,
-            link_libbacktrace: false,
-            output_ty: OutputType::Executable,
-            link_shared_runtime: None,
-        };
-        let mut linker_flags = vec![];
-        add_linker_common_libraries(&cc, &mut linker_flags, &linker_config);
-        assert!(linker_flags.iter().any(|f| f == "-lm"));
-    }
-
-    #[test]
     fn simdutf_requires_supported_host_and_non_tcc_compiler() {
         assert_eq!(
-            fake_cc(CCKind::Gcc, Some("x86_64-unknown-linux-gnu")).can_use_simdutf(),
+            fake_cc(CCKind::Gcc, Some(&host_triple())).can_use_simdutf(),
             CAN_USE_SIMDUTF
         );
         assert!(!fake_cc(CCKind::Tcc, Some("x86_64-unknown-linux-gnu")).can_use_simdutf());
@@ -2357,169 +1230,109 @@ mod tests {
     }
 
     #[test]
-    fn link_flags_do_not_disable_default_optimization_flags() {
-        let paths = CompilerPaths {
-            include_path: "include".to_string(),
-            lib_path: "lib".to_string(),
-        };
-
-        let command = make_cc_command_resolved_with_link_flags(
-            fake_cc(CCKind::Gcc, Some("x86_64-unknown-linux-gnu")),
-            executable_cc_config(),
-            &[] as &[&str],
-            &["-lcustom"],
-            ["main.c"],
-            "build/main",
-            Some("build/main/main"),
-            &paths,
-        );
-
-        assert!(command.iter().any(|flag| flag == "-O2"));
-        assert!(command.iter().any(|flag| flag == "-lcustom"));
+    fn compiler_target_os_is_independent_of_arch_and_abi() {
+        for triple in [
+            "x86_64-w64-mingw32",
+            "aarch64-pc-windows-msvc",
+            "i686-w64-windows-gnu",
+            "x86_64-pc-cygwin",
+        ] {
+            assert!(fake_cc(CCKind::Gcc, Some(triple)).targets_os("windows"));
+        }
+        let darwin = fake_cc(CCKind::Clang, Some("arm64-apple-darwin25.6.0"));
+        assert!(darwin.targets_os("macos"));
+        assert!(!darwin.targets_os("windows"));
+        assert!(!fake_cc(CCKind::Gcc, None).targets_os("windows"));
     }
 
     #[test]
-    fn msvc_compile_flags_keep_nologo() {
-        let paths = CompilerPaths {
-            include_path: "include".to_string(),
-            lib_path: "lib".to_string(),
-        };
-
-        let command = make_cc_command_resolved_with_link_flags(
-            fake_cc(CCKind::Msvc, None),
-            executable_cc_config(),
-            &["/O2"],
-            &[] as &[&str],
-            ["main.c"],
-            "build/main",
-            Some("build/main/main.exe"),
-            &paths,
-        );
-
-        assert!(command.iter().any(|flag| flag == "/nologo"));
-        assert!(command.iter().any(|flag| flag == "/O2"));
-        assert!(!command.iter().any(|flag| flag == "/utf-8"));
-        assert!(!command.iter().any(|flag| flag == "/wd4819"));
-    }
-
-    #[test]
-    fn msvc_link_flags_keep_nologo() {
-        let command = make_linker_command_resolved(
-            fake_cc(CCKind::Msvc, None),
-            LinkerConfig::<&Path> {
-                link_moonbitrun: false,
-                link_libbacktrace: false,
-                output_ty: OutputType::Executable,
-                link_shared_runtime: None,
-            },
-            &["/DEBUG"],
-            &["main.obj"],
-            "build",
-            "build/main.exe",
-            "lib",
-        );
-
-        assert!(command.iter().any(|flag| flag == "/nologo"));
-        assert!(command.iter().any(|flag| flag == "/DEBUG"));
-    }
-
-    #[test]
-    fn build_system_flags_keep_default_optimization_flags() {
-        let paths = CompilerPaths {
-            include_path: "include".to_string(),
-            lib_path: "lib".to_string(),
-        };
-        let mut config = executable_cc_config();
-        config.allow_stacktrace = true;
-
-        let command = make_cc_command_resolved_with_link_flags(
-            fake_cc(CCKind::Gcc, Some("x86_64-unknown-linux-gnu")),
-            config,
-            &[] as &[&str],
-            &[] as &[&str],
-            ["runtime.c"],
-            "build",
-            Some("build/runtime.o"),
-            &paths,
-        );
-
-        assert!(command.iter().any(|flag| flag == "-O2"));
-        assert!(
-            command
-                .iter()
-                .any(|flag| flag == "-DMOONBIT_ALLOW_STACKTRACE")
-        );
-    }
-
-    #[test]
-    fn configured_libbacktrace_does_not_disable_default_optimization_flags() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "moonutil-libbacktrace-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock should be after Unix epoch")
-                .as_nanos()
+    fn target_triple_matches_host_arch_and_os() {
+        for triple in [
+            "arm64-apple-darwin25.6.0",
+            "aarch64-apple-darwin",
+            "aarch64-unknown-macos",
+            "arm64-apple-macosx14.0.0",
+        ] {
+            assert!(triple_matches_host(triple, "aarch64", "macos"), "{triple}");
+        }
+        for triple in [
+            "x86_64-linux-gnu",
+            "x86_64-unknown-linux-gnu",
+            "amd64-pc-linux-gnu",
+            "x86_64-redhat-linux",
+        ] {
+            assert!(triple_matches_host(triple, "x86_64", "linux"), "{triple}");
+        }
+        assert!(triple_matches_host(
+            "x86_64-w64-mingw32",
+            "x86_64",
+            "windows"
         ));
-        std::fs::create_dir_all(&temp_dir).expect("create temp lib dir");
-        let libbacktrace_path = temp_dir.join("libbacktrace.a");
-        std::fs::write(&libbacktrace_path, b"").expect("create temp libbacktrace.a");
+        assert!(triple_matches_host(
+            "x86_64-pc-windows-msvc",
+            "x86_64",
+            "windows"
+        ));
 
-        let paths = CompilerPaths {
-            include_path: "include".to_string(),
-            lib_path: temp_dir.display().to_string(),
-        };
-        let mut config = executable_cc_config();
-        config.link_libbacktrace = true;
+        assert!(!triple_matches_host(
+            "x86_64-apple-darwin",
+            "aarch64",
+            "macos"
+        ));
+        assert!(!triple_matches_host(
+            "x86_64-unknown-linux-musl",
+            "aarch64",
+            "macos"
+        ));
+        assert!(!triple_matches_host(
+            "aarch64-linux-musl",
+            "x86_64",
+            "linux"
+        ));
+        assert!(!triple_matches_host(
+            "x86_64-w64-windows-gnu",
+            "x86_64",
+            "linux"
+        ));
+        assert!(!triple_matches_host(
+            "arm64-apple-ios17.0",
+            "aarch64",
+            "macos"
+        ));
+        assert!(!triple_matches_host(
+            "aarch64-macos-none",
+            "aarch64",
+            "macos"
+        ));
+        for triple in [
+            "x86_64-unknown-linux-gnux32",
+            "x86_64-unknown-linux-musl",
+            "x86_64-linux-android",
+        ] {
+            assert!(!triple_matches_host(triple, "x86_64", "linux"), "{triple}");
+        }
+    }
 
-        let command = make_cc_command_resolved_with_link_flags(
-            fake_cc(CCKind::Gcc, Some("x86_64-unknown-linux-gnu")),
-            config,
-            &[] as &[&str],
-            &["-lcustom"],
-            ["main.c"],
-            "build/main",
-            Some("build/main/main"),
-            &paths,
-        );
-
-        assert!(command.iter().any(|flag| flag == "-O2"));
-        let user_link_flag = command
-            .iter()
-            .position(|flag| flag == "-lcustom")
-            .expect("user link flag should be present");
-        let libbacktrace_arg = libbacktrace_path.display().to_string();
-        let libbacktrace_flag = command
-            .iter()
-            .position(|flag| flag == &libbacktrace_arg)
-            .expect("libbacktrace should be present");
-        assert!(user_link_flag < libbacktrace_flag);
-
-        std::fs::remove_dir_all(temp_dir).expect("remove temp lib dir");
+    /// A Linux target triple whose architecture differs from the test host.
+    fn foreign_triple() -> &'static str {
+        if env::consts::ARCH == "x86_64" {
+            "aarch64-unknown-linux-musl"
+        } else {
+            "x86_64-unknown-linux-musl"
+        }
     }
 
     #[test]
-    fn configured_simdutf_keeps_default_optimization_flags() {
-        let paths = CompilerPaths {
-            include_path: "include".to_string(),
-            lib_path: "lib".to_string(),
-        };
-        let mut config = executable_cc_config();
-        config.use_simdutf = true;
+    fn cross_compiler_does_not_use_host_prebuilt_objects() {
+        let cc = fake_cc(CCKind::Gcc, Some(foreign_triple()));
+        assert!(!cc.targets_host());
+        assert!(!cc.can_use_simdutf());
+        assert!(!cc.can_link_libmoonbitrun_o());
+        assert!(!cc.is_libmoonbitrun_o_available());
+        assert!(NativeAllocator::Mimalloc.validate_for_cc(&cc).is_err());
 
-        let command = make_cc_command_resolved_with_link_flags(
-            fake_cc(CCKind::Gcc, Some("x86_64-unknown-linux-gnu")),
-            config,
-            &[] as &[&str],
-            &[] as &[&str],
-            ["runtime.c"],
-            "build",
-            Some("build/runtime.o"),
-            &paths,
-        );
-
-        assert!(command.iter().any(|flag| flag == "-O2"));
-        assert!(command.iter().any(|flag| flag == "-DMOONBIT_USE_SIMDUTF"));
+        assert!(fake_cc(CCKind::Gcc, Some(&host_triple())).targets_host());
+        assert!(fake_cc(CCKind::Gcc, None).targets_host());
     }
 
     #[test]
@@ -2552,37 +1365,16 @@ mod tests {
     }
 
     #[test]
-    fn compile_flags_still_disable_default_optimization_flags() {
-        let paths = CompilerPaths {
-            include_path: "include".to_string(),
-            lib_path: "lib".to_string(),
-        };
-
-        let command = make_cc_command_resolved_with_link_flags(
-            fake_cc(CCKind::Gcc, Some("x86_64-unknown-linux-gnu")),
-            executable_cc_config(),
-            &["-O3"],
-            &[] as &[&str],
-            ["main.c"],
-            "build/main",
-            Some("build/main/main"),
-            &paths,
-        );
-
-        assert!(!command.iter().any(|flag| flag == "-O2"));
-        assert!(command.iter().any(|flag| flag == "-O3"));
-    }
-
-    #[test]
     fn try_from_path_recognizes_clang_exe() {
         let cc = CC::try_from_path("C:/llvm/bin/clang.exe").expect("parse clang.exe");
         assert!(matches!(cc.cc_kind, CCKind::Clang));
     }
 
     #[test]
-    fn try_from_path_recognizes_clang_cl_exe_as_msvc() {
+    fn try_from_path_recognizes_clang_cl_exe() {
         let cc = CC::try_from_path("C:/llvm/bin/clang-cl.exe").expect("parse clang-cl.exe");
-        assert!(matches!(cc.cc_kind, CCKind::Msvc));
+        assert!(matches!(cc.cc_kind, CCKind::ClangCl));
+        assert!(cc.uses_msvc_cli());
     }
 
     fn normalize_path_separators(path: &str) -> String {

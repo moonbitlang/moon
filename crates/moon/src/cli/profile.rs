@@ -1,21 +1,22 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use crate::cli::target::SurfaceTarget;
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -27,22 +28,20 @@ use std::{
 
 use anyhow::{Context, bail};
 use chrono::Local;
+use moonbuild::BuildMeta;
+use moonbuild_rupes_recta::RunMode;
 use moonutil::{
-    build_options::RunMode,
-    command_output::CommandOutput,
-    cond_expr::OptLevel,
-    target::{SurfaceTarget, TargetBackend},
+    command_output::CommandOutput, cond_expr::OptLevel, target::TargetBackend, toolchain::BINARIES,
 };
 use serde::Serialize;
 
 use super::{RunSubcommand, UniversalFlags};
-use crate::cli::run::{BuildRunExecutableOptions, build_run_executable};
+use crate::cli::run::{BuildRunExecutableOptions, RunArtifact, build_run_executable};
 
 const DEFAULT_TOP: usize = 12;
 const MIN_ACTIONABLE_SAMPLES: usize = 100;
 const PERF_SAMPLE_FREQUENCY_HZ: u32 = 100;
 const PERF_SAMPLE_WEIGHT_MS: f64 = 1000.0 / PERF_SAMPLE_FREQUENCY_HZ as f64;
-const PERF_COMMAND: &str = "perf";
 const PERF_PERMISSION_HINT: &str = concat!(
     "If this is a permissions issue, check `/proc/sys/kernel/perf_event_paranoid`. ",
     "You may need to lower it or run with sufficient privileges for profiling on this machine."
@@ -50,12 +49,12 @@ const PERF_PERMISSION_HINT: &str = concat!(
 const PERF_SCRIPT_LIBRARY_SEPARATOR: &str = " (";
 const PERF_SYMBOL_OFFSET_SEPARATOR: &str = "+0x";
 const MOON_RUN_PROFILE_COMMAND: &str = "`moon run --profile`";
-pub(crate) const MOON_TEST_PROFILE_COMMAND: &str = "`moon test --profile`";
+pub(super) const MOON_TEST_PROFILE_COMMAND: &str = "`moon test --profile`";
 const MOON_PROFILE_COMMAND: &str = "`moon --profile`";
 const PROFILE_TEST_PERFORMANCE_ONLY_MESSAGE: &str = "Profile mode reports performance only; run `moon test` without `--profile` for pass/fail validation.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProfileBackend {
+pub(super) enum ProfileBackend {
     Xctrace,
     Perf,
 }
@@ -245,26 +244,26 @@ struct CapturedProfile {
     parsed: ParsedProfile,
 }
 
-pub(crate) struct ProfileRequest {
+pub(super) struct ProfileRequest {
     /// Native executable that xctrace should launch.
-    pub(crate) executable: PathBuf,
+    pub(super) executable: PathBuf,
     /// Executable path to report to users, when it differs from the launched path.
-    pub(crate) display_executable: Option<PathBuf>,
+    pub(super) display_executable: Option<PathBuf>,
     /// Arguments passed after the executable in the profiled invocation.
-    pub(crate) args: Vec<String>,
+    pub(super) args: Vec<String>,
     /// Working directory used for the profiled process.
-    pub(crate) current_dir: Option<PathBuf>,
+    pub(super) current_dir: Option<PathBuf>,
     /// Directory where the trace, exported data, stdout/stderr, and JSON report are written.
-    pub(crate) output_dir: PathBuf,
+    pub(super) output_dir: PathBuf,
     /// Moon command mode that requested the profile.
-    pub(crate) run_mode: RunMode,
+    pub(super) run_mode: RunMode,
     /// Backend used to build the profiled executable.
-    pub(crate) target_backend: TargetBackend,
+    pub(super) target_backend: TargetBackend,
     /// Optimization profile used to build the profiled executable.
-    pub(crate) opt_level: OptLevel,
+    pub(super) opt_level: OptLevel,
 }
 
-pub(crate) fn run_profiled_run(
+pub(super) fn run_profiled_run(
     cli: &UniversalFlags,
     cmd: RunSubcommand,
     output: &CommandOutput,
@@ -295,25 +294,21 @@ fn run_profile_materialized(
     )?;
     built.ensure_build_success()?;
 
-    let target_backend = built.backend.target_backend();
-    if target_backend != TargetBackend::Native {
-        bail!("{MOON_RUN_PROFILE_COMMAND} currently supports only the native backend");
-    }
-
-    let output_dir = default_output_dir(
-        &built.target_dir,
-        target_backend,
-        built.opt_level,
-        RunMode::Run,
-        &built.executable,
-    );
+    let layout = match &built.artifact {
+        RunArtifact::Built(layout) if layout.configuration().backend == TargetBackend::Native => {
+            layout
+        }
+        _ => bail!("{MOON_RUN_PROFILE_COMMAND} currently supports only the native backend"),
+    };
+    let configuration = layout.configuration();
+    let output_dir = default_output_dir(&layout.artifact_root(), &built.executable);
     if !cli.dry_run {
         built.release_lock();
     }
     let request = ProfileRequest {
         run_mode: RunMode::Run,
-        target_backend,
-        opt_level: built.opt_level,
+        target_backend: configuration.backend,
+        opt_level: configuration.profile,
         executable: built.executable,
         display_executable: None,
         args: cmd.args,
@@ -326,7 +321,7 @@ fn run_profile_materialized(
 }
 
 /// Record, export, parse, and report one already-built executable.
-pub(crate) fn profile_executable(
+pub(super) fn profile_executable(
     cli: &UniversalFlags,
     request: ProfileRequest,
     output: &CommandOutput,
@@ -509,6 +504,7 @@ fn profile_run_subcommand(cmd: RunSubcommand) -> anyhow::Result<RunSubcommand> {
     }
 
     Ok(RunSubcommand {
+        handoff: None,
         package_or_mbt_file: cmd.package_or_mbt_file,
         command: cmd.command,
         build_flags,
@@ -520,11 +516,32 @@ fn profile_run_subcommand(cmd: RunSubcommand) -> anyhow::Result<RunSubcommand> {
     })
 }
 
-pub(crate) fn profile_test_invocations(
+pub(super) fn profile_tests(
     cli: &UniversalFlags,
     source_dir: &Path,
-    target_dir: &Path,
-    build_meta: &crate::rr_build::BuildMeta,
+    builds: &[(BuildMeta, crate::run::TestFilter)],
+    include_skipped: bool,
+    output: &CommandOutput,
+) -> anyhow::Result<i32> {
+    builds
+        .iter()
+        .try_fold(0, |exit_code, (build_meta, filter)| {
+            let result = profile_test_invocations(
+                cli,
+                source_dir,
+                build_meta,
+                filter,
+                include_skipped,
+                output,
+            )?;
+            Ok(exit_code.max(result))
+        })
+}
+
+fn profile_test_invocations(
+    cli: &UniversalFlags,
+    source_dir: &Path,
+    build_meta: &BuildMeta,
     filter: &crate::run::TestFilter,
     include_skipped: bool,
     output: &CommandOutput,
@@ -535,18 +552,26 @@ pub(crate) fn profile_test_invocations(
         bail!("{MOON_TEST_PROFILE_COMMAND} currently supports only the native backend");
     }
 
-    let invocations =
-        crate::run::collect_test_invocations(build_meta, filter, include_skipped, false)?;
+    let invocations = crate::run::collect_test_invocations(
+        build_meta,
+        filter,
+        include_skipped,
+        false,
+        crate::run::PanicTestSupport::Unsupported,
+    )?
+    .runnable;
     if invocations.is_empty() {
         println!("No test executables matched the profile filters.");
         return Ok(0);
     }
 
-    let session_dir = default_test_profile_session_dir(
-        target_dir,
-        build_meta.target_backend(),
-        build_meta.opt_level,
-    );
+    let session_dir = build_meta
+        .artifact_paths()
+        .target_layout()
+        .artifact_root()
+        .with_file_name("profile")
+        .join("test")
+        .join(profile_timestamp());
     // Each selected test executable is a separate process and therefore a
     // separate profiler recording. Keep raw artifacts separated, then merge
     // the parsed profile statistics into one aggregate report.
@@ -557,10 +582,10 @@ pub(crate) fn profile_test_invocations(
             let output_dir =
                 test_profile_output_dir_for_executable(&session_dir, index, &invocation.executable);
             let package = build_meta
-                .resolve_output
+                .resolved_project
                 .pkg_dirs
                 .get_package(invocation.target.package);
-            let module_root = build_meta.resolve_output.module_dirs[package.module].clone();
+            let module_root = build_meta.resolved_project.module_dirs[package.module].clone();
             let executable = if invocation.executable.is_absolute() {
                 invocation.executable.clone()
             } else {
@@ -569,12 +594,12 @@ pub(crate) fn profile_test_invocations(
             ProfileRequest {
                 executable,
                 display_executable: Some(invocation.executable),
-                args: vec![invocation.args.to_cli_args_for_native()],
+                args: vec![invocation.args.to_cli_args()],
                 current_dir: Some(module_root),
                 output_dir,
                 run_mode: RunMode::Test,
                 target_backend: build_meta.target_backend(),
-                opt_level: build_meta.opt_level,
+                opt_level: build_meta.configuration().profile,
             }
         })
         .collect::<Vec<_>>();
@@ -600,7 +625,7 @@ pub(crate) fn profile_test_invocations(
     let report = build_test_report(
         profiler_backend,
         build_meta.target_backend(),
-        build_meta.opt_level,
+        build_meta.configuration().profile,
         with_json_report(ProfileArtifacts::default(), json_path.clone()),
         captured_profiles,
     );
@@ -614,16 +639,6 @@ pub(crate) fn profile_test_invocations(
     // users can inspect captured stdout files for underlying test output.
     println!("{PROFILE_TEST_PERFORMANCE_ONLY_MESSAGE}");
     Ok(0)
-}
-
-fn default_test_profile_session_dir(
-    target_dir: &Path,
-    target_backend: TargetBackend,
-    opt_level: OptLevel,
-) -> PathBuf {
-    output_kind_dir(target_dir, target_backend, opt_level, "profile")
-        .join("test")
-        .join(profile_timestamp())
 }
 
 fn test_profile_output_dir_for_executable(
@@ -654,40 +669,11 @@ fn sanitize_path_component(input: &str) -> String {
     }
 }
 
-/// Place profile output beside the canonical artifact layout for the run mode.
-pub(crate) fn default_output_dir(
-    target_dir: &Path,
-    target_backend: TargetBackend,
-    opt_level: OptLevel,
-    artifact_run_mode: RunMode,
-    executable: &Path,
-) -> PathBuf {
-    default_output_parent_dir(
-        target_dir,
-        target_backend,
-        opt_level,
-        artifact_run_mode,
-        executable,
-    )
-    .join(profile_timestamp())
-}
-
-fn default_output_parent_dir(
-    target_dir: &Path,
-    target_backend: TargetBackend,
-    opt_level: OptLevel,
-    artifact_run_mode: RunMode,
-    executable: &Path,
-) -> PathBuf {
-    let build_root = output_kind_dir(
-        target_dir,
-        target_backend,
-        opt_level,
-        artifact_run_mode.to_dir_name(),
-    );
-    let mut profile_dir = output_kind_dir(target_dir, target_backend, opt_level, "profile");
+/// Place the recording beside the executable's build tree, preserving its package path.
+fn default_output_dir(build_root: &Path, executable: &Path) -> PathBuf {
+    let mut profile_dir = build_root.with_file_name("profile");
     let executable_dir = executable.parent().unwrap_or(executable);
-    if let Some(package_dir) = strip_prefix_lenient(executable_dir, &build_root)
+    if let Some(package_dir) = strip_prefix_lenient(executable_dir, build_root)
         && !package_dir.as_os_str().is_empty()
     {
         profile_dir.push(package_dir);
@@ -698,27 +684,11 @@ fn default_output_parent_dir(
             .unwrap_or("profile");
         profile_dir.push(sanitize_path_component(stem));
     }
-    profile_dir
+    profile_dir.join(profile_timestamp())
 }
 
 fn profile_timestamp() -> String {
     Local::now().format("%Y%m%d-%H%M%S").to_string()
-}
-
-fn output_kind_dir(
-    target_dir: &Path,
-    target_backend: TargetBackend,
-    opt_level: OptLevel,
-    kind: &str,
-) -> PathBuf {
-    let profile = match opt_level {
-        OptLevel::Debug => "debug",
-        OptLevel::Release => "release",
-    };
-    target_dir
-        .join(target_backend.to_dir_name())
-        .join(profile)
-        .join(kind)
 }
 
 fn strip_prefix_lenient<'a>(path: &'a Path, prefix: &Path) -> Option<&'a Path> {
@@ -743,38 +713,29 @@ fn current_profile_backend(command_name: &str) -> anyhow::Result<ProfileBackend>
     }
 }
 
-pub(crate) fn ensure_profile_available(command_name: &str) -> anyhow::Result<ProfileBackend> {
+pub(super) fn ensure_profile_available(command_name: &str) -> anyhow::Result<ProfileBackend> {
     let profiler_backend = current_profile_backend(command_name)?;
     match profiler_backend {
-        ProfileBackend::Xctrace => ensure_xctrace_available(command_name)?,
-        ProfileBackend::Perf => ensure_perf_available(command_name)?,
-    }
+        ProfileBackend::Xctrace => xcrun_executable(command_name)?,
+        ProfileBackend::Perf => perf_executable(command_name)?,
+    };
     Ok(profiler_backend)
 }
 
-fn ensure_xctrace_available(command_name: &str) -> anyhow::Result<()> {
-    let output = Command::new("xcrun")
-        .args(["xctrace", "version"])
-        .output()
-        .context("failed to execute `xcrun xctrace version`")?;
-    if output.status.success() {
-        return Ok(());
-    }
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    bail!(
-        "{command_name} on macOS requires `xcrun xctrace`.\n\n\
-         xctrace failed with:\n{}\n\
-         Try:\n  xcode-select --install\n\n\
-         If xctrace reports an Xcode license error:\n  sudo xcodebuild -license accept",
-        stderr.trim()
-    )
+fn xcrun_executable(command_name: &str) -> anyhow::Result<&'static Path> {
+    BINARIES.xcrun.as_deref().with_context(|| {
+        format!(
+            "{command_name} on macOS requires `xcrun xctrace`; select an Xcode installation or set `MOON_XCRUN_OVERRIDE`"
+        )
+    })
 }
 
-fn ensure_perf_available(command_name: &str) -> anyhow::Result<()> {
-    which::which(PERF_COMMAND)
-        .with_context(|| format!("{command_name} on Linux requires `{PERF_COMMAND}` on PATH"))?;
-    Ok(())
+fn perf_executable(command_name: &str) -> anyhow::Result<&'static Path> {
+    BINARIES.perf.as_deref().with_context(|| {
+        format!(
+            "{command_name} on Linux requires `perf` on PATH or an executable set by `MOON_PERF_OVERRIDE`"
+        )
+    })
 }
 
 fn run_xctrace_record(
@@ -784,7 +745,7 @@ fn run_xctrace_record(
     args: &[String],
     current_dir: Option<&Path>,
 ) -> anyhow::Result<()> {
-    let mut cmd = xctrace_record_command(trace_path, stdout_path, executable, args, current_dir);
+    let mut cmd = xctrace_record_command(trace_path, stdout_path, executable, args, current_dir)?;
     let output = cmd
         .output()
         .context("failed to execute `xcrun xctrace record`")?;
@@ -800,7 +761,7 @@ fn run_xctrace_record(
 }
 
 fn run_xctrace_export(trace_path: &Path, xml_path: &Path) -> anyhow::Result<()> {
-    let mut cmd = xctrace_export_command(trace_path, xml_path);
+    let mut cmd = xctrace_export_command(trace_path, xml_path)?;
     let output = cmd
         .output()
         .context("failed to execute `xcrun xctrace export`")?;
@@ -821,8 +782,8 @@ fn xctrace_record_command(
     executable: &Path,
     args: &[String],
     current_dir: Option<&Path>,
-) -> Command {
-    let mut cmd = Command::new("xcrun");
+) -> anyhow::Result<Command> {
+    let mut cmd = Command::new(xcrun_executable(MOON_PROFILE_COMMAND)?);
     cmd.args([
         "xctrace",
         "record",
@@ -842,7 +803,7 @@ fn xctrace_record_command(
     if let Some(current_dir) = current_dir {
         cmd.current_dir(current_dir);
     }
-    cmd
+    Ok(cmd)
 }
 
 fn perf_record_command(
@@ -850,9 +811,10 @@ fn perf_record_command(
     executable: &Path,
     args: &[String],
     current_dir: Option<&Path>,
-) -> Command {
-    let mut cmd = Command::new(PERF_COMMAND);
-    cmd.args(["record", "--quiet", "-F"]);
+) -> anyhow::Result<Command> {
+    let mut cmd = Command::new(perf_executable(MOON_PROFILE_COMMAND)?);
+    // Record CPU metadata so perf script emits the CPU column our parser expects.
+    cmd.args(["record", "--quiet", "--sample-cpu", "-F"]);
     cmd.arg(PERF_SAMPLE_FREQUENCY_HZ.to_string());
     cmd.args(["-e", "cpu-clock", "--call-graph", "dwarf", "-o"]);
     cmd.arg(data_path);
@@ -862,14 +824,14 @@ fn perf_record_command(
     if let Some(current_dir) = current_dir {
         cmd.current_dir(current_dir);
     }
-    cmd
+    Ok(cmd)
 }
 
-fn perf_script_command(data_path: &Path) -> Command {
-    let mut cmd = Command::new(PERF_COMMAND);
+fn perf_script_command(data_path: &Path) -> anyhow::Result<Command> {
+    let mut cmd = Command::new(perf_executable(MOON_PROFILE_COMMAND)?);
     cmd.args(["script", "-i"]);
     cmd.arg(data_path);
-    cmd
+    Ok(cmd)
 }
 
 fn run_perf_record(
@@ -884,7 +846,7 @@ fn run_perf_record(
         .with_context(|| format!("failed to create stdout file `{}`", stdout_path.display()))?;
     let stderr = File::create(stderr_path)
         .with_context(|| format!("failed to create stderr file `{}`", stderr_path.display()))?;
-    let mut cmd = perf_record_command(data_path, executable, args, current_dir);
+    let mut cmd = perf_record_command(data_path, executable, args, current_dir)?;
     let status = cmd
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr))
@@ -906,7 +868,7 @@ fn run_perf_record(
 fn run_perf_script(data_path: &Path, script_path: &Path) -> anyhow::Result<()> {
     let script = File::create(script_path)
         .with_context(|| format!("failed to create perf script `{}`", script_path.display()))?;
-    let mut cmd = perf_script_command(data_path);
+    let mut cmd = perf_script_command(data_path)?;
     let output = cmd
         .stdout(Stdio::from(script))
         .output()
@@ -922,8 +884,8 @@ fn run_perf_script(data_path: &Path, script_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn xctrace_export_command(trace_path: &Path, xml_path: &Path) -> Command {
-    let mut cmd = Command::new("xcrun");
+fn xctrace_export_command(trace_path: &Path, xml_path: &Path) -> anyhow::Result<Command> {
+    let mut cmd = Command::new(xcrun_executable(MOON_PROFILE_COMMAND)?);
     cmd.args(["xctrace", "export", "--quiet", "--input"]);
     cmd.arg(trace_path);
     cmd.args([
@@ -934,7 +896,7 @@ fn xctrace_export_command(trace_path: &Path, xml_path: &Path) -> Command {
         "--output",
     ]);
     cmd.arg(xml_path);
-    cmd
+    Ok(cmd)
 }
 
 fn write_xctrace_record_command(
@@ -944,18 +906,20 @@ fn write_xctrace_record_command(
     executable: &Path,
     args: &[String],
     current_dir: Option<&Path>,
-) -> std::io::Result<()> {
-    let cmd = xctrace_record_command(trace_path, stdout_path, executable, args, current_dir);
-    write_command(output, &cmd)
+) -> anyhow::Result<()> {
+    let cmd = xctrace_record_command(trace_path, stdout_path, executable, args, current_dir)?;
+    write_command(output, &cmd)?;
+    Ok(())
 }
 
 fn write_xctrace_export_command(
     output: &mut dyn Write,
     trace_path: &Path,
     xml_path: &Path,
-) -> std::io::Result<()> {
-    let cmd = xctrace_export_command(trace_path, xml_path);
-    write_command(output, &cmd)
+) -> anyhow::Result<()> {
+    let cmd = xctrace_export_command(trace_path, xml_path)?;
+    write_command(output, &cmd)?;
+    Ok(())
 }
 
 fn write_perf_record_command(
@@ -966,18 +930,20 @@ fn write_perf_record_command(
     executable: &Path,
     args: &[String],
     current_dir: Option<&Path>,
-) -> std::io::Result<()> {
-    let cmd = perf_record_command(data_path, executable, args, current_dir);
-    write_command_with_output_redirects(output, &cmd, stdout_path, Some(stderr_path))
+) -> anyhow::Result<()> {
+    let cmd = perf_record_command(data_path, executable, args, current_dir)?;
+    write_command_with_output_redirects(output, &cmd, stdout_path, Some(stderr_path))?;
+    Ok(())
 }
 
 fn write_perf_script_command(
     output: &mut dyn Write,
     data_path: &Path,
     script_path: &Path,
-) -> std::io::Result<()> {
-    let cmd = perf_script_command(data_path);
-    write_command_with_stdout_redirect(output, &cmd, script_path)
+) -> anyhow::Result<()> {
+    let cmd = perf_script_command(data_path)?;
+    write_command_with_stdout_redirect(output, &cmd, script_path)?;
+    Ok(())
 }
 
 fn write_command(output: &mut dyn Write, cmd: &Command) -> std::io::Result<()> {
@@ -1877,17 +1843,19 @@ fn render_attribution_entries(out: &mut String, entries: &[ProfileAttributionEnt
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use moonutil::{build_options::RunMode, cond_expr::OptLevel, target::TargetBackend};
+    use moonbuild_rupes_recta::RunMode;
+    use moonutil::{cond_expr::OptLevel, target::TargetBackend};
 
     use super::{
         CapturedProfile, PROFILE_TEST_PERFORMANCE_ONLY_MESSAGE, ProfileArtifacts, ProfileBackend,
-        build_report, build_test_report, default_output_dir, parse_perf_script_output,
-        parse_xctrace_time_profile_xml, profile_target, render_terminal_report,
-        sanitize_path_component, test_profile_output_dir_for_executable, with_json_report,
+        build_report, build_test_report, default_output_dir, parse_perf_script,
+        parse_xctrace_time_profile, parse_xctrace_time_profile_xml, profile_target,
+        render_terminal_report, sanitize_path_component, test_profile_output_dir_for_executable,
+        with_json_report,
     };
 
     #[test]
-    fn parses_referenced_xctrace_stack_rows() {
+    fn parses_xctrace_time_profile_file() {
         let xml = r#"
 <trace-query-result><node>
 <row><thread-state id="1" fmt="Running">Running</thread-state><weight id="2" fmt="1.00 ms">1000000</weight><stack id="3" fmt="_M0foo"><frame id="5" name="_M0foo" addr="0x1"/><frame id="6" name="_M0bar" addr="0x2"/></stack></row>
@@ -1895,7 +1863,9 @@ mod tests {
 <row><thread-state id="7" fmt="Blocked">Blocked</thread-state><weight ref="2"/><stack ref="3"/></row>
 </node></trace-query-result>
 "#;
-        let parsed = parse_xctrace_time_profile_xml(xml);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), xml).unwrap();
+        let parsed = parse_xctrace_time_profile(file.path()).unwrap();
         assert_eq!(parsed.total_samples, 2);
         assert_eq!(parsed.self_counts["_M0foo"], 2);
         assert_eq!(parsed.inclusive_counts["_M0bar"], 2);
@@ -1934,7 +1904,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_perf_script_callchains() {
+    fn parses_perf_script_file() {
         let script = r#"
             main 1234 [001] 10.000000: cpu-clock:
         400000000001 _M0hot+0x14 (/tmp/main.exe)
@@ -1949,7 +1919,9 @@ mod tests {
         7f0000000006 __libc_poll (/usr/lib/libc.so.6)
 "#;
 
-        let parsed = parse_perf_script_output(script);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), script).unwrap();
+        let parsed = parse_perf_script(file.path()).unwrap();
         assert_eq!(parsed.observed_rows, 3);
         assert_eq!(parsed.running_samples, 3);
         assert_eq!(parsed.total_samples, 2);
@@ -2199,14 +2171,11 @@ mod tests {
     #[test]
     fn profile_output_reuses_run_artifact_package_dir() {
         let dir = default_output_dir(
-            Path::new("./_build"),
-            TargetBackend::Native,
-            OptLevel::Release,
-            RunMode::Run,
-            Path::new("./_build/native/release/build/cmd/main/main.exe"),
+            Path::new("./_build/native-windows/release/build"),
+            Path::new("./_build/native-windows/release/build/cmd/main/main.exe"),
         );
 
-        assert!(dir.starts_with("./_build/native/release/profile/cmd/main"));
+        assert!(dir.starts_with("./_build/native-windows/release/profile/cmd/main"));
     }
 
     #[test]

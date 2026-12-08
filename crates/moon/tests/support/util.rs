@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -23,7 +23,9 @@ use std::{
 };
 
 use expect_test::Expect;
-use moonutil::{compiler_flags, target::TargetBackend, text::StringExt};
+use moonutil::{compiler_flags, target::TargetBackend};
+#[cfg(unix)]
+use regex::Regex;
 use sha2::{Digest, Sha256};
 
 static MOONRUN_BIN: OnceLock<PathBuf> = OnceLock::new();
@@ -39,13 +41,13 @@ pub(crate) fn moon_bin() -> PathBuf {
 pub(crate) fn moonrun_bin() -> PathBuf {
     MOONRUN_BIN
         .get_or_init(|| {
+            // Use the workspace manifest so dependency features match an outer
+            // workspace build. Request only the host moonrun binary and keep
+            // Cargo's default target layout to reuse that build's artifacts.
             escargot::CargoBuild::new()
-                .manifest_path(
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../moonrun/Cargo.toml"),
-                )
+                .manifest_path(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml"))
                 .bin("moonrun")
                 .current_release()
-                .current_target()
                 .run()
                 .expect("failed to build moonrun")
                 .path()
@@ -55,23 +57,70 @@ pub(crate) fn moonrun_bin() -> PathBuf {
 }
 
 #[cfg(unix)]
-pub(crate) fn normalize_apple_archiver(s: &mut String) {
-    #[cfg(target_os = "macos")]
-    if let Ok(output) = std::process::Command::new("xcrun")
-        .args(["--find", "libtool"])
-        .output()
-        && output.status.success()
-        && let Some(libtool) = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .next()
-            .map(str::trim)
-    {
-        *s = s.replace(libtool, "/usr/bin/libtool");
-    }
-    *s = s.replace("libtool -static -o", "ar -r -c -s");
-    // Keep the normalized command and its executable input portable together.
-    *s = s.replace("/usr/bin/libtool", "$HOST_AR");
-    *s = s.replace("/usr/bin/ar", "$HOST_AR");
+pub(crate) fn normalize_host_archiver(s: &mut String) {
+    static ARCHIVE_WRAPPER: OnceLock<Regex> = OnceLock::new();
+    static HOST_ARCHIVER: OnceLock<snapbox::Redactions> = OnceLock::new();
+    static ARCHIVE_CREATE_ARGS: OnceLock<snapbox::Redactions> = OnceLock::new();
+
+    // Hosts whose `ar` updates archives in place run it through
+    // `moon tool archive`, while macOS runs `libtool` directly.
+    // Drop that wrapper so host-archiver snapshots match on both.
+    let archive_wrapper = ARCHIVE_WRAPPER.get_or_init(|| {
+        Regex::new(r"moon tool archive --output \S+ -- ((?:/usr/bin/)?ar )")
+            .expect("valid archive wrapper regex")
+    });
+    *s = archive_wrapper.replace_all(s, "$1").into_owned();
+
+    let host_archiver = HOST_ARCHIVER.get_or_init(|| {
+        let mut redactions = snapbox::Redactions::new();
+        redactions
+            .insert("[ARCHIVER]", "/usr/bin/libtool")
+            .expect("valid libtool redaction");
+        redactions
+            .insert("[ARCHIVER]", "/usr/bin/ar")
+            .expect("valid ar redaction");
+        #[cfg(target_os = "macos")]
+        if let Ok(output) = std::process::Command::new("xcrun")
+            .args(["--find", "libtool"])
+            .output()
+            && output.status.success()
+            && let Some(libtool) = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .next()
+                .map(str::trim)
+        {
+            redactions
+                .insert("[ARCHIVER]", libtool.to_owned())
+                .expect("valid xcrun libtool redaction");
+        }
+        redactions
+            .insert(
+                "[ARCHIVER]",
+                Regex::new(r"(?m)^(?<redacted>libtool|ar) ")
+                    .expect("valid bare archiver command regex"),
+            )
+            .expect("valid bare archiver redaction");
+        redactions
+    });
+    *s = host_archiver.redact(s);
+
+    // Redact create arguments only after a recognized host archiver. A build
+    // graph can also contain an explicit package archiver whose arguments must
+    // remain visible in the snapshot.
+    let archive_create_args = ARCHIVE_CREATE_ARGS.get_or_init(|| {
+        let mut redactions = snapbox::Redactions::new();
+        redactions
+            .insert(
+                "[CREATE_ARGS]",
+                Regex::new(
+                    r"\[ARCHIVER\] (?<redacted>-static -no_warning_for_no_symbols -o|-r -c -s)",
+                )
+                .expect("valid archive create arguments regex"),
+            )
+            .expect("valid archive create arguments redaction");
+        redactions
+    });
+    *s = archive_create_args.redact(s);
 }
 
 pub(crate) fn toolchain_root_for_tests() -> PathBuf {
@@ -94,17 +143,6 @@ pub(crate) fn toolchain_root_for_tests() -> PathBuf {
 
 pub(crate) fn replace_dir(s: &str, dir: impl AsRef<std::path::Path>) -> String {
     let s = s.replace("\\\\", "\\");
-    let s = moonutil::toolchain::BINARIES.all_moon_bins().iter().fold(
-        s.to_string(),
-        |s, (name, path)| {
-            let path = match *name {
-                #[allow(deprecated)]
-                "moon" | "moonrun" => snapbox::cmd::cargo_bin(name),
-                _ => path.clone(),
-            };
-            s.replace(path.to_string_lossy().as_ref(), name)
-        },
-    );
     let s = if let Some(path) = MOONRUN_BIN.get() {
         let path = path.to_string_lossy();
         let s = s.replace(path.as_ref(), "moonrun");
@@ -112,6 +150,13 @@ pub(crate) fn replace_dir(s: &str, dir: impl AsRef<std::path::Path>) -> String {
     } else {
         s
     };
+    // Match the extended spelling before its ordinary suffix. Apply the same
+    // JSON-backslash normalization used above to the canonical root.
+    let canonical_root = std::fs::canonicalize(dir.as_ref()).unwrap();
+    let canonical_root = canonical_root.to_string_lossy();
+    let s = s.replace(canonical_root.as_ref(), "$ROOT");
+    let s = s.replace(&canonical_root.replace("\\\\", "\\"), "$ROOT");
+    let s = s.replace(&canonical_root.replace('\\', "/"), "$ROOT");
     let path_str1 = dunce::canonicalize(dir)
         .unwrap()
         .to_str()
@@ -123,10 +168,10 @@ pub(crate) fn replace_dir(s: &str, dir: impl AsRef<std::path::Path>) -> String {
     let s = s.replace(&path_str1, "$ROOT");
     let s = s.replace(&path_str2, "$ROOT");
     let toolchain_root = toolchain_root_for_tests();
-    let moon_home = moonutil::toolchain::home();
+    let moon_home = moonutil::MOON_HOME.root();
     let show_toolchain_root = match (
         dunce::canonicalize(&toolchain_root),
-        dunce::canonicalize(&moon_home),
+        dunce::canonicalize(moon_home),
     ) {
         (Ok(toolchain_root), Ok(moon_home)) => toolchain_root != moon_home,
         _ => toolchain_root != moon_home,
@@ -162,7 +207,9 @@ pub(crate) fn replace_dir(s: &str, dir: impl AsRef<std::path::Path>) -> String {
         dunce::canonicalize(moon_home).unwrap().to_str().unwrap(),
         "$MOON_HOME",
     );
-    let s = if let Ok(toolchain) = compiler_flags::default_native_toolchain(None) {
+    let s = if let Ok(toolchain) = compiler_flags::global_compiler().and_then(|global| {
+        compiler_flags::effective_native_toolchain(global.map(|compiler| compiler.cc()), None)
+    }) {
         let cc = toolchain.cc();
         let s = s.replace(&cc.ar_path, cc.ar_name());
         s.replace(&cc.cc_path, cc.cc_name())
@@ -222,90 +269,6 @@ pub(crate) fn core_package_interfaces(backend: TargetBackend) -> Vec<(String, Pa
     interfaces
 }
 
-fn core_import_specs(backend: TargetBackend) -> Vec<String> {
-    core_package_interfaces(backend)
-        .into_iter()
-        .map(|(package, _)| package)
-        .filter(|package| !package.split('/').any(|segment| segment == "internal"))
-        .map(|package| {
-            let name = package.rsplit('/').next().unwrap();
-            let alias = if package.starts_with("immut/") {
-                package.as_str()
-            } else {
-                name
-            };
-            format!("{package}/{name}.mi:{alias}")
-        })
-        .collect()
-}
-
-/// Collapse toolchain-owned `core` imports in dry-run commands to one marker.
-///
-/// Single-file builds import every public package in the installed core bundle.
-/// Validate that inventory before collapsing it so toolchain additions do not
-/// expand the snapshot without weakening the behavior under test.
-pub(crate) fn collapse_core_import_args(s: &str, backend: TargetBackend) -> String {
-    // These snapshots use one logical toolchain root for every installation layout.
-    let s = s.replace("$MOON_TOOLCHAIN_ROOT", "$MOON_HOME");
-    let expected_imports = core_import_specs(backend);
-    let bundle = core_bundle_for_tests(backend);
-    let mut bundle_prefixes = vec![format!("{}/", bundle.to_string_lossy().replace('\\', "/"))];
-    for root in [moonutil::toolchain::home(), toolchain_root_for_tests()] {
-        if let Ok(relative) = bundle.strip_prefix(root) {
-            bundle_prefixes.push(format!(
-                "$MOON_HOME/{}/",
-                relative.to_string_lossy().replace('\\', "/")
-            ));
-        }
-    }
-
-    let mut lines = s.lines();
-    let command = lines.next().expect("missing single-file command");
-    let mut args = shlex::split(command).expect("invalid single-file command");
-    let imports_start = args
-        .iter()
-        .position(|arg| arg == "-i")
-        .expect("missing core imports");
-    let mut imports_end = imports_start;
-    while args.get(imports_end).is_some_and(|arg| arg == "-i") {
-        assert!(
-            args.get(imports_end + 1).is_some(),
-            "missing import after `-i`"
-        );
-        imports_end += 2;
-    }
-
-    let mut actual_imports = args[imports_start..imports_end]
-        .chunks_exact(2)
-        .map(|import| {
-            assert_eq!(import[0], "-i", "unexpected argument among core imports");
-            bundle_prefixes
-                .iter()
-                .find_map(|prefix| import[1].strip_prefix(prefix))
-                .expect("unexpected non-core import")
-                .to_owned()
-        })
-        .collect::<Vec<_>>();
-    actual_imports.sort();
-    assert_eq!(
-        actual_imports, expected_imports,
-        "single-file command must import every public core package exactly once"
-    );
-
-    args.splice(
-        imports_start..imports_end,
-        ["-i".to_owned(), "$MOON_HOME/lib/core/<imports>".to_owned()],
-    );
-    let mut output = std::iter::once(moonutil::shlex::join_unix(args.iter().map(String::as_str)))
-        .chain(lines.map(str::to_owned))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if s.ends_with('\n') {
-        output.push('\n');
-    }
-    output
-}
-
 pub(crate) fn copy(src: &Path, dest: &Path) -> anyhow::Result<()> {
     moon_test_util::test_dir::copy_tree(src, dest, true)
 }
@@ -325,19 +288,14 @@ pub(crate) fn cache_registry_package(
     }
     let zip = archive.finish().unwrap().into_inner();
 
-    let (username, package) = name.split_once('/').unwrap();
-    let zip_path = moon_home
-        .join("registry/cache")
-        .join(username)
-        .join(package)
-        .join(format!("{version}.zip"));
+    let layout = moonutil::MoonHomeLayout::new(moon_home.to_path_buf());
+    let module_name: moonutil::module_name::ModuleName = name.into();
+    let version = version.parse().unwrap();
+    let zip_path = layout.registry_source_archive_path(&module_name, &version);
     std::fs::create_dir_all(zip_path.parent().unwrap()).unwrap();
     std::fs::write(&zip_path, &zip).unwrap();
 
-    let index_path = moon_home
-        .join("registry/index/user")
-        .join(username)
-        .join(format!("{package}.index"));
+    let index_path = layout.registry_index_file(&module_name);
     std::fs::create_dir_all(index_path.parent().unwrap()).unwrap();
     std::fs::write(
         &index_path,
@@ -351,9 +309,10 @@ pub(crate) fn cache_registry_package(
     (zip_path, index_path)
 }
 
+/// Read test text with CRLF normalized for cross-platform assertions and edits.
 #[track_caller]
 pub(crate) fn read<P: AsRef<Path>>(p: P) -> String {
-    std::fs::read_to_string(p).unwrap().replace_crlf_to_lf()
+    std::fs::read_to_string(p).unwrap().replace("\r\n", "\n")
 }
 
 /// Asserts the `shlex`'d result of the given string is equal to the expected
@@ -411,39 +370,58 @@ fn split_command_line(kind: &str, idx: usize, line: &str) -> Result<Vec<String>,
     })
 }
 
-#[track_caller]
-pub(crate) fn run_moon_cmdtest(case_dir: &str) {
-    let test_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/test_cases")
-        .join(case_dir)
-        .join("moon.test");
-
-    let update = std::env::var_os("UPDATE_EXPECT").is_some();
-    let toolchain_root = toolchain_root_for_tests();
-    let exit_code =
-        moon_test_util::cmdtest::run::t(&test_path, &moon_bin(), update, Some(&toolchain_root));
-
-    assert_eq!(exit_code, 0, "cmdtest failed for {}", test_path.display());
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{assert_command_matches, collapse_core_import_args, replace_dir};
+    use super::{assert_command_matches, replace_dir};
     use expect_test::expect;
-    use moonutil::target::TargetBackend;
 
     #[cfg(unix)]
     #[test]
-    fn normalize_apple_archiver_uses_host_marker_for_commands_and_inputs() {
-        let mut apple_command = "/usr/bin/libtool -static -o output.a input.o".to_string();
-        super::normalize_apple_archiver(&mut apple_command);
-        assert_eq!(apple_command, "$HOST_AR -r -c -s output.a input.o");
+    fn normalize_host_archiver_keeps_platform_choices_visible() {
+        let mut apple_command =
+            "/usr/bin/libtool -static -no_warning_for_no_symbols -o output.a input.o".to_string();
+        super::normalize_host_archiver(&mut apple_command);
+        assert_eq!(apple_command, "[ARCHIVER] [CREATE_ARGS] output.a input.o");
+
+        let mut ar_command = "/usr/bin/ar -r -c -s output.a input.o".to_string();
+        super::normalize_host_archiver(&mut ar_command);
+        assert_eq!(ar_command, "[ARCHIVER] [CREATE_ARGS] output.a input.o");
+
+        let mut custom_archiver = "stubar -r -c -s output.a input.o".to_string();
+        super::normalize_host_archiver(&mut custom_archiver);
+        assert_eq!(custom_archiver, "stubar -r -c -s output.a input.o");
+
+        let mut multiline =
+            "previous command\nlibtool -static -no_warning_for_no_symbols -o output.a input.o"
+                .to_string();
+        super::normalize_host_archiver(&mut multiline);
+        assert_eq!(
+            multiline,
+            "previous command\n[ARCHIVER] [CREATE_ARGS] output.a input.o"
+        );
 
         for input in ["/usr/bin/libtool", "/usr/bin/ar"] {
             let mut input = input.to_string();
-            super::normalize_apple_archiver(&mut input);
-            assert_eq!(input, "$HOST_AR");
+            super::normalize_host_archiver(&mut input);
+            assert_eq!(input, "[ARCHIVER]");
         }
+
+        for wrapped_host_ar in [
+            "moon tool archive --output out.a -- /usr/bin/ar -r -c -s out.a in.o",
+            "moon tool archive --output out.a -- ar -r -c -s out.a in.o",
+        ] {
+            let mut wrapped_host_ar = wrapped_host_ar.to_string();
+            super::normalize_host_archiver(&mut wrapped_host_ar);
+            assert_eq!(wrapped_host_ar, "[ARCHIVER] [CREATE_ARGS] out.a in.o");
+        }
+
+        let mut wrapped_custom_ar =
+            "moon tool archive --output out.a -- stubar -r -c -s out.a in.o".to_string();
+        super::normalize_host_archiver(&mut wrapped_custom_ar);
+        assert_eq!(
+            wrapped_custom_ar,
+            "moon tool archive --output out.a -- stubar -r -c -s out.a in.o"
+        );
     }
 
     #[test]
@@ -461,29 +439,20 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
-    fn collapse_core_import_args_rejects_duplicate_and_non_core_imports() {
-        let backend = TargetBackend::WasmGC;
-        let bundle = "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/";
-        let imports = super::core_import_specs(backend)
-            .into_iter()
-            .map(|import| format!("-i '{bundle}{import}'"))
-            .collect::<Vec<_>>();
-        let command = |extra_import: &str| {
-            format!(
-                "moonc build-package main.mbt {} {extra_import} -pkg-sources moon/test/single:.\n",
-                imports.join(" ")
-            )
-        };
-
-        for extra_import in [imports[0].as_str(), "-i ./local.mi:local"] {
-            assert!(
-                std::panic::catch_unwind(|| {
-                    collapse_core_import_args(&command(extra_import), backend)
-                })
-                .is_err(),
-                "accepted unexpected import: {extra_import}"
-            );
+    fn replace_dir_replaces_verbatim_root_before_ordinary_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::fs::canonicalize(dir.path())
+            .unwrap()
+            .join("_build")
+            .join("main.mi");
+        for spelling in [
+            path.to_string_lossy().replace('\\', "\\\\"),
+            path.display().to_string(),
+            path.to_string_lossy().replace('\\', "/"),
+        ] {
+            assert_eq!(replace_dir(&spelling, dir.path()), "$ROOT/_build/main.mi");
         }
     }
 

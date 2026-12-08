@@ -39,6 +39,8 @@ The facade does not own Process Passthrough, Progress Displays, compiler diagnos
 
 The quiet user-log level follows `UserLog` and suppresses warnings. Default levels and informational formatting remain command-specific until affected command snapshots make any intended behavior change visible.
 
+After argument parsing selects a command, commands that promise one complete machine-readable result are a scoped exception to the usual channel mapping: the CLI may construct a capturing `UserLog`, preserve its level filtering and event order, and serialize those events inside the stdout Command Result. Help and argument-parse failures remain on the parser's native output path. Build executors return compiler diagnostics as data for the same final render; they do not receive `CommandOutput`. Such a mode must suppress terminal progress and tracing output so stderr remains empty.
+
 ## Slices and Blocking Edges
 
 ### CO-1: Prove the seam with `moon info`
@@ -90,9 +92,9 @@ Blocks: CO-6, CO-7
 
 - Pass the command-owned `UserLog` through every build-facing command family.
 - Preserve each command's current default log level; pin error-only `--quiet` and the bare informational-message policy.
-- Emit user-facing events directly through `UserLog`; do not buffer them in a parallel warning transport.
+- Emit operational events through the invocation's `UserLog`. Domain errors and warnings remain data; callers convert them to diagnostics or User Logs instead of capturing log messages to recover results.
 - Keep output policy out of build planning configuration by passing `UserLog` only to operations that emit events.
-- Treat promotion of semantic warnings under `--deny-warn` as a separate policy change at the `UserLog` seam.
+- Apply `--deny-warn` as diagnostic policy, independently of User Log filtering. Extending it to previously unnumbered warnings is a separate behavior change.
 - Delete `UserDiagnostics` after its last caller moves; do not keep it as a permanent wrapper over `UserLog`.
 - Done when `UserDiagnostics` is removed and all user-authored log sites use the shared level policy.
 
@@ -115,12 +117,18 @@ Blocks: CO-7
 
 ### CO-6: Move package-manager presentation to the CLI seam
 
+Status: in progress
+
 Blocked by: CO-3, CO-4
 
 - Replace `mooncake` direct result printing with returned report data or writer-based rendering.
 - Pass `UserLog` only to operations whose user-facing events occur during long-running work such as downloads.
 - Migrate add, fetch, tree, work, update, install, and registry notifications in small command-family changes.
 - Done when `mooncake` has no unclassified direct stdout or stderr writes.
+
+`tree` has been migrated: `mooncake::pkg::tree::tree` returns the resolved
+graph, and `moon` renders the text tree and the `--json` command result through
+`CommandOutput` (`crates/moon/src/cli/tree.rs`).
 
 ### CO-7: Classify build execution output
 
@@ -142,6 +150,13 @@ Blocked by: CO-6, CO-7
 - Add a lightweight repository check or documented allowlist only after the categories are stable.
 - Update developer reference documentation with the final ownership rules and remove this migration roadmap.
 - Done when new unclassified MoonBuild-authored output is difficult to introduce accidentally.
+
+## Remaining Diagnostic Ownership Work
+
+- Give each check attempt ownership of its parsed manifest inputs, independently of output lifetime and format.
+- Remove output reconstruction in nested operations such as standalone builds and check's formatting pass. Keep output setup at the invocation owner.
+
+For each slice, preserve diagnostic identity, warning policy, output channels, and diagnostics collected before a failure. Do not merge domain warnings into a universal logging model.
 
 ## Review and Verification Per Slice
 

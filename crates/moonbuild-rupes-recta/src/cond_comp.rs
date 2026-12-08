@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -94,7 +94,13 @@ pub(crate) fn file_metadatas<'a>(
         } else {
             let (backend, remaining) = get_file_target_backend(without_mbt);
             let cond = MetadataCompileCondition {
-                backend: backend.map_or_else(|| TargetBackend::all().into(), |x| vec![x]),
+                backend: TargetBackend::all()
+                    .iter()
+                    .copied()
+                    .filter(|actual| {
+                        backend.is_none_or(|target| actual.matches_file_target(target))
+                    })
+                    .collect(),
                 optlevel: OptLevel::all().to_vec(),
             };
             (cond, remaining)
@@ -146,7 +152,7 @@ fn should_compile_using_filename_without_test_kind(
 
     let (backend, remaining) = get_file_target_backend(filename);
     if let Some(backend) = backend
-        && backend != actual_backend
+        && !actual_backend.matches_file_target(backend)
     {
         return None;
     }
@@ -186,4 +192,44 @@ pub enum FileTestKind {
     NoTest,
     Whitebox,
     Blackbox,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moonutil::manifest::parse_package;
+
+    #[test]
+    fn native_filenames_match_llvm_in_selection_and_metadata() {
+        use TargetBackend::{Js, LLVM, Native};
+
+        let pkg = parse_package("", Path::new("moon.pkg"), &mut Vec::new())
+            .expect("empty package should parse");
+
+        for (filename, expected_backends) in [
+            ("lib.native.mbt", vec![Native, LLVM]),
+            ("lib_test.native.mbt", vec![Native, LLVM]),
+            ("lib_wbtest.native.mbt", vec![Native, LLVM]),
+            ("lib.llvm.mbt", vec![LLVM]),
+            ("lib_test.llvm.mbt", vec![LLVM]),
+            ("lib_wbtest.llvm.mbt", vec![LLVM]),
+            ("lib.js.mbt", vec![Js]),
+        ] {
+            let path = Path::new(filename);
+            let (_, _, metadata) = file_metadatas(&pkg, std::iter::once(path))
+                .next()
+                .expect("file should have metadata");
+            assert_eq!(metadata.backend, expected_backends, "{filename}");
+
+            for &optlevel in OptLevel::all() {
+                for &backend in TargetBackend::all() {
+                    let selected =
+                        classify_files(&pkg, std::iter::once(path), optlevel, backend).next();
+                    let expected = expected_backends.contains(&backend);
+                    assert_eq!(selected.is_some(), expected, "{filename}: {backend}");
+                    assert_eq!(metadata.eval(optlevel, backend), expected);
+                }
+            }
+        }
+    }
 }

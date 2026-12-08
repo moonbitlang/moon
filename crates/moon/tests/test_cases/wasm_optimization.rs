@@ -1,0 +1,95 @@
+// moon: The build system and package manager for MoonBit.
+// Copyright (C) 2026 International Digital Economy Academy
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
+
+use super::*;
+
+#[test]
+fn release_wasm_optimizes_the_linked_binary() {
+    let dir = Fixture::readonly("wasm_module_name/versioned");
+    for (separate, linker) in [("0", "moonc link-core"), ("1", "moonc wasm-ld")] {
+        let output = get_stdout_with_envs(
+            &dir,
+            ["build", "--release", "--target", "wasm", "--dry-run"],
+            [("MOON_SEPARATE_COMPILATION", separate)],
+        );
+        // Only a finished module can be optimized. Both linkers must feed the
+        // optimizer, and the optimizer alone writes the public artifact path.
+        let commands: Vec<_> = output.lines().collect();
+        let [.., link, optimize] = commands.as_slice() else {
+            panic!("missing Wasm link and optimization: {output}");
+        };
+        assert!(link.starts_with(linker), "{link}");
+        assert!(optimize.starts_with("moon-wasm-opt "), "{optimize}");
+        let link = shlex::split(link).unwrap();
+        let optimize = shlex::split(optimize).unwrap();
+        let linked = &link.windows(2).find(|args| args[0] == "-o").unwrap()[1];
+        let executable = &optimize.windows(2).find(|args| args[0] == "-o").unwrap()[1];
+        assert!(optimize.contains(linked));
+        assert_ne!(linked, executable);
+        assert!(executable.ends_with("/wasm/release/build/app/app.wasm"));
+    }
+}
+
+#[test]
+fn release_wasm_test_drivers_run_after_optimization() {
+    // The test driver uses exception tags even when every test succeeds.
+    let dir = Fixture::readonly("wasm_module_name/versioned");
+    assert_eq!(
+        get_stdout(
+            &dir,
+            ["test", "--release", "--target", "wasm", "--output-wat"]
+        ),
+        "Total tests: 2, passed: 2, failed: 0.\n"
+    );
+    assert!(
+        dir.target_dir()
+            .unwrap()
+            .join("wasm/release/test/app/app.internal_test.wat")
+            .is_file()
+    );
+}
+
+#[test]
+fn explicit_wide_arithmetic_keeps_the_linkers_instructions() {
+    // Multiplying BigInts makes moonc use the requested wide multiply.
+    let dir = Fixture::copied("wasm_module_name/versioned");
+    std::fs::write(
+        dir.join("app/main.mbt"),
+        "fn main { println(123456789012345678901234567890N * 23456789012345678901234567890N) }\n",
+    )
+    .unwrap();
+    for (file, option) in [
+        (
+            "app/moon.pkg",
+            r#"options(link: {"wasm": {"flags": ["-wide-arithmetic"]}})"#,
+        ),
+        ("moon.mod", r#"options("link-flags": ["-wide-arithmetic"])"#),
+    ] {
+        let path = dir.join(file);
+        let original = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{original}\n{option}\n")).unwrap();
+        get_stdout(
+            &dir,
+            ["build", "--release", "--target", "wasm", "--output-wat"],
+        );
+        let wat =
+            std::fs::read_to_string(dir.join("_build/wasm/release/build/app/app.wat")).unwrap();
+        assert!(wat.contains("i64.mul_wide_u"), "{file}");
+        std::fs::write(path, original).unwrap();
+    }
+}

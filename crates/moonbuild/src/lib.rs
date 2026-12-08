@@ -1,32 +1,62 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 #![warn(clippy::clone_on_ref_ptr)]
 
-pub mod bench;
-pub mod benchmark;
-pub mod build_script;
-pub mod doc_http;
-pub mod dry_run;
-pub mod entry;
-pub mod expect;
-pub mod new;
-pub mod runtest;
-pub mod section_capture;
-pub mod test_utils;
-pub mod upgrade;
+pub mod compile;
+pub mod execution;
+mod metadata;
+pub mod prepare;
+
+use indexmap::IndexMap;
+use moonbuild_rupes_recta::{
+    BuildConfiguration, ResolvedProject, build_plan::ArtifactKey,
+    target_layout::ArtifactPathResolver,
+};
+use moonutil::target::TargetBackend;
+use std::path::PathBuf;
+
+/// Build metadata containing information needed for build context and results.
+/// The build graph is kept separate to allow execute_build to take ownership of it.
+pub struct BuildMeta {
+    /// The project declarations with resolved module and package dependencies.
+    pub resolved_project: ResolvedProject,
+
+    /// The list of artifacts that will be produced
+    pub artifacts: IndexMap<ArtifactKey, Vec<PathBuf>>,
+
+    /// The semantic selection used to resolve and build these artifacts.
+    configuration: BuildConfiguration,
+
+    /// Physical artifact path resolver selected for this build.
+    artifact_paths: ArtifactPathResolver,
+}
+
+impl BuildMeta {
+    pub fn configuration(&self) -> BuildConfiguration {
+        self.configuration
+    }
+
+    pub fn artifact_paths(&self) -> &ArtifactPathResolver {
+        &self.artifact_paths
+    }
+
+    pub fn target_backend(&self) -> TargetBackend {
+        self.configuration.backend
+    }
+}

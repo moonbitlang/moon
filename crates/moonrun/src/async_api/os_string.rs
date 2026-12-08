@@ -1,61 +1,109 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use crate::async_host::{AsyncHostError, AsyncHostResult, write_u16};
+use std::ffi::{OsStr, OsString};
+
+use crate::async_host::{AsyncHostError, AsyncHostResult, read_u16, write_u16};
 
 use super::context::ImportContext;
 
+// Async OsString imports pass MoonBit String data and a UTF-16 code-unit
+// length. Unix needs valid Unicode before encoding it as native UTF-8, while
+// Windows OsString preserves the original UTF-16 code units.
+pub(super) fn read_guest(
+    context: &mut ImportContext<'_>,
+    ptr: u32,
+    len: u32,
+) -> AsyncHostResult<OsString> {
+    context.with_memory_mut(|memory| {
+        let units = read_u16(memory, ptr, len)?;
+        guest_os_string_from_utf16(&units)
+    })
+}
+
+#[cfg(unix)]
+pub(super) fn encode_guest_units(value: &OsStr) -> AsyncHostResult<Vec<u16>> {
+    let value = value.to_str().ok_or(AsyncHostError::Inval)?;
+    Ok(value.encode_utf16().collect())
+}
+
+#[cfg(windows)]
+pub(super) fn encode_guest_units(value: &OsStr) -> AsyncHostResult<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+
+    Ok(value.encode_wide().collect())
+}
+
+#[cfg(unix)]
+fn guest_os_string_from_utf16(units: &[u16]) -> AsyncHostResult<OsString> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let value = char::decode_utf16(units.iter().copied())
+        .collect::<Result<String, _>>()
+        .map_err(|_| AsyncHostError::Inval)?;
+    Ok(OsString::from_vec(value.into_bytes()))
+}
+
+#[cfg(windows)]
+fn guest_os_string_from_utf16(units: &[u16]) -> AsyncHostResult<OsString> {
+    use std::os::windows::ffi::OsStringExt;
+
+    Ok(OsString::from_wide(units))
+}
+
 pub(super) fn decode_len(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     ptr: u64,
-    offset: i32,
+    offset: u32,
     len: i32,
-) -> AsyncHostResult<i32> {
+) -> AsyncHostResult<u32> {
     let string = context
         .host
-        .with_c_buffer(ptr, |buffer| decode_native_string(buffer, offset, len))?;
+        .buffers()
+        .with_buffer(ptr, |buffer| decode_native_string(buffer, offset, len))?;
     utf16_len(&string)
 }
 
 pub(super) fn decode(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     ptr: u64,
-    offset: i32,
+    offset: u32,
     len: i32,
-    out: i32,
-    out_len: i32,
+    out: u32,
+    out_len: u32,
 ) -> AsyncHostResult<()> {
     let string = context
         .host
-        .with_c_buffer(ptr, |buffer| decode_native_string(buffer, offset, len))?;
+        .buffers()
+        .with_buffer(ptr, |buffer| decode_native_string(buffer, offset, len))?;
     let units = string.encode_utf16().collect::<Vec<_>>();
-    let actual_len = i32::try_from(units.len()).map_err(|_| AsyncHostError::Fault)?;
+    let actual_len = u32::try_from(units.len()).map_err(|_| AsyncHostError::Fault)?;
     if actual_len != out_len {
         return Err(AsyncHostError::Inval);
     }
     context.with_memory_mut(|memory| write_u16(memory, out, &units))
 }
 
-fn utf16_len(string: &str) -> AsyncHostResult<i32> {
-    i32::try_from(string.encode_utf16().count()).map_err(|_| AsyncHostError::Fault)
+fn utf16_len(string: &str) -> AsyncHostResult<u32> {
+    u32::try_from(string.encode_utf16().count()).map_err(|_| AsyncHostError::Fault)
 }
 
-fn decode_native_string(bytes: &[u8], offset: i32, len: i32) -> AsyncHostResult<String> {
+fn decode_native_string(bytes: &[u8], offset: u32, len: i32) -> AsyncHostResult<String> {
     let offset = usize::try_from(offset).map_err(|_| AsyncHostError::Fault)?;
     let bytes = bytes.get(offset..).ok_or(AsyncHostError::Fault)?;
     let bytes = native_string_bytes(bytes, len)?;
@@ -111,6 +159,39 @@ fn decode_native_string_bytes(bytes: &[u8]) -> AsyncHostResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_guest_os_string_rejects_unpaired_surrogate() {
+        assert_eq!(
+            guest_os_string_from_utf16(&[0xd800]),
+            Err(AsyncHostError::Inval)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_guest_encoding_rejects_non_utf8_os_string() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let value = OsString::from_vec(b"/tmp/\xff".to_vec());
+
+        assert_eq!(
+            encode_guest_units(value.as_os_str()),
+            Err(AsyncHostError::Inval)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_guest_encoding_preserves_wide_units() {
+        let value = OsString::from("A\u{10000}");
+
+        assert_eq!(
+            encode_guest_units(value.as_os_str()).unwrap(),
+            vec![0x0041, 0xd800, 0xdc00]
+        );
+    }
 
     #[cfg(unix)]
     #[test]

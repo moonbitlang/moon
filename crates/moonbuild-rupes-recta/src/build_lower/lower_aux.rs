@@ -1,333 +1,271 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 //! Lowering implementation for auxiliary build steps.
 
 use moonutil::{
-    compiler_flags::{
-        ArchiverConfigBuilder, CCConfigBuilder, OptLevel as CCOptLevel, OutputType as CCOutputType,
-        make_archiver_command_resolved, make_cc_command_resolved,
-    },
     resolution::{ModuleId, ModuleSourceKind},
-    test_metadata::DriverKind,
     toolchain::BINARIES,
 };
 use tracing::{Level, instrument};
 
 use crate::{
-    build_action_plan::BuildProduct,
     build_lower::compiler::{CmdlineAbstraction, MoondocCommand, Mooninfo},
-    build_plan::{BuildRuntimeInfo, BuildTargetInfo, PrebuildInfo},
-    model::{BuildTarget, OperatingSystem, PackageId, TargetKind},
+    build_plan::{ArtifactKey, BuildRuntimeInfo, BuildTargetInfo, PrebuildInfo},
+    model::{BuildTarget, CCOptLevel, PackageId, TargetKind},
 };
 
-use super::{BuildCommand, LoweringError, compiler, context::ActionProducts, moonc_command};
+use super::compiler::native::{
+    ArchiverConfig, CCConfig, OutputType as CCOutputType, make_cc_command,
+};
+use super::{BuildCommand, LoweringError, compiler, context::ActionArtifacts};
+
+const LEGACY_ASYNC_RUNTIME_PACKAGE: &str = "moonbitlang/async";
+const CORE_ASYNC_RUNTIME_PACKAGE: &str = "moonbitlang/core/async";
 
 impl<'a> super::LoweringContext<'a> {
-    #[instrument(level = Level::DEBUG, skip(self, products, info))]
-    pub(super) fn lower_gen_test_driver(
-        &mut self,
-        products: &ActionProducts,
+    #[instrument(level = Level::DEBUG, skip(self, artifacts))]
+    pub(super) fn lower_generate_node_test_package_config(
+        &self,
+        artifacts: &ActionArtifacts,
+        package: PackageId,
+    ) -> BuildCommand {
+        let output = artifacts.single_output_path_matching(|artifact| {
+            matches!(
+                artifact,
+                ArtifactKey::NodeTestPackageConfig {
+                    package: artifact_package
+                } if *artifact_package == package
+            )
+        });
+        let commandline = compiler::MoonGenerateNodeTestPackageConfig {
+            output: output.into(),
+        }
+        .build_command(&*BINARIES.moonbuild);
+
+        BuildCommand {
+            commandline: commandline.into(),
+            extra_inputs: vec![],
+        }
+    }
+
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
+    pub(super) fn lower_gen_test_info(
+        &self,
+        artifacts: &ActionArtifacts,
         target: BuildTarget,
         info: &BuildTargetInfo,
+    ) -> Result<BuildCommand, LoweringError> {
+        let output = artifacts.single_output_path();
+        // The whitebox executable also compiles ordinary sources, but their
+        // inline tests are registered by the separate internal driver.
+        let files = if target.kind == TargetKind::WhiteboxTest {
+            &info.whitebox_files
+        } else {
+            &info.regular_files
+        };
+        let cmd = compiler::MooncGenTestInfo {
+            files,
+            doctest_only_files: &info.doctest_files,
+            output: &output,
+            target_backend: self.opt.configuration().backend,
+            include_doctests: target.kind == TargetKind::BlackboxTest,
+            patch_file: info.patch_file.as_deref(),
+        };
+        let commandline =
+            super::moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &output)?;
+        let extra_inputs = files
+            .iter()
+            .chain(&info.doctest_files)
+            .chain(&info.patch_file)
+            .cloned()
+            .collect();
+        Ok(BuildCommand {
+            commandline,
+            extra_inputs,
+        })
+    }
+
+    #[instrument(level = Level::DEBUG, skip(self, artifacts))]
+    pub(super) fn lower_gen_test_driver(
+        &self,
+        artifacts: &ActionArtifacts,
+        target: BuildTarget,
     ) -> BuildCommand {
         let package = self.get_package(target);
-        let output_driver = products.single_output_path_matching(|product| {
-            matches!(
-                product,
-                BuildProduct::GeneratedTestDriver {
-                    target: product_target,
-                    ..
-                } if *product_target == target
-            )
+        let output = artifacts.single_output_path();
+        let metadata = artifacts.single_dependency_path_matching(|key| {
+            matches!(key, ArtifactKey::GeneratedTestMetadata { .. })
         });
-        let output_metadata = products.single_output_path_matching(|product| {
-            matches!(
-                product,
-                BuildProduct::GeneratedTestMetadata {
-                    target: product_target,
-                    ..
-                } if *product_target == target
-            )
-        });
-        let driver_kind = match target.kind {
-            TargetKind::Source => panic!("Source package cannot be a test driver"),
-            TargetKind::WhiteboxTest => DriverKind::Whitebox,
-            TargetKind::BlackboxTest => DriverKind::Blackbox,
-            TargetKind::InlineTest => DriverKind::Internal,
-            TargetKind::SubPackage => panic!("Sub-package cannot be a test driver"),
-        };
         let pkg_full_name = package.fqn.to_string();
-        let files_vec = if target.kind == TargetKind::WhiteboxTest {
-            info.whitebox_files.clone()
+
+        // Package resolution already applied import conditions and test-kind
+        // inheritance. Use those active imports for the generated driver too.
+        let async_runtime_package = if pkg_full_name == LEGACY_ASYNC_RUNTIME_PACKAGE
+            || self.rel.dep_graph.neighbors(target).any(|dependency| {
+                &self.packages.get_package(dependency.package).fqn == LEGACY_ASYNC_RUNTIME_PACKAGE
+            }) {
+            LEGACY_ASYNC_RUNTIME_PACKAGE
         } else {
-            info.files().map(|x| x.to_owned()).collect::<Vec<_>>()
+            CORE_ASYNC_RUNTIME_PACKAGE
         };
-        let patch_file = info.patch_file.as_deref().map(|x| x.into());
 
         let (enable_coverage, self_coverage) =
             self.get_coverage_flags(target, package, &package.fqn, false);
 
         let cmd = compiler::MoonGenTestDriver {
-            files: &files_vec,
-            doctest_only_files: &info.doctest_files,
-            output_driver: output_driver.into(),
-            output_metadata: output_metadata.into(),
-            bench: self.opt.action == moonutil::build_options::RunMode::Bench,
+            input_metadata: &metadata,
+            output_driver: &output,
+            bench: self.opt.action() == crate::RunMode::Bench,
             enable_coverage,
-            coverage_package_override: if self_coverage { Some("@self") } else { None },
-            driver_kind,
-            target_backend: self.opt.target_backend(),
-            patch_file,
+            coverage_package_override: self_coverage.then_some("@self"),
             pkg_name: &pkg_full_name,
             max_concurrent_tests: package.raw.max_concurrent_tests,
+            async_runtime_package,
         };
 
         let commandline = cmd.build_command(&*BINARIES.moonbuild);
 
-        // The generated driver embeds moon's private test-driver protocol, so
-        // cached driver artifacts must invalidate when the moon binary changes.
-        let mut extra_inputs = files_vec;
-        extra_inputs.extend_from_slice(&info.doctest_files);
-        extra_inputs.push(BINARIES.moonbuild.clone());
-        if let Some(patch_file) = &info.patch_file {
-            extra_inputs.push(patch_file.clone());
-        }
-
         BuildCommand {
             commandline: commandline.into(),
-            extra_inputs,
-        }
-    }
-
-    #[instrument(level = Level::DEBUG, skip(self, products))]
-    pub(super) fn lower_bundle(
-        &mut self,
-        products: &ActionProducts,
-        module_id: ModuleId,
-        targets: &[BuildTarget],
-    ) -> Result<BuildCommand, LoweringError> {
-        let output = products.single_output_path_matching(|product| {
-            matches!(
-                product,
-                BuildProduct::BundleResult {
-                    module: product_module,
-                    ..
-                } if *product_module == module_id
-            )
-        });
-
-        let mut inputs = vec![];
-        for dep in targets {
-            inputs.push(products.single_dependency_path_matching(|product| {
-                matches!(
-                    product,
-                    BuildProduct::PackageCoreIr {
-                        target: product_target,
-                        ..
-                    } if product_target == dep
-                )
-            }));
-        }
-
-        let cmd = compiler::MooncBundleCore::new(&inputs, output.clone());
-        let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &output)?;
-
-        Ok(BuildCommand {
             extra_inputs: vec![],
-            commandline,
-        })
+        }
     }
 
-    #[instrument(level = Level::DEBUG, skip(self, products))]
+    #[instrument(level = Level::DEBUG, skip(self, artifacts))]
     pub(super) fn lower_compile_runtime_object(
         &mut self,
-        products: &ActionProducts,
+        artifacts: &ActionArtifacts,
         index: u32,
         info: &BuildRuntimeInfo,
     ) -> BuildCommand {
-        let artifact_path = products.single_output_path_matching(|product| {
-            matches!(product, BuildProduct::RuntimeObject { .. })
+        let compiler_paths = self
+            .opt
+            .backend()
+            .compiler_paths()
+            .expect("native lowering requires compiler paths");
+        let artifact_path = artifacts.single_output_path_matching(|artifact| {
+            matches!(artifact, ArtifactKey::RuntimeObject { .. })
         });
         let source = &info.source_files[index as usize];
 
         let runtime_toolchain = &info.effective_native_toolchain;
-        let resolved_cc = runtime_toolchain.cc().clone();
-        let (cc_cmd, command_env) = if let Some(crt) = runtime_toolchain.msvc_crt_policy() {
-            (
-                compiler::msvc::compile_runtime_command(
-                    runtime_toolchain,
-                    source,
-                    &artifact_path,
-                    &self.opt.compiler_paths().include_path,
-                    crt,
-                )
-                .into(),
-                compiler::msvc::command_env(runtime_toolchain),
-            )
+        let mut command = if runtime_toolchain.uses_msvc_cli() {
+            let command = compiler::native::msvc::compile_runtime_command(
+                runtime_toolchain,
+                source,
+                &artifact_path,
+                &compiler_paths.include_path,
+                info.native_allocator,
+                self.opt.backend().collect_ref_cycle(),
+            );
+            BuildCommand::c_compile(runtime_toolchain, command, vec![])
         } else {
-            (
-                make_cc_command_resolved(
-                    resolved_cc,
-                    CCConfigBuilder::default()
-                        .no_sys_header(true)
-                        .output_ty(CCOutputType::Object)
-                        .opt_level(CCOptLevel::Speed)
-                        .debug_info(true)
-                        .allow_stacktrace(
-                            self.opt.debug_symbols && self.opt.os() != OperatingSystem::Windows,
-                        )
-                        .link_moonbitrun(true)
-                        .define_use_shared_runtime_macro(false)
-                        .use_simdutf(!info.simdutf_objects.is_empty())
-                        .build()
-                        .expect("Failed to build CC configuration for runtime"),
-                    &[] as &[&str],
-                    [source.display().to_string()],
-                    &self
-                        .artifact_paths
-                        .target_layout()
-                        .runtime_output_dir(self.opt.target_backend())
-                        .display()
-                        .to_string(),
-                    Some(&artifact_path.display().to_string()),
-                    self.opt.compiler_paths(),
-                )
-                .into(),
-                Vec::new(),
-            )
-        };
-
-        BuildCommand {
-            extra_inputs: vec![source.clone()],
-            commandline: cc_cmd,
-        }
-        .with_env(command_env)
-    }
-
-    #[instrument(level = Level::DEBUG, skip(self, products, info))]
-    pub(super) fn lower_build_runtime_lib(
-        &mut self,
-        products: &ActionProducts,
-        info: &BuildRuntimeInfo,
-    ) -> BuildCommand {
-        let artifact_path = products
-            .single_output_path_matching(|product| matches!(product, BuildProduct::RuntimeLib));
-
-        if self.opt.backend.uses_shared_runtime() {
-            let resolved_cc = info.effective_native_toolchain.cc().clone();
-            let sources = info
-                .source_files
-                .iter()
-                .map(|source| source.display().to_string())
-                .collect::<Vec<_>>();
-            let cc_cmd = make_cc_command_resolved(
-                resolved_cc,
-                CCConfigBuilder::default()
-                    .no_sys_header(true)
-                    .output_ty(CCOutputType::SharedLib)
-                    .opt_level(CCOptLevel::Speed)
-                    .debug_info(true)
-                    .allow_stacktrace(
-                        self.opt.debug_symbols && self.opt.os() != OperatingSystem::Windows,
-                    )
-                    .define_tinyc_macro(true)
-                    .preserve_frame_pointer(true)
-                    .link_moonbitrun(false)
-                    .link_libbacktrace(true)
-                    .define_use_shared_runtime_macro(false)
-                    .build()
-                    .expect("Failed to build CC configuration for shared runtime"),
+            make_cc_command(
+                runtime_toolchain,
+                CCConfig {
+                    debug_info: true,
+                    link_moonbitrun: true,
+                    link_libbacktrace: false,
+                    no_sys_header: true,
+                    output_ty: CCOutputType::Object,
+                    opt_level: CCOptLevel::Speed,
+                    allow_stacktrace: info.enable_backtrace,
+                    define_use_shared_runtime_macro: false,
+                    use_simdutf: !info.simdutf_objects.is_empty(),
+                    collect_ref_cycle: self.opt.backend().collect_ref_cycle(),
+                    native_allocator: Some(info.native_allocator),
+                },
                 &[] as &[&str],
-                &sources,
+                &[],
+                [source.display().to_string()],
                 &self
                     .artifact_paths
                     .target_layout()
-                    .runtime_output_dir(self.opt.target_backend())
+                    .runtime_output_dir()
                     .display()
                     .to_string(),
                 Some(&artifact_path.display().to_string()),
-                self.opt.compiler_paths(),
-            );
+                compiler_paths,
+            )
+        };
 
-            return BuildCommand {
-                extra_inputs: info.source_files.clone(),
-                commandline: cc_cmd.into(),
-            }
-            .with_msvc_env(&info.effective_native_toolchain);
-        }
-
-        let mut object_files = products.dependency_paths_matching(|product| {
-            matches!(product, BuildProduct::RuntimeObject { .. })
-        });
-        object_files.extend(info.simdutf_objects.iter().cloned());
-        let config = ArchiverConfigBuilder::default()
-            .archive_moonbitrun(false)
-            .build()
-            .expect("Failed to build archiver configuration");
-        let member_args = object_files
-            .iter()
-            .map(|member| member.to_string_lossy())
-            .collect::<Vec<_>>();
-        let commandline = make_archiver_command_resolved(
-            info.effective_native_toolchain.cc().clone(),
-            config,
-            &member_args,
-            &artifact_path.display().to_string(),
-            self.opt.compiler_paths(),
-        );
-
-        BuildCommand {
-            extra_inputs: info.simdutf_objects.clone(),
-            commandline: commandline.into(),
-        }
-        .with_msvc_env(&info.effective_native_toolchain)
+        command.extra_inputs.push(source.clone());
+        command
     }
 
-    #[instrument(level = Level::DEBUG, skip(self, products))]
+    #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
+    pub(super) fn lower_build_runtime_lib(
+        &mut self,
+        artifacts: &ActionArtifacts,
+        info: &BuildRuntimeInfo,
+    ) -> BuildCommand {
+        let artifact_path = artifacts.single_output_path_matching(|artifact| {
+            matches!(artifact, ArtifactKey::RuntimeLibrary)
+        });
+
+        let mut object_files = artifacts.dependency_paths_matching(|artifact| {
+            matches!(artifact, ArtifactKey::RuntimeObject { .. })
+        });
+        object_files.extend(info.simdutf_objects.iter().cloned());
+        let config = ArchiverConfig::default();
+        let mut command = BuildCommand::archive(
+            &info.effective_native_toolchain,
+            config,
+            &object_files,
+            &artifact_path,
+            self.opt
+                .backend()
+                .compiler_paths()
+                .expect("native lowering requires compiler paths"),
+        );
+        command
+            .extra_inputs
+            .extend(info.simdutf_objects.iter().cloned());
+        command
+    }
+
+    #[instrument(level = Level::DEBUG, skip(self, artifacts))]
     pub(super) fn lower_generate_mbti(
         &mut self,
-        products: &ActionProducts,
+        artifacts: &ActionArtifacts,
         target: BuildTarget,
     ) -> BuildCommand {
-        let input = products.single_dependency_path_matching(|product| {
+        let input = artifacts.single_dependency_path_matching(|artifact| {
             matches!(
-                product,
-                BuildProduct::PackageInterface {
-                    target: product_target,
-                    ..
-                } if *product_target == target
+                artifact,
+                ArtifactKey::CheckMi {
+                    package,
+                    target_kind,
+                } if *package == target.package && *target_kind == target.kind
             )
         });
-        let output = products.single_output_path_matching(|product| {
+        let output = artifacts.single_output_path_matching(|artifact| {
             matches!(
-                product,
-                BuildProduct::GeneratedMbti {
-                    target: product_target,
-                    ..
-                } if *product_target == target
+                artifact,
+                ArtifactKey::GeneratedMbti { package, target_kind }
+                    if *package == target.package && *target_kind == target.kind
             )
         });
 
         let cmd = Mooninfo {
             mi_in: input.into(),
             out: output.into(),
-            no_alias: self.opt.info_no_alias,
         };
 
         BuildCommand {
@@ -351,7 +289,7 @@ impl<'a> super::LoweringContext<'a> {
         let module = self.modules.module_source(module_id);
         let path = match module.source() {
             ModuleSourceKind::Local(path) => path,
-            ModuleSourceKind::Registry | ModuleSourceKind::Git(_) | ModuleSourceKind::Stdlib(_) => {
+            ModuleSourceKind::Registry | ModuleSourceKind::Stdlib(_) => {
                 panic!("Remote modules for docs are not supported")
             }
             ModuleSourceKind::SingleFile(_) => {
@@ -363,7 +301,6 @@ impl<'a> super::LoweringContext<'a> {
         let cmd = MoondocCommand::new(
             path,
             self.artifact_paths.target_layout().doc_dir(),
-            self.opt.stdlib_path.as_ref(),
             &packages_json,
             self.opt.docs_serve,
         );
@@ -375,70 +312,38 @@ impl<'a> super::LoweringContext<'a> {
     }
 
     #[instrument(level = Level::DEBUG, skip(self))]
-    pub(super) fn lower_run_prebuild(&self, info: &PrebuildInfo) -> BuildCommand {
+    pub(super) fn lower_run_prebuild(
+        &self,
+        info: &PrebuildInfo,
+    ) -> Result<BuildCommand, LoweringError> {
         // Note: we are tracking dependencies between prebuild commands via n2.
         // Ideally we can do this ourselves, but n2 does it anyway so we don't bother.
 
-        let commandline = vec![
-            BINARIES.moonbuild.display().to_string(),
-            "tool".to_string(),
-            "exec".to_string(),
-            "--shell".to_string(),
-            info.command.clone(),
-        ];
+        let commandline = if let Some(embed_args) = info.command.strip_prefix(":embed ") {
+            let mut commandline = vec![
+                dunce::simplified(&BINARIES.moonbuild).display().to_string(),
+                "tool".to_string(),
+                "embed".to_string(),
+            ];
+            commandline.extend(
+                moonutil::shlex::split_native_args(embed_args)
+                    .ok_or(LoweringError::MalformedEmbedArguments)?,
+            );
+            commandline
+        } else {
+            vec![
+                dunce::simplified(&BINARIES.moonbuild).display().to_string(),
+                "tool".to_string(),
+                "exec".to_string(),
+                "--shell".to_string(),
+                info.command.clone(),
+            ]
+        };
 
-        BuildCommand {
+        Ok(BuildCommand {
             commandline: commandline.into(),
             extra_inputs: info.resolved_inputs.clone(),
         }
-        .with_cwd(info.cwd.clone())
-    }
-
-    pub(super) fn lower_moon_lex_prebuild(&self, pkg: PackageId, idx: u32) -> BuildCommand {
-        let pkg = self.packages.get_package(pkg);
-        let mbtlex_path = pkg
-            .mbt_lex_files
-            .get(idx as usize)
-            .expect("mbt_lex file index out of bounds")
-            .clone();
-        let output = mbtlex_path.with_extension("mbt");
-
-        let commandline = vec![
-            BINARIES.moonrun.display().to_string(),
-            BINARIES.moonlex.display().to_string(),
-            "--".into(),
-            mbtlex_path.display().to_string(),
-            "-o".into(),
-            output.display().to_string(),
-        ];
-
-        BuildCommand {
-            commandline: commandline.into(),
-            extra_inputs: vec![mbtlex_path, BINARIES.moonlex.clone()],
-        }
-    }
-
-    pub(super) fn lower_moon_yacc_prebuild(&self, pkg: PackageId, idx: u32) -> BuildCommand {
-        let pkg = self.packages.get_package(pkg);
-        let mby_path = pkg
-            .mbt_yacc_files
-            .get(idx as usize)
-            .expect("mbt_yacc file index out of bounds")
-            .clone();
-        let output = mby_path.with_extension("mbt");
-
-        let commandline = vec![
-            BINARIES.moonrun.display().to_string(),
-            BINARIES.moonyacc.display().to_string(),
-            "--".into(),
-            mby_path.display().to_string(),
-            "-o".into(),
-            output.display().to_string(),
-        ];
-
-        BuildCommand {
-            commandline: commandline.into(),
-            extra_inputs: vec![mby_path, BINARIES.moonyacc.clone()],
-        }
+        .with_cwd(info.cwd.clone()))
     }
 }

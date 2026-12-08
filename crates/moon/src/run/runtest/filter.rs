@@ -1,34 +1,135 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use std::{collections::BTreeSet, ops::Range};
+use std::{collections::BTreeSet, ops::Range, str::FromStr};
 
+use crate::test_metadata::{MbtTestInfo, MooncGenTestInfo};
 use indexmap::IndexMap;
-use moonbuild::test_utils::indices_to_ranges;
 use moonbuild_rupes_recta::{
     cond_comp::FileTestKind,
     model::{BuildTarget, PackageId, TargetKind},
 };
-use moonutil::{
-    build_options::TestIndexRange,
-    glob::GlobPatternMatcher,
-    test_metadata::{MbtTestInfo, MooncGenTestInfo},
-};
+use moonutil::target::TargetBackend;
+
+#[derive(Debug, Clone, Copy, Hash)]
+pub(crate) struct TestIndexRange {
+    start: u32,
+    end: u32,
+}
+
+impl TestIndexRange {
+    pub(crate) fn from_single(index: u32) -> Result<Self, TestIndexRangeParseError> {
+        let end = index
+            .checked_add(1)
+            .ok_or(TestIndexRangeParseError::EndOverflow)?;
+        Ok(Self { start: index, end })
+    }
+
+    fn as_range(self) -> std::ops::Range<u32> {
+        self.start..self.end
+    }
+}
+
+#[derive(Debug, thiserror::Error, Clone)]
+pub(crate) enum TestIndexRangeParseError {
+    #[error("index is empty")]
+    Empty,
+    #[error("missing range start")]
+    MissingStart,
+    #[error("missing range end")]
+    MissingEnd,
+    #[error("invalid number `{0}`")]
+    InvalidNumber(String),
+    #[error("range end must be greater than start")]
+    InvalidRange,
+    #[error("range end overflows u32")]
+    EndOverflow,
+}
+
+impl FromStr for TestIndexRange {
+    type Err = TestIndexRangeParseError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let s = input.trim();
+        if s.is_empty() {
+            return Err(TestIndexRangeParseError::Empty);
+        }
+
+        if s.contains("..") {
+            return Err(TestIndexRangeParseError::InvalidRange);
+        }
+
+        if let Some((start, end)) = s.split_once('-') {
+            if end.contains('-') {
+                return Err(TestIndexRangeParseError::InvalidRange);
+            }
+            let start = parse_index_bound(start, TestIndexRangeParseError::MissingStart)?;
+            let end = parse_index_bound(end, TestIndexRangeParseError::MissingEnd)?;
+            if start >= end {
+                return Err(TestIndexRangeParseError::InvalidRange);
+            }
+            return Ok(Self { start, end });
+        }
+
+        let start = parse_index_bound(s, TestIndexRangeParseError::Empty)?;
+        TestIndexRange::from_single(start)
+    }
+}
+
+fn parse_index_bound(
+    s: &str,
+    empty_error: TestIndexRangeParseError,
+) -> Result<u32, TestIndexRangeParseError> {
+    if s.is_empty() {
+        return Err(empty_error);
+    }
+    s.parse::<u32>()
+        .map_err(|_| TestIndexRangeParseError::InvalidNumber(s.to_string()))
+}
+
+/// Glob pattern matching supporting `*` (any sequence), `?` (any single character),
+/// and other glob patterns. Uses the `globset` crate for robust matching.
+enum GlobPatternMatcher<'a> {
+    Compiled(globset::GlobMatcher),
+    Literal(&'a str),
+}
+
+impl<'a> GlobPatternMatcher<'a> {
+    fn new(pattern: &'a str) -> Self {
+        use globset::GlobBuilder;
+        let glob = GlobBuilder::new(pattern)
+            .case_insensitive(false)
+            .literal_separator(false)
+            .build();
+        match glob {
+            Ok(glob) => Self::Compiled(glob.compile_matcher()),
+            // If pattern is invalid, fall back to literal comparison
+            Err(_) => Self::Literal(pattern),
+        }
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Compiled(matcher) => matcher.is_match(text),
+            Self::Literal(pattern) => pattern == &text,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum TestIndex {
@@ -271,106 +372,193 @@ impl FileFilter {
     }
 }
 
-fn all_ranges(
-    infos: &[MbtTestInfo],
-    include_skipped: bool,
-    name_matcher: Option<&GlobPatternMatcher<'_>>,
-) -> Vec<Range<u32>> {
-    // Use actual indices from test metadata instead of assuming contiguous 0..max_index
-    let actual_indices: Vec<u32> = infos
-        .iter()
-        .filter(|t| include_skipped || !t.has_skip())
-        .filter(|t| match (name_matcher, &t.name) {
-            (Some(matcher), Some(name)) => matcher.is_match(name),
-            (Some(_), None) => false,
-            (None, _) => true,
-        })
-        .map(|t| t.index)
-        .collect();
-    indices_to_ranges(actual_indices)
+/// Group selected test indices into consecutive ranges. Skipped tests can leave
+/// gaps, so the ranges must preserve the actual indices from test metadata.
+fn indices_to_ranges(mut indices: Vec<u32>) -> Vec<std::ops::Range<u32>> {
+    if indices.is_empty() {
+        return vec![];
+    }
+
+    indices.sort_unstable();
+    let mut ranges = vec![];
+    let mut start = indices[0];
+    let mut end = indices[0] + 1;
+
+    for &index in &indices[1..] {
+        if index == end {
+            // Consecutive index, extend current range
+            end = index + 1;
+        } else {
+            // Gap found, close current range and start new one
+            ranges.push(start..end);
+            start = index;
+            end = index + 1;
+        }
+    }
+
+    // Push the final range
+    ranges.push(start..end);
+    ranges
 }
 
-pub(crate) fn apply_filter(
-    file_filt: Option<&FileFilter>,
-    meta: &MooncGenTestInfo,
-    files_and_index: &mut Vec<(String, Vec<std::ops::Range<u32>>)>,
-    include_skipped: bool,
-    bench: bool,
-    name_filter: Option<&str>,
-) {
-    let name_matcher = name_filter.map(GlobPatternMatcher::new);
-    let lists = if bench {
-        vec![&meta.with_bench_args_tests]
-    } else {
-        vec![
-            &meta.no_args_tests,
-            &meta.with_args_tests,
-            &meta.async_tests,
-            &meta.async_tests_with_args,
-        ]
-    };
+#[derive(Clone, Copy)]
+pub(crate) enum PanicTestSupport {
+    All,
+    Synchronous,
+    Unsupported,
+}
 
-    match file_filt {
-        // If there is no file filter, we can simply add all files and indices
-        None => {
-            for test_list in lists {
-                for (filename, test_infos) in test_list {
-                    let this_file_index =
-                        all_ranges(test_infos, include_skipped, name_matcher.as_ref());
-                    files_and_index.push((filename.clone(), this_file_index));
-                }
-            }
-        }
-
-        // If there is a list of files to filter, we can only access these files
-        Some(filt) => {
-            for (k, v) in &filt.0 {
-                let mut this_file_index = vec![];
-                // Filter files from lists
-                for test_list in &lists {
-                    if let Some(tests) = test_list.get(k) {
-                        match v {
-                            None => {
-                                // Wildcard, add all indices
-                                this_file_index.extend(all_ranges(
-                                    tests,
-                                    include_skipped,
-                                    name_matcher.as_ref(),
-                                ));
-                            }
-                            Some(ixf) => {
-                                for t in tests {
-                                    if ixf.contains(t.index) {
-                                        // Apply name filter for specific index selection
-                                        let name_matches = match (name_matcher.as_ref(), &t.name) {
-                                            (Some(matcher), Some(name)) => matcher.is_match(name),
-                                            (Some(_), None) => false,
-                                            (None, _) => true,
-                                        };
-                                        if name_matches {
-                                            // for single test, the `#skip` attribute is ignored
-                                            this_file_index.push(t.index..t.index + 1);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                files_and_index.push((k.clone(), this_file_index));
-            }
+impl PanicTestSupport {
+    pub(crate) fn for_test_run(backend: TargetBackend) -> Self {
+        if backend.is_native() {
+            Self::Unsupported
+        } else {
+            Self::Synchronous
         }
     }
 }
 
+#[derive(Default)]
+pub(super) struct TestSelection {
+    pub file_and_index: Vec<(String, Vec<Range<u32>>)>,
+    pub skipped: usize,
+    pub unsupported: Vec<(String, MbtTestInfo)>,
+}
+
+/// An outline selects every matching case. An execution also checks whether
+/// Moon can recognize a panic from that test on the requested backend.
+pub(super) fn apply_filter(
+    file_filt: Option<&FileFilter>,
+    meta: &MooncGenTestInfo,
+    include_skipped: bool,
+    bench: bool,
+    name_filter: Option<&str>,
+    panic_support: PanicTestSupport,
+) -> TestSelection {
+    let mut selection = TestSelection::default();
+    let name_matcher = name_filter.map(GlobPatternMatcher::new);
+    let matches_name = |test: &MbtTestInfo| match (&name_matcher, &test.name) {
+        (Some(matcher), Some(name)) => matcher.is_match(name),
+        (Some(_), None) => false,
+        (None, _) => true,
+    };
+    let mut select = |file: &str,
+                      tests: &[MbtTestInfo],
+                      is_async: bool,
+                      index_filter: Option<&IndexFilter>,
+                      ranges: &mut Vec<Range<u32>>| {
+        let supports_panic = match panic_support {
+            PanicTestSupport::All => true, // Outlines list all selected tests.
+            PanicTestSupport::Synchronous => !is_async,
+            PanicTestSupport::Unsupported => false,
+        };
+        let indices = tests.iter().filter_map(|test| {
+            if index_filter.is_some_and(|filter| !filter.contains(test.index))
+                || !matches_name(test)
+            {
+                return None;
+            }
+            // Explicit indices override #skip, but still require backend support.
+            if index_filter.is_none() && !include_skipped && test.has_skip() {
+                selection.skipped += 1;
+                return None;
+            }
+            if !supports_panic && test.expects_panic() {
+                selection.unsupported.push((file.to_owned(), test.clone()));
+                return None;
+            }
+            Some(test.index)
+        });
+        if index_filter.is_some() {
+            // Explicit indices coalesce in traversal order, even across test kinds.
+            for index in indices {
+                match ranges.last_mut() {
+                    Some(range) if range.end == index => range.end += 1,
+                    _ => ranges.push(index..index + 1),
+                }
+            }
+        } else {
+            ranges.extend(indices_to_ranges(indices.collect()));
+        }
+    };
+    let lists = if bench {
+        vec![(&meta.with_bench_args_tests, false)]
+    } else {
+        vec![
+            (&meta.no_args_tests, false),
+            (&meta.with_args_tests, false),
+            (&meta.async_tests, true),
+            (&meta.async_tests_with_args, true),
+        ]
+    };
+    match file_filt {
+        None => {
+            for (list, is_async) in lists {
+                for (file, tests) in list {
+                    let mut ranges = Vec::new();
+                    select(file, tests, is_async, None, &mut ranges);
+                    if !ranges.is_empty() {
+                        selection.file_and_index.push((file.clone(), ranges));
+                    }
+                }
+            }
+        }
+        Some(filter) => {
+            for (file, index_filter) in &filter.0 {
+                let mut ranges = Vec::new();
+                for &(list, is_async) in &lists {
+                    if let Some(tests) = list.get(file) {
+                        select(file, tests, is_async, index_filter.as_ref(), &mut ranges);
+                    }
+                }
+                if !ranges.is_empty() {
+                    selection.file_and_index.push((file.clone(), ranges));
+                }
+            }
+        }
+    }
+    selection
+}
+
 #[cfg(test)]
 mod test {
+    use super::{GlobPatternMatcher, PanicTestSupport, TestIndexRange, indices_to_ranges};
+    use crate::test_metadata::{MbtTestInfo, MooncGenTestInfo};
     use expect_test::expect;
-    use moonutil::{
-        build_options::TestIndexRange,
-        glob::glob_match,
-        test_metadata::{MbtTestInfo, MooncGenTestInfo},
-    };
+
+    #[test]
+    fn test_indices_to_ranges() {
+        // Test empty input
+        assert_eq!(indices_to_ranges(vec![]), vec![]);
+
+        // Test single index
+        assert_eq!(indices_to_ranges(vec![5]), vec![5..6]);
+
+        // Test contiguous range
+        assert_eq!(indices_to_ranges(vec![0, 1, 2, 3]), vec![0..4]);
+
+        // Test non-contiguous indices (the main problem we're solving)
+        assert_eq!(
+            indices_to_ranges(vec![0, 2, 5, 6, 7, 10]),
+            vec![0..1, 2..3, 5..8, 10..11]
+        );
+
+        // Test unsorted input (should still work)
+        assert_eq!(
+            indices_to_ranges(vec![10, 0, 7, 5, 6, 2]),
+            vec![0..1, 2..3, 5..8, 10..11]
+        );
+
+        // Test large gap
+        assert_eq!(
+            indices_to_ranges(vec![1, 100, 101, 1000]),
+            vec![1..2, 100..102, 1000..1001]
+        );
+    }
+
+    fn glob_match(pattern: &str, text: &str) -> bool {
+        GlobPatternMatcher::new(pattern).is_match(text)
+    }
 
     fn example_meta() -> MooncGenTestInfo {
         MooncGenTestInfo {
@@ -470,11 +658,59 @@ mod test {
     #[test]
     fn test_no_file_filter() {
         let meta = example_meta();
-        let mut out = vec![];
-        super::apply_filter(None, &meta, &mut out, false, false, None);
+        let out = super::apply_filter(None, &meta, false, false, None, PanicTestSupport::All)
+            .file_and_index;
 
-        expect![[r#"[("file1.mbt", [0..2, 4..5]), ("file2.mbt", [2..3]), ("doc_tests.mbt", [0..2]), ("file1.mbt", [2..3]), ("my_file.mbt", []), ("param_file.mbt", [0..1])]"#]]
+        expect![[r#"[("file1.mbt", [0..2, 4..5]), ("file2.mbt", [2..3]), ("doc_tests.mbt", [0..2]), ("file1.mbt", [2..3]), ("param_file.mbt", [0..1])]"#]]
         .assert_eq(&format!("{:?}", out));
+    }
+
+    #[test]
+    fn test_many_files_selection_fits_windows_command_line() {
+        let mut meta = example_meta();
+        let template = meta.no_args_tests["file1.mbt"][0].clone();
+        // Twice the issue's 200-file reproduction, beyond the JSON payload limit.
+        let names: Vec<_> = (1..=400)
+            .map(|i| format!("a_fairly_long_descriptive_test_file_name_number_{i:03}_test.mbt"))
+            .collect();
+        meta.no_args_tests = names
+            .iter()
+            .map(|name| (name.clone(), vec![template.clone()]))
+            .collect();
+        // The compiler lists files in every test-kind section, even when empty.
+        let empty_files: indexmap::IndexMap<_, _> =
+            names.iter().map(|name| (name.clone(), vec![])).collect();
+        meta.with_args_tests = empty_files.clone();
+        meta.async_tests = empty_files.clone();
+        meta.async_tests_with_args = empty_files;
+
+        let file_and_index =
+            super::apply_filter(None, &meta, false, false, None, PanicTestSupport::All)
+                .file_and_index;
+        let args = crate::run::runtime::TestArgs {
+            package: "repro/manyfiles".into(),
+            file_and_index,
+        };
+        for mode in [
+            crate::run::ExecutionMode::MoonRun,
+            crate::run::ExecutionMode::Node,
+            crate::run::ExecutionMode::Native,
+        ] {
+            let artifact = std::path::Path::new("manyfiles.test");
+            let mut prepared =
+                crate::run::runtime::TestCommand::new(mode, artifact, &args, None).unwrap();
+            let command = prepared.command_mut();
+            if matches!(mode, crate::run::ExecutionMode::MoonRun) {
+                assert_eq!(command.get_args().len(), 1, "expected a single @file");
+            }
+            let argv: Vec<_> = std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|arg| arg.to_string_lossy())
+                .collect();
+            let quoted = moonutil::shlex::join_windows(argv.iter().map(|arg| arg.as_ref()));
+            // Reserve one UTF-16 code unit for the terminating NUL.
+            assert!(quoted.encode_utf16().count() < 32767);
+        }
     }
 
     #[test]
@@ -486,8 +722,8 @@ mod test {
 
         expect![[r#"FileFilter({"file1.mbt": None})"#]].assert_eq(&format!("{:?}", ff));
 
-        let mut out = vec![];
-        super::apply_filter(Some(&ff), &meta, &mut out, false, false, None);
+        let out = super::apply_filter(Some(&ff), &meta, false, false, None, PanicTestSupport::All)
+            .file_and_index;
 
         expect![[r#"[("file1.mbt", [0..2, 4..5, 2..3])]"#]].assert_eq(&format!("{:?}", out));
     }
@@ -503,8 +739,8 @@ mod test {
         expect![[r#"FileFilter({"file1.mbt": Some(IndexFilter({1, 4}))})"#]]
             .assert_eq(&format!("{:?}", ff));
 
-        let mut out = vec![];
-        super::apply_filter(Some(&ff), &meta, &mut out, false, false, None);
+        let out = super::apply_filter(Some(&ff), &meta, false, false, None, PanicTestSupport::All)
+            .file_and_index;
 
         expect![[r#"[("file1.mbt", [1..2, 4..5])]"#]].assert_eq(&format!("{:?}", out));
     }
@@ -518,9 +754,63 @@ mod test {
         expect![[r#"FileFilter({"file1.mbt": Some(IndexFilter { ranges: [0..2] })})"#]]
             .assert_eq(&format!("{:?}", ff));
 
-        let mut out = vec![];
-        super::apply_filter(Some(&ff), &meta, &mut out, false, false, None);
-        expect![[r#"[("file1.mbt", [0..1, 1..2])]"#]].assert_eq(&format!("{:?}", out));
+        let out = super::apply_filter(Some(&ff), &meta, false, false, None, PanicTestSupport::All)
+            .file_and_index;
+        expect![[r#"[("file1.mbt", [0..2])]"#]].assert_eq(&format!("{:?}", out));
+    }
+
+    #[test]
+    fn test_file_filter_large_index_range() {
+        let mut meta = example_meta();
+        let template = meta.no_args_tests["file1.mbt"][0].clone();
+        meta.no_args_tests.insert(
+            "file1.mbt".into(),
+            (0..3000)
+                .map(|index| MbtTestInfo {
+                    index,
+                    ..template.clone()
+                })
+                .collect(),
+        );
+        meta.with_args_tests.clear();
+        let mut ff = super::FileFilter::default();
+        ff.add_one(
+            "file1.mbt",
+            Some(TestIndexRange {
+                start: 0,
+                end: 3000,
+            }),
+        );
+
+        let out = super::apply_filter(Some(&ff), &meta, false, false, None, PanicTestSupport::All)
+            .file_and_index;
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].1.len(), 1);
+        assert_eq!(out[0].1[0], 0..3000);
+    }
+
+    #[test]
+    fn test_file_filter_coalescing_preserves_order_and_repeated_indices() {
+        let mut meta = example_meta();
+        let template = meta.no_args_tests["file1.mbt"][0].clone();
+        meta.no_args_tests.insert(
+            "file1.mbt".into(),
+            [7, 8, 11, 7, 8, 9, 2, 3]
+                .into_iter()
+                .map(|index| MbtTestInfo {
+                    index,
+                    ..template.clone()
+                })
+                .collect(),
+        );
+        // The with-args section also selects index 2, after the no-args section.
+        let mut ff = super::FileFilter::default();
+        ff.add_one("file1.mbt", Some(TestIndexRange { start: 0, end: 12 }));
+
+        let out = super::apply_filter(Some(&ff), &meta, false, false, None, PanicTestSupport::All)
+            .file_and_index;
+        expect![[r#"[("file1.mbt", [7..9, 11..12, 7..10, 2..4, 2..3])]"#]]
+            .assert_eq(&format!("{:?}", out));
     }
 
     #[test]
@@ -539,8 +829,8 @@ mod test {
         expect![[r#"FileFilter({"file1.mbt": Some(IndexFilter({0})), "doc_tests.mbt": None, "param_file.mbt": Some(IndexFilter({0}))})"#]]
         .assert_eq(&format!("{:?}", ff));
 
-        let mut out = vec![];
-        super::apply_filter(Some(&ff), &meta, &mut out, false, false, None);
+        let out = super::apply_filter(Some(&ff), &meta, false, false, None, PanicTestSupport::All)
+            .file_and_index;
 
         expect![[
             r#"[("file1.mbt", [0..1]), ("doc_tests.mbt", [0..2]), ("param_file.mbt", [0..1])]"#
@@ -555,8 +845,8 @@ mod test {
 
         expect!["FileFilter({})"].assert_eq(&format!("{:?}", ff));
 
-        let mut out = vec![];
-        super::apply_filter(Some(&ff), &meta, &mut out, false, false, None);
+        let out = super::apply_filter(Some(&ff), &meta, false, false, None, PanicTestSupport::All)
+            .file_and_index;
 
         expect!["[]"].assert_eq(&format!("{:?}", out));
     }
@@ -565,15 +855,28 @@ mod test {
     fn test_file_filter_wildcard_file_with_no_tests() {
         let meta = example_meta();
         let mut ff = super::FileFilter::default();
-        // my_file.mbt exists only in with_args_tests with an empty list; should still appear with empty indices
+        // my_file.mbt exists in metadata but has no tests to select.
         ff.add_one("my_file.mbt", None);
 
         expect![[r#"FileFilter({"my_file.mbt": None})"#]].assert_eq(&format!("{:?}", ff));
 
-        let mut out = vec![];
-        super::apply_filter(Some(&ff), &meta, &mut out, false, false, None);
+        let out = super::apply_filter(Some(&ff), &meta, false, false, None, PanicTestSupport::All)
+            .file_and_index;
 
-        expect![[r#"[("my_file.mbt", [])]"#]].assert_eq(&format!("{:?}", out));
+        expect!["[]"].assert_eq(&format!("{:?}", out));
+    }
+
+    #[test]
+    fn test_file_filter_excludes_unmatched_indices() {
+        let meta = example_meta();
+        let mut ff = super::FileFilter::default();
+        ff.add_one("file1.mbt", Some(TestIndexRange::from_single(99).unwrap()));
+        ff.add_one("param_file.mbt", None);
+
+        let out = super::apply_filter(Some(&ff), &meta, false, false, None, PanicTestSupport::All)
+            .file_and_index;
+
+        expect![[r#"[("param_file.mbt", [0..1])]"#]].assert_eq(&format!("{:?}", out));
     }
 
     #[test]
@@ -606,13 +909,22 @@ mod test {
     #[test]
     fn test_name_filter_with_pattern() {
         let meta = example_meta();
-        let mut out = vec![];
         // Filter by name pattern - should match tests with 'o' in name
-        super::apply_filter(None, &meta, &mut out, false, false, Some("*o*"));
+        let out = super::apply_filter(
+            None,
+            &meta,
+            false,
+            false,
+            Some("*o*"),
+            PanicTestSupport::All,
+        )
+        .file_and_index;
 
         // Tests with names containing 'o': zero (0), one (1), four (4), two (2), doctest a (0), doctest b (1)
         // Note: file1 param (index 2) has name "file1 param" which doesn't match "*o*"
-        expect![[r#"[("file1.mbt", [0..2, 4..5]), ("file2.mbt", [2..3]), ("doc_tests.mbt", [0..2]), ("file1.mbt", []), ("my_file.mbt", []), ("param_file.mbt", [])]"#]]
+        expect![[
+            r#"[("file1.mbt", [0..2, 4..5]), ("file2.mbt", [2..3]), ("doc_tests.mbt", [0..2])]"#
+        ]]
         .assert_eq(&format!("{:?}", out));
     }
 }

@@ -1,69 +1,89 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 //! Lowering context and core implementation.
 
-use std::path::PathBuf;
-
-use moonutil::resolution::{DirSyncResult, ResolvedEnv};
-use tracing::{Level, instrument};
-
-use super::{BuildOptions, LoweredAction, LoweredProduct, LoweringError};
-use crate::{
-    ResolveOutput,
-    build_action_plan::{BuildAction, BuildActionId, BuildActionPlan, BuildProduct},
-    discover::{DiscoverResult, DiscoveredPackage},
-    model::BuildTarget,
-    pkg_solve::DepRelationship,
-    target_layout::ArtifactPathResolver,
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
 };
 
+use moonutil::{
+    resolution::{DirSyncResult, ModuleDependencyGraph},
+    target::TargetBackend,
+};
+use tracing::{Level, instrument};
+
+use super::LoweringError;
+use crate::{
+    CompileConfig, ResolvedProject,
+    build_plan::{ArtifactKey, BuildAction, BuildPlan, BuildPlanActionKey, PackagePrebuildKey},
+    discover::{DiscoverResult, DiscoveredPackage},
+    execution_plan::{ActionId, ActionOutputKind, ExecutionAction, ExecutionPlanBuilder},
+    model::{BackendConfig, BuildPlanNode, BuildTarget, PackageId},
+    pkg_solve::PackageRelations,
+    target_layout::{
+        ArtifactPathOptions, ArtifactPathResolver, ExecutableArtifact, LinkedCoreArtifact,
+    },
+};
+
+/// Borrows the compilation inputs and keeps the working state for lowering.
 pub(crate) struct LoweringContext<'a> {
-    // Physical paths for logical build products.
-    pub(crate) artifact_paths: ArtifactPathResolver,
+    // Physical paths for logical build artifacts.
+    pub(crate) artifact_paths: &'a ArtifactPathResolver,
 
     // External state
     pub(crate) packages: &'a DiscoverResult,
-    pub(crate) modules: &'a ResolvedEnv,
+    pub(crate) modules: &'a ModuleDependencyGraph,
     pub(crate) module_dirs: &'a DirSyncResult,
-    pub(crate) rel: &'a DepRelationship,
-    pub(crate) plan: &'a BuildActionPlan<'a>,
-    pub(crate) opt: &'a BuildOptions,
+    pub(crate) rel: &'a PackageRelations,
+    pub(crate) plan: &'a BuildPlan,
+    pub(crate) opt: &'a CompileConfig,
+
+    // The graph, backend and toolchain paths are fixed for this lowering.
+    // Reuse requested stdlib targets' closures across compiler actions.
+    pub(super) installed_stdlib_closures: HashMap<BuildTarget, BTreeMap<PackageId, PathBuf>>,
+
+    // Files observed by build preparation, shared by all C compilation actions.
+    toolchain_include_files: &'a [PathBuf],
 }
 
-pub(super) struct ActionProducts {
-    outputs: Vec<LoweredProduct>,
-    dependencies: Vec<LoweredProduct>,
+pub(super) struct ActionArtifacts {
+    outputs: Vec<RealizedArtifact>,
+    dependencies: Vec<RealizedArtifact>,
 }
 
-impl ActionProducts {
-    fn new(ctx: &LoweringContext<'_>, action: BuildActionId) -> Self {
+pub(super) struct RealizedArtifact {
+    artifact: ArtifactKey,
+    paths: Vec<PathBuf>,
+}
+
+impl ActionArtifacts {
+    fn new(ctx: &LoweringContext<'_>, action: &BuildPlanActionKey) -> Self {
         let outputs = ctx
             .plan
-            .output_products(action)
-            .into_iter()
-            .map(|product| Self::realize(ctx, action, product))
+            .provided_artifacts(action)
+            .map(|artifact| Self::realize(ctx, action, artifact))
             .collect();
         let dependencies = ctx
             .plan
-            .dependency_products(action)
-            .into_iter()
-            .map(|(dependency_action, product)| Self::realize(ctx, dependency_action, product))
+            .artifact_dependencies(action)
+            .map(|(dependency_action, artifact)| Self::realize(ctx, &dependency_action, artifact))
             .collect();
         Self {
             outputs,
@@ -73,33 +93,28 @@ impl ActionProducts {
 
     fn realize(
         ctx: &LoweringContext<'_>,
-        product_action: BuildActionId,
-        product: BuildProduct,
-    ) -> LoweredProduct {
-        let paths = ctx.artifact_paths.paths_for_product(
-            &product,
-            ctx.plan.action(product_action),
+        provider_action: &BuildPlanActionKey,
+        artifact: ArtifactKey,
+    ) -> RealizedArtifact {
+        let paths = ctx.artifact_paths.paths_for_artifact(
+            &artifact,
+            ctx.action(provider_action),
             ctx.packages,
-            ctx.modules,
-            ctx.opt.artifact_path_options(),
+            ctx.artifact_path_options(),
         );
-        LoweredProduct {
-            producer: product_action,
-            product,
-            paths,
-        }
+        RealizedArtifact { artifact, paths }
     }
 
     pub(super) fn single_output_path(&self) -> PathBuf {
         match self.outputs.as_slice() {
-            [product] => Self::optional_single_realized_path(product)
-                .unwrap_or_else(|| unreachable!("expected exactly one path for product")),
-            [] => unreachable!("expected exactly one output product"),
+            [artifact] => Self::optional_single_realized_path(artifact)
+                .unwrap_or_else(|| unreachable!("expected exactly one path for artifact")),
+            [] => unreachable!("expected exactly one output artifact"),
             _ => unreachable!(
-                "expected one output product, got {:?}",
+                "expected one output artifact, got {:?}",
                 self.outputs
                     .iter()
-                    .map(|realized| &realized.product)
+                    .map(|realized| &realized.artifact)
                     .collect::<Vec<_>>()
             ),
         }
@@ -107,60 +122,60 @@ impl ActionProducts {
 
     pub(super) fn single_output_path_matching(
         &self,
-        matches: impl Fn(&BuildProduct) -> bool,
+        matches: impl Fn(&ArtifactKey) -> bool,
     ) -> PathBuf {
         self.optional_single_output_path_matching(matches)
-            .unwrap_or_else(|| unreachable!("expected one matching output product"))
+            .unwrap_or_else(|| unreachable!("expected one matching output artifact"))
     }
 
     pub(super) fn optional_single_output_path_matching(
         &self,
-        matches: impl Fn(&BuildProduct) -> bool,
+        matches: impl Fn(&ArtifactKey) -> bool,
     ) -> Option<PathBuf> {
         Self::single_matching_path(&self.outputs, matches)
     }
 
     pub(super) fn single_dependency_path_matching(
         &self,
-        matches: impl Fn(&BuildProduct) -> bool,
+        matches: impl Fn(&ArtifactKey) -> bool,
     ) -> PathBuf {
         Self::single_matching_path(&self.dependencies, matches)
-            .unwrap_or_else(|| unreachable!("expected one matching dependency product"))
+            .unwrap_or_else(|| unreachable!("expected one matching dependency artifact"))
     }
 
     pub(super) fn dependency_paths_matching(
         &self,
-        matches: impl Fn(&BuildProduct) -> bool,
+        matches: impl Fn(&ArtifactKey) -> bool,
     ) -> Vec<PathBuf> {
         self.dependencies
             .iter()
-            .filter(|realized| matches(&realized.product))
+            .filter(|realized| matches(&realized.artifact))
             .flat_map(|realized| realized.paths.iter().cloned())
             .collect()
     }
 
     fn single_matching_path(
-        realized: &[LoweredProduct],
-        matches: impl Fn(&BuildProduct) -> bool,
+        realized: &[RealizedArtifact],
+        matches: impl Fn(&ArtifactKey) -> bool,
     ) -> Option<PathBuf> {
         let matched = realized
             .iter()
-            .filter(|realized| matches(&realized.product))
+            .filter(|realized| matches(&realized.artifact))
             .collect::<Vec<_>>();
         match matched.as_slice() {
-            [product] => Self::optional_single_realized_path(product),
+            [artifact] => Self::optional_single_realized_path(artifact),
             [] => None,
-            _ => unreachable!("expected at most one matching product"),
+            _ => unreachable!("expected at most one matching artifact"),
         }
     }
 
-    fn optional_single_realized_path(product: &LoweredProduct) -> Option<PathBuf> {
-        match product.paths.as_slice() {
+    fn optional_single_realized_path(artifact: &RealizedArtifact) -> Option<PathBuf> {
+        match artifact.paths.as_slice() {
             [path] => Some(path.clone()),
             [] => None,
             _ => unreachable!(
-                "expected one path for product, got {:?}: {:?}",
-                product.paths, product.product
+                "expected one path for artifact, got {:?}: {:?}",
+                artifact.paths, artifact.artifact
             ),
         }
     }
@@ -168,154 +183,342 @@ impl ActionProducts {
 
 impl<'a> LoweringContext<'a> {
     pub(super) fn new(
-        artifact_paths: ArtifactPathResolver,
-        resolve_output: &'a ResolveOutput,
-        plan: &'a BuildActionPlan<'a>,
-        opt: &'a BuildOptions,
+        resolved_project: &'a ResolvedProject,
+        plan: &'a BuildPlan,
+        opt: &'a CompileConfig,
+        toolchain_include_files: &'a [PathBuf],
     ) -> Self {
         Self {
-            artifact_paths,
-            rel: &resolve_output.pkg_rel,
-            modules: &resolve_output.module_rel,
-            packages: &resolve_output.pkg_dirs,
-            module_dirs: &resolve_output.module_dirs,
+            artifact_paths: opt.artifact_paths(),
+            rel: &resolved_project.package_relations[&opt.configuration().backend],
+            modules: &resolved_project.module_graph,
+            packages: &resolved_project.pkg_dirs,
+            module_dirs: &resolved_project.module_dirs,
             plan,
             opt,
+            installed_stdlib_closures: HashMap::new(),
+            toolchain_include_files,
         }
     }
 
-    /// Some actions are no-op in n2 build graph. Early bailing.
-    fn is_action_noop(&self, action: BuildAction<'_>) -> bool {
-        (!self.opt.target_backend().is_native())
-            && matches!(action, BuildAction::MakeExecutable { .. })
+    // Artifact forms combine compile-wide options with the Native mode already
+    // selected in the Backend Plan.
+    pub(super) fn artifact_path_options(&self) -> ArtifactPathOptions {
+        let (executable, linked_core) = match self.opt.backend() {
+            BackendConfig::Wasm { .. } => (ExecutableArtifact::Wasm, LinkedCoreArtifact::Wasm),
+            BackendConfig::WasmGc { use_wat } => (
+                ExecutableArtifact::WasmGC { use_wat: *use_wat },
+                LinkedCoreArtifact::WasmGC { use_wat: *use_wat },
+            ),
+            BackendConfig::Js => (ExecutableArtifact::Js, LinkedCoreArtifact::Js),
+            BackendConfig::Native { .. } => (
+                ExecutableArtifact::NativeExecutable,
+                if self.plan.backend_plan().direct_object_target().is_some() {
+                    LinkedCoreArtifact::NativeObject
+                } else {
+                    LinkedCoreArtifact::NativeC
+                },
+            ),
+            BackendConfig::Llvm { .. } => (
+                ExecutableArtifact::LlvmExecutable,
+                LinkedCoreArtifact::LlvmObject,
+            ),
+        };
+
+        ArtifactPathOptions {
+            executable,
+            linked_core,
+        }
     }
 
     pub(super) fn get_package(&self, target: BuildTarget) -> &DiscoveredPackage {
         self.packages.get_package(target.package)
     }
 
-    pub(super) fn output_paths_for_action(&self, action: BuildActionId) -> Vec<PathBuf> {
-        let mut paths = self
-            .plan
-            .output_products(action)
-            .into_iter()
-            .flat_map(|product| {
-                self.artifact_paths.paths_for_product(
-                    &product,
-                    self.plan.action(action),
-                    self.packages,
-                    self.modules,
-                    self.opt.artifact_path_options(),
-                )
-            })
-            .collect::<Vec<_>>();
-        if let BuildAction::MakeExecutable { target, .. } = self.plan.action(action)
-            && self.plan.generates_dsym_for_target(&target)
-        {
-            paths.push(
-                self.artifact_paths
-                    .target_layout()
-                    .dsym_bundle_of_build_target(
-                        self.packages,
-                        &target,
-                        self.opt.artifact_path_options().executable,
-                    ),
-            );
-        }
-        paths
+    fn action(&self, action: &BuildPlanActionKey) -> BuildAction<'a> {
+        let node = match action {
+            BuildPlanActionKey::Backend(node) => *node,
+            BuildPlanActionKey::PackagePrebuild(key) => {
+                let info = self
+                    .plan
+                    .package_prebuild_action(key)
+                    .expect("package prebuild key should name a planned action");
+                return BuildAction::RunPrebuild { info };
+            }
+        };
+        self.plan.backend_plan().action(node)
     }
 
-    #[instrument(level = Level::DEBUG, skip(self))]
+    fn human_desc(&self, action_key: &BuildPlanActionKey, action: BuildAction<'_>) -> String {
+        let description = match (action_key, action) {
+            (BuildPlanActionKey::Backend(node), _) => {
+                return node.human_desc(
+                    self.modules,
+                    self.packages,
+                    self.opt.configuration().backend.to_flag(),
+                );
+            }
+            (BuildPlanActionKey::PackagePrebuild(key), BuildAction::RunPrebuild { info }) => {
+                let outputs = info
+                    .resolved_outputs
+                    .iter()
+                    .map(|output| {
+                        output.file_name().map_or_else(
+                            || output.display().to_string(),
+                            |name| name.to_string_lossy().into_owned(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let outputs = if outputs.is_empty() {
+                    "(no outputs)".to_string()
+                } else {
+                    outputs.join(", ")
+                };
+                format!("run script {} {outputs}", self.packages.fqn(key.package))
+            }
+            _ => unreachable!("Build Plan action kind must agree with its hydrated action"),
+        };
+        format!("{description} (prebuild)")
+    }
+
+    fn string_id(&self, action: &BuildPlanActionKey) -> String {
+        match action {
+            BuildPlanActionKey::Backend(node) => node.string_id(self.modules, self.packages),
+            BuildPlanActionKey::PackagePrebuild(PackagePrebuildKey {
+                package,
+                declaration_index,
+            }) => format!(
+                "{}@RunPrebuild_{}",
+                self.packages.fqn(*package),
+                declaration_index
+            ),
+        }
+    }
+
+    #[instrument(level = Level::DEBUG, skip(self, execution))]
     pub(super) fn lower_action(
         &mut self,
-        id: BuildActionId,
-    ) -> Result<Option<LoweredAction>, LoweringError> {
-        let action = self.plan.action(id);
-        if self.is_action_noop(action) {
-            return Ok(None);
-        }
-        let action_products = ActionProducts::new(self, id);
+        action_key: &BuildPlanActionKey,
+        execution: &mut ExecutionPlanBuilder,
+    ) -> Result<ActionId, LoweringError> {
+        let action = self.action(action_key);
+        let action_artifacts = ActionArtifacts::new(self, action_key);
 
         // Lower the action to its command and tool-specific execution transport.
         let cmd = match action {
             BuildAction::Check { target, info } => {
-                self.lower_check(&action_products, target, info)?
+                self.lower_check(&action_artifacts, target, info)?
             }
             BuildAction::EmitProof { target, info } => {
-                self.lower_emit_proof(&action_products, target, info)?
-            }
-            BuildAction::Prove { target, info } => {
-                self.lower_prove(&action_products, target, info)?
+                self.lower_emit_proof(&action_artifacts, target, info)?
             }
             BuildAction::BuildCore { target, info } => {
-                self.lower_build_mbt(&action_products, target, info)?
+                self.lower_build_mbt(&action_artifacts, target, info)?
             }
             BuildAction::BuildCStub {
                 package,
                 index,
                 info,
-            } => self.lower_build_c_stub(&action_products, package, index, info),
+            } => self.lower_build_c_stub(&action_artifacts, package, index, info),
             BuildAction::ArchiveOrLinkCStubs { package, info } => {
-                self.lower_archive_or_link_c_stubs(&action_products, package, info)
+                self.lower_archive_or_link_c_stubs(&action_artifacts, package, info)
             }
             BuildAction::LinkCore {
                 target,
                 info,
-                make_executable_info,
-            } => self.lower_link_core(&action_products, target, info, make_executable_info)?,
-            BuildAction::MakeExecutable {
-                target,
-                info: Some(info),
-            } => self.lower_make_exe(&action_products, target, info),
-            BuildAction::MakeExecutable { info: None, .. } => {
-                panic!("native MakeExecutable actions should have executable info")
+                native_toolchain,
+            } => self.lower_link_core(&action_artifacts, target, info, native_toolchain)?,
+            BuildAction::BuildWasmObject { object, info } => {
+                self.lower_build_wasm_object(&action_artifacts, object, info)?
+            }
+            BuildAction::LinkWasmObjects { target, info } => {
+                self.lower_link_wasm_objects(&action_artifacts, target, info)?
+            }
+            BuildAction::OptimizeWasm => self.lower_optimize_wasm(&action_artifacts),
+            BuildAction::PrintWat => self.lower_print_wat(&action_artifacts),
+            BuildAction::MakeExecutable { target, info } => {
+                self.lower_make_exe(&action_artifacts, target, info)
+            }
+            BuildAction::CompileGeneratedC { target, info } => {
+                self.lower_compile_generated_c(&action_artifacts, target, info)
+            }
+            BuildAction::ArchiveForeignLibrary { info, runtime } => {
+                self.lower_archive_foreign_library(&action_artifacts, info, runtime)
             }
             BuildAction::GenerateDsym { target, dsymutil } => {
-                self.lower_generate_dsym(&action_products, target, dsymutil)
+                self.lower_generate_dsym(&action_artifacts, target, dsymutil)
             }
             BuildAction::GenerateTestInfo { target, info } => {
-                self.lower_gen_test_driver(&action_products, target, info)
+                self.lower_gen_test_info(&action_artifacts, target, info)?
+            }
+            BuildAction::GenerateTestDriver { target } => {
+                self.lower_gen_test_driver(&action_artifacts, target)
+            }
+            BuildAction::GenerateNodeTestPackageConfig { package } => {
+                self.lower_generate_node_test_package_config(&action_artifacts, package)
             }
             BuildAction::GenerateMbti { target } => {
-                self.lower_generate_mbti(&action_products, target)
+                self.lower_generate_mbti(&action_artifacts, target)
             }
-            BuildAction::BuildVirtual { package } => self.lower_parse_mbti(package)?,
-            BuildAction::Bundle { module, targets } => {
-                self.lower_bundle(&action_products, module, targets)?
+            BuildAction::BuildVirtual { package, input } => {
+                self.lower_parse_mbti(&action_artifacts, package, input)?
             }
             BuildAction::BuildRuntimeObject { index, info } => {
-                self.lower_compile_runtime_object(&action_products, index, info)
+                self.lower_compile_runtime_object(&action_artifacts, index, info)
             }
             BuildAction::BuildRuntimeLib { info } => {
-                self.lower_build_runtime_lib(&action_products, info)
+                self.lower_build_runtime_lib(&action_artifacts, info)
             }
             BuildAction::BuildDocs { module } => self.lower_build_docs(module),
-            BuildAction::RunPrebuild { info, .. } => self.lower_run_prebuild(info),
-            BuildAction::RunMoonLexPrebuild { package, index } => {
-                self.lower_moon_lex_prebuild(package, index)
-            }
-            BuildAction::RunMoonYaccPrebuild { package, index } => {
-                self.lower_moon_yacc_prebuild(package, index)
-            }
+            BuildAction::RunPrebuild { info, .. } => self.lower_run_prebuild(info)?,
         };
 
-        let (command, external_inputs) = cmd.into_lowered_parts(&action_products.dependencies);
+        let (command, mut inputs) = cmd.into_lowered_parts(
+            action_artifacts
+                .dependencies
+                .iter()
+                .flat_map(|artifact| artifact.paths.iter().map(PathBuf::as_path)),
+        );
+        if action.uses_toolchain_headers() {
+            inputs.extend(self.toolchain_include_files.iter().cloned());
+        }
 
-        let error_package = self
-            .plan
-            .package_for_error(id)
-            .map(|target| self.get_package(target).fqn.clone())
-            .into();
-        Ok(Some(LoweredAction {
-            id,
-            dependencies: action_products.dependencies,
-            external_inputs,
-            outputs: action_products.outputs,
+        inputs.extend(
+            action_artifacts
+                .dependencies
+                .iter()
+                .flat_map(|artifact| artifact.paths.iter().cloned()),
+        );
+
+        let error_package = match action_key {
+            BuildPlanActionKey::Backend(node) => node.extract_target(),
+            BuildPlanActionKey::PackagePrebuild(_) => None,
+        }
+        .map(|target| self.get_package(target).fqn.clone())
+        .into();
+        // Keep this exhaustive: adding an action must require an explicit
+        // decision that lowering describes every filesystem observation.
+        let cache_eligible = match action {
+            BuildAction::Check { target, .. }
+            | BuildAction::EmitProof { target, .. }
+            | BuildAction::BuildCore { target, .. } => {
+                let package = self.get_package(target);
+                self.packages
+                    .module_info(package.module)
+                    .compile_flags
+                    .as_deref()
+                    .is_none_or(<[_]>::is_empty)
+            }
+            BuildAction::BuildCStub { info, .. } => info.cc_flags.is_empty(),
+            BuildAction::ArchiveOrLinkCStubs { .. } => true,
+            BuildAction::LinkCore { target, .. } => {
+                let package = self.get_package(target);
+                let package_link_flags = package.raw.link.as_ref().and_then(|link| {
+                    match self.opt.configuration().backend {
+                        TargetBackend::Wasm => link
+                            .wasm
+                            .as_ref()
+                            .and_then(|config| config.flags.as_deref()),
+                        TargetBackend::WasmGC => link
+                            .wasm_gc
+                            .as_ref()
+                            .and_then(|config| config.flags.as_deref()),
+                        TargetBackend::Js | TargetBackend::Native | TargetBackend::LLVM => None,
+                    }
+                });
+                self.packages
+                    .module_info(package.module)
+                    .link_flags
+                    .as_deref()
+                    .is_none_or(<[_]>::is_empty)
+                    && package_link_flags.is_none_or(<[_]>::is_empty)
+            }
+            BuildAction::MakeExecutable { info, .. } => {
+                info.native.cc_flags.is_empty() && info.link_args.is_empty()
+            }
+            BuildAction::CompileGeneratedC { info, .. } => info.cc_flags.is_empty(),
+            // Objects carry no package or module link flags; see
+            // `links_wasm_objects`.
+            BuildAction::BuildWasmObject { .. }
+            | BuildAction::LinkWasmObjects { .. }
+            | BuildAction::OptimizeWasm
+            | BuildAction::PrintWat
+            | BuildAction::ArchiveForeignLibrary { .. }
+            | BuildAction::GenerateDsym { .. }
+            | BuildAction::GenerateTestInfo { .. }
+            | BuildAction::GenerateTestDriver { .. }
+            | BuildAction::GenerateNodeTestPackageConfig { .. }
+            | BuildAction::GenerateMbti { .. }
+            | BuildAction::BuildVirtual { .. }
+            | BuildAction::BuildRuntimeObject { .. }
+            | BuildAction::BuildRuntimeLib { .. } => true,
+            // These actions still observe filesystem state that is broader
+            // than the concrete files represented by the execution action.
+            BuildAction::BuildDocs { .. } | BuildAction::RunPrebuild { .. } => false,
+        };
+        let declared_outputs = match action {
+            BuildAction::GenerateDsym { target, .. } => vec![
+                self.artifact_paths
+                    .target_layout()
+                    .dsym_bundle_of_build_target(
+                        self.packages,
+                        &target,
+                        self.artifact_path_options().executable,
+                    ),
+            ],
+            BuildAction::RunPrebuild { info } => info.resolved_outputs.clone(),
+            _ => Vec::new(),
+        };
+        let semantic_outputs = action_artifacts
+            .outputs
+            .into_iter()
+            .map(|artifact| (artifact.artifact, artifact.paths))
+            .collect::<Vec<_>>();
+        let outputs = semantic_outputs
+            .iter()
+            .flat_map(|(_, paths)| paths.iter().cloned())
+            .chain(declared_outputs)
+            .collect();
+        let output_kind = match action {
+            BuildAction::Check { .. }
+            | BuildAction::EmitProof { .. }
+            | BuildAction::BuildCore { .. }
+            | BuildAction::LinkCore { .. }
+            | BuildAction::BuildWasmObject { .. }
+            | BuildAction::BuildVirtual { .. } => ActionOutputKind::Compiler,
+            BuildAction::BuildCStub { .. }
+            | BuildAction::ArchiveOrLinkCStubs { .. }
+            | BuildAction::LinkWasmObjects { .. }
+            | BuildAction::OptimizeWasm
+            | BuildAction::PrintWat
+            | BuildAction::MakeExecutable { .. }
+            | BuildAction::CompileGeneratedC { .. }
+            | BuildAction::ArchiveForeignLibrary { .. }
+            | BuildAction::GenerateDsym { .. }
+            | BuildAction::GenerateTestInfo { .. }
+            | BuildAction::GenerateTestDriver { .. }
+            | BuildAction::GenerateNodeTestPackageConfig { .. }
+            | BuildAction::GenerateMbti { .. }
+            | BuildAction::BuildRuntimeObject { .. }
+            | BuildAction::BuildRuntimeLib { .. }
+            | BuildAction::BuildDocs { .. }
+            | BuildAction::RunPrebuild { .. } => ActionOutputKind::Tool,
+        };
+        let execution_action = ExecutionAction::new(
+            inputs,
+            outputs,
             command,
-            fileloc: self.plan.fileloc(id, self.modules, self.packages),
-            description: self.plan.human_desc(id, self.modules, self.packages),
-            can_dirty_on_output: self.plan.can_dirty_on_output(id),
-            error_package,
-        }))
+            self.string_id(action_key),
+            self.human_desc(action_key, action),
+            output_kind,
+        )
+        .with_cache_eligible(cache_eligible)
+        .with_can_dirty_on_output(matches!(
+            action_key,
+            BuildPlanActionKey::Backend(BuildPlanNode::Check(_) | BuildPlanNode::EmitProof(_))
+        ))
+        .with_error_package(error_package);
+
+        Ok(execution.add_action(execution_action, semantic_outputs))
     }
 }

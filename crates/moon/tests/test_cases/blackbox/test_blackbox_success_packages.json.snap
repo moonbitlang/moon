@@ -56,6 +56,11 @@
       "mbt-md-files": {},
       "deps": [
         {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
+        {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
           "fspath": "$MOON_HOME/lib/core/prelude"
@@ -68,6 +73,11 @@
       ],
       "wbtest-deps": [
         {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
+        {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
           "fspath": "$MOON_HOME/lib/core/prelude"
@@ -79,6 +89,11 @@
         }
       ],
       "test-deps": [
+        {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
         {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
@@ -102,10 +117,10 @@
         "username/hello/A",
         "-pkg-type",
         "library",
-        "-std-path",
-        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
         "-i",
         "$ROOT/_build/wasm-gc/debug/check/D/D.mi:D",
+        "-i",
+        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
         "-i",
         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
         "-pkg-sources",
@@ -129,12 +144,12 @@
         "username/hello/A",
         "-pkg-type",
         "library",
-        "-std-path",
-        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
         "-i",
         "$ROOT/_build/wasm-gc/debug/check/B/B.mi:B",
         "-i",
         "$ROOT/_build/wasm-gc/debug/check/D/D.mi:D",
+        "-i",
+        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
         "-i",
         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
         "-pkg-sources",
@@ -161,14 +176,14 @@
         "username/hello/A_blackbox_test",
         "-pkg-type",
         "library",
-        "-std-path",
-        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
         "-i",
         "$ROOT/_build/wasm-gc/debug/check/A/A.mi:A",
         "-i",
         "$ROOT/_build/wasm-gc/debug/check/C/C.mi:C",
         "-i",
         "$ROOT/_build/wasm-gc/debug/check/D/D.mi:D",
+        "-i",
+        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
         "-i",
         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
         "-pkg-sources",
@@ -215,6 +230,11 @@
       "mbt-md-files": {},
       "deps": [
         {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
+        {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
           "fspath": "$MOON_HOME/lib/core/prelude"
@@ -222,12 +242,22 @@
       ],
       "wbtest-deps": [
         {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
+        {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
           "fspath": "$MOON_HOME/lib/core/prelude"
         }
       ],
       "test-deps": [
+        {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
         {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
@@ -246,8 +276,8 @@
         "username/hello/B",
         "-pkg-type",
         "library",
-        "-std-path",
-        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
+        "-i",
+        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
         "-i",
         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
         "-pkg-sources",
@@ -273,10 +303,10 @@
         "username/hello/B_blackbox_test",
         "-pkg-type",
         "library",
-        "-std-path",
-        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
         "-i",
         "$ROOT/_build/wasm-gc/debug/check/B/B.mi:B",
+        "-i",
+        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
         "-i",
         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
         "-pkg-sources",
@@ -323,6 +353,11 @@
       "mbt-md-files": {},
       "deps": [
         {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
+        {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
           "fspath": "$MOON_HOME/lib/core/prelude"
@@ -330,12 +365,22 @@
       ],
       "wbtest-deps": [
         {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
+        {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
           "fspath": "$MOON_HOME/lib/core/prelude"
         }
       ],
       "test-deps": [
+        {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
         {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
@@ -354,8 +399,8 @@
         "username/hello/C",
         "-pkg-type",
         "library",
-        "-std-path",
-        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
+        "-i",
+        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
         "-i",
         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
         "-pkg-sources",
@@ -381,10 +426,10 @@
         "username/hello/C_blackbox_test",
         "-pkg-type",
         "library",
-        "-std-path",
-        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
         "-i",
         "$ROOT/_build/wasm-gc/debug/check/C/C.mi:C",
+        "-i",
+        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
         "-i",
         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
         "-pkg-sources",
@@ -431,6 +476,11 @@
       "mbt-md-files": {},
       "deps": [
         {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
+        {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
           "fspath": "$MOON_HOME/lib/core/prelude"
@@ -438,12 +488,22 @@
       ],
       "wbtest-deps": [
         {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
+        {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
           "fspath": "$MOON_HOME/lib/core/prelude"
         }
       ],
       "test-deps": [
+        {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
         {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
@@ -462,8 +522,8 @@
         "username/hello/D",
         "-pkg-type",
         "library",
-        "-std-path",
-        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
+        "-i",
+        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
         "-i",
         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
         "-pkg-sources",
@@ -489,10 +549,10 @@
         "username/hello/D_blackbox_test",
         "-pkg-type",
         "library",
-        "-std-path",
-        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
         "-i",
         "$ROOT/_build/wasm-gc/debug/check/D/D.mi:D",
+        "-i",
+        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
         "-i",
         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
         "-pkg-sources",
@@ -539,6 +599,11 @@
       "mbt-md-files": {},
       "deps": [
         {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
+        {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
           "fspath": "$MOON_HOME/lib/core/prelude"
@@ -546,12 +611,22 @@
       ],
       "wbtest-deps": [
         {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
+        {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
           "fspath": "$MOON_HOME/lib/core/prelude"
         }
       ],
       "test-deps": [
+        {
+          "path": "moonbitlang/core/builtin",
+          "alias": "moonbitlang/core/builtin",
+          "fspath": "$MOON_HOME/lib/core/builtin"
+        },
         {
           "path": "moonbitlang/core/prelude",
           "alias": "prelude",
@@ -570,8 +645,8 @@
         "username/hello/main",
         "-pkg-type",
         "executable",
-        "-std-path",
-        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
+        "-i",
+        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
         "-i",
         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
         "-pkg-sources",
@@ -597,10 +672,10 @@
         "username/hello/main_blackbox_test",
         "-pkg-type",
         "library",
-        "-std-path",
-        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle",
         "-i",
         "$ROOT/_build/wasm-gc/debug/check/main/main.mi:main",
+        "-i",
+        "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/builtin/builtin.mi:moonbitlang/core/builtin",
         "-i",
         "$MOON_HOME/lib/core/_build/wasm-gc/release/bundle/prelude/prelude.mi:prelude",
         "-pkg-sources",

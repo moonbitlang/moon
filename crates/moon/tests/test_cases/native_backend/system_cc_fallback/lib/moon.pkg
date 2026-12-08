@@ -1,0 +1,10 @@
+
+options(
+  "native-stub": [ "stub.c" ],
+  link: {
+    "native": {
+      "stub-cc": "stubcc",
+      "stub-cc-flags": "stubccflags",
+    },
+  },
+)

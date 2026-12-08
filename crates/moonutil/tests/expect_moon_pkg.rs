@@ -1,34 +1,131 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use moonutil::manifest::{PackageManifestWarning, parse_package, parse_package_json};
+
+fn parse(source: &str) -> anyhow::Result<moonutil::manifest::MoonPkg> {
+    moonutil::manifest::parse_package(source, std::path::Path::new("moon.pkg"), &mut Vec::new())
+}
+
 fn run(source: &str) -> String {
-    moonutil::moon_pkg::parse(source)
-        .and_then(moonutil::package::convert_pkg_dsl_to_package)
-        .map(|pkg| format!("{:#?}", pkg))
-        .unwrap_or_else(|e| format!("Error: {:?}", e))
+    parse(source)
+        .map(|pkg| format!("{pkg:#?}"))
+        .unwrap_or_else(|e| format!("Error: {e:?}"))
+}
+
+#[test]
+fn in_memory_package_warnings_retain_source_locations() {
+    let path = std::path::Path::new("in-memory/moon.pkg");
+    let source = "options(link: {}, unknown: true)";
+    let mut warnings = Vec::new();
+    let package = parse_package(source, path, &mut warnings).unwrap();
+    assert!(!package.is_main);
+    let [
+        PackageManifestWarning::UnknownField {
+            path: warning_path,
+            key,
+        },
+        PackageManifestWarning::PackageKind {
+            span: Some(span), ..
+        },
+    ] = warnings.as_slice()
+    else {
+        panic!("unexpected warnings: {warnings:?}")
+    };
+    assert_eq!(warning_path, path);
+    assert_eq!(key, "unknown");
+    assert_eq!(&source[span.bytes.clone()], "link");
+    assert_eq!((span.loc.start.line, span.loc.start.column), (1, 9));
+    assert_eq!((span.loc.end.line, span.loc.end.column), (1, 13));
+}
+
+#[test]
+fn failed_dsl_decode_retains_earlier_warnings_and_fixes() {
+    let source = r#"import { "example/lib" * }
+options(link: false)
+warnings = "+27"
+rule(name: "duplicate", command: "first")
+rule(name: "duplicate", command: "second")"#;
+    let mut warnings = Vec::new();
+    let error = parse_package(source, std::path::Path::new("moon.pkg"), &mut warnings).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Duplicate rule name `duplicate` found in moon.pkg."
+    );
+    let [
+        PackageManifestWarning::DeprecatedImportAll { package },
+        PackageManifestWarning::PackageKind {
+            span: Some(span),
+            warn_list,
+            fix: Some(fix),
+            ..
+        },
+    ] = warnings.as_slice()
+    else {
+        panic!("warnings before the error must survive: {warnings:?}")
+    };
+    assert_eq!(package, "example/lib");
+    assert_eq!(&source[span.bytes.clone()], "link");
+    assert_eq!(warn_list, "+27");
+    assert_eq!(fix.edits.len(), 1);
+    assert_eq!(fix.edits[0].expect, "options(link: false)");
+    assert_eq!(fix.edits[0].new_text, "");
+}
+
+#[test]
+fn failed_json_decode_retains_earlier_warnings() {
+    let source = r#"{
+        "import": [{"path": "example/lib", "import-all": true}],
+        "link": false,
+        "rule": [
+            {"name": "duplicate", "command": "first"},
+            {"name": "duplicate", "command": "second"}
+        ]
+    }"#;
+    let mut warnings = Vec::new();
+    let error = parse_package_json(source, std::path::Path::new("moon.pkg.json"), &mut warnings)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Duplicate rule name `duplicate` found in moon.pkg."
+    );
+    let [
+        PackageManifestWarning::DeprecatedImportAll { package },
+        PackageManifestWarning::PackageKind {
+            span: None,
+            fix: None,
+            ..
+        },
+    ] = warnings.as_slice()
+    else {
+        panic!("warnings before the error must survive: {warnings:?}")
+    };
+    assert_eq!(package, "example/lib");
 }
 
 #[test]
 fn expect_import() {
-    let actual = run(r#"
+    let pkg = parse(
+        r#"
       import {
         "path/to/pkg1",
         "path/to/another1" @another1,
+        "path/to/all1" @all1 *,
       }
 
       import {
@@ -40,75 +137,52 @@ fn expect_import() {
         "path/to/pkg3",
         "path/to/another3" @another3,
       } for "wbtest"
-    "#);
+    "#,
+    )
+    .unwrap();
+    // Snapshot the normalized imports. The source ranges have their own tests.
+    let imports = serde_json_lenient::json!({
+        "import": pkg.imports,
+        "wbtest-import": pkg.wbtest_imports,
+        "test-import": pkg.test_imports,
+    });
     expect_test::expect![[r#"
-        MoonPkg {
-            name: None,
-            is_main: false,
-            force_link: false,
-            sub_package: None,
-            imports: [
-                Simple(
-                    "path/to/pkg1",
-                ),
-                Alias {
-                    path: "path/to/another1",
-                    alias: Some(
-                        "another1",
-                    ),
-                    sub_package: false,
-                },
-            ],
-            wbtest_imports: [
-                Simple(
-                    "path/to/pkg3",
-                ),
-                Alias {
-                    path: "path/to/another3",
-                    alias: Some(
-                        "another3",
-                    ),
-                    sub_package: false,
-                },
-            ],
-            test_imports: [
-                Simple(
-                    "path/to/pkg2",
-                ),
-                Alias {
-                    path: "path/to/another2",
-                    alias: Some(
-                        "another2",
-                    ),
-                    sub_package: false,
-                },
-            ],
-            formatter: MoonPkgFormatter {
-                ignore: {},
+        {
+          "import": [
+            "path/to/pkg1",
+            {
+              "path": "path/to/another1",
+              "alias": "another1",
+              "sub_package": false,
+              "import_all": false
             },
-            link: None,
-            warn_list: None,
-            proof_enabled: false,
-            targets: None,
-            pre_build: None,
-            bin_name: None,
-            bin_target: None,
-            supported_targets: {
-                Wasm,
-                WasmGC,
-                Js,
-                Native,
-                LLVM,
-            },
-            native_stub: None,
-            virtual_pkg: None,
-            implement: None,
-            overrides: None,
-            max_concurrent_tests: None,
-            regex_backend: None,
-            local_rules: None,
+            {
+              "path": "path/to/all1",
+              "alias": "all1",
+              "sub_package": false,
+              "import_all": true
+            }
+          ],
+          "wbtest-import": [
+            "path/to/pkg3",
+            {
+              "path": "path/to/another3",
+              "alias": "another3",
+              "sub_package": false,
+              "import_all": false
+            }
+          ],
+          "test-import": [
+            "path/to/pkg2",
+            {
+              "path": "path/to/another2",
+              "alias": "another2",
+              "sub_package": false,
+              "import_all": false
+            }
+          ]
         }"#]]
-    .assert_eq(&actual);
+    .assert_eq(&serde_json_lenient::to_string_pretty(&imports).unwrap());
 }
 
 #[test]
@@ -118,7 +192,8 @@ fn expect_is_main() {
     "#);
     expect_test::expect![[r#"
         MoonPkg {
-            name: None,
+            experimental: false,
+            allow_experimental_packages: None,
             is_main: true,
             force_link: false,
             sub_package: None,
@@ -133,8 +208,6 @@ fn expect_is_main() {
             proof_enabled: false,
             targets: None,
             pre_build: None,
-            bin_name: None,
-            bin_target: None,
             supported_targets: {
                 Wasm,
                 WasmGC,
@@ -160,7 +233,8 @@ fn expect_formatter() {
     "#);
     expect_test::expect![[r#"
         MoonPkg {
-            name: None,
+            experimental: false,
+            allow_experimental_packages: None,
             is_main: false,
             force_link: false,
             sub_package: None,
@@ -179,8 +253,6 @@ fn expect_formatter() {
             proof_enabled: false,
             targets: None,
             pre_build: None,
-            bin_name: None,
-            bin_target: None,
             supported_targets: {
                 Wasm,
                 WasmGC,
@@ -215,7 +287,8 @@ fn expect_supported_targets() {
     "#);
     expect_test::expect![[r#"
         MoonPkg {
-            name: None,
+            experimental: false,
+            allow_experimental_packages: None,
             is_main: false,
             force_link: false,
             sub_package: None,
@@ -230,8 +303,6 @@ fn expect_supported_targets() {
             proof_enabled: false,
             targets: None,
             pre_build: None,
-            bin_name: None,
-            bin_target: None,
             supported_targets: {
                 Wasm,
                 Js,
@@ -257,7 +328,8 @@ fn expect_supported_targets_expr() {
     "#);
     expect_test::expect![[r#"
         MoonPkg {
-            name: None,
+            experimental: false,
+            allow_experimental_packages: None,
             is_main: false,
             force_link: false,
             sub_package: None,
@@ -272,8 +344,6 @@ fn expect_supported_targets_expr() {
             proof_enabled: false,
             targets: None,
             pre_build: None,
-            bin_name: None,
-            bin_target: None,
             supported_targets: {
                 Js,
             },
@@ -297,7 +367,8 @@ fn expect_supported_targets_expr_with_wasm_gc() {
     "#);
     expect_test::expect![[r#"
         MoonPkg {
-            name: None,
+            experimental: false,
+            allow_experimental_packages: None,
             is_main: false,
             force_link: false,
             sub_package: None,
@@ -312,8 +383,6 @@ fn expect_supported_targets_expr_with_wasm_gc() {
             proof_enabled: false,
             targets: None,
             pre_build: None,
-            bin_name: None,
-            bin_target: None,
             supported_targets: {
                 WasmGC,
             },
@@ -334,7 +403,8 @@ fn expect_supported_targets_expr_with_wasm_gc() {
     "#);
     expect_test::expect![[r#"
         MoonPkg {
-            name: None,
+            experimental: false,
+            allow_experimental_packages: None,
             is_main: false,
             force_link: false,
             sub_package: None,
@@ -349,8 +419,6 @@ fn expect_supported_targets_expr_with_wasm_gc() {
             proof_enabled: false,
             targets: None,
             pre_build: None,
-            bin_name: None,
-            bin_target: None,
             supported_targets: {},
             native_stub: None,
             virtual_pkg: None,
@@ -383,7 +451,8 @@ fn expect_build() {
     "#);
     expect_test::expect![[r#"
         MoonPkg {
-            name: None,
+            experimental: false,
+            allow_experimental_packages: None,
             is_main: false,
             force_link: false,
             sub_package: None,
@@ -407,6 +476,7 @@ fn expect_build() {
                             "output1.wasm",
                         ),
                         command: "exe1 $input -o $output",
+                        extra: {},
                     },
                     Direct {
                         input: String(
@@ -416,11 +486,10 @@ fn expect_build() {
                             "output2.wasm",
                         ),
                         command: "exe2 $input -o $output",
+                        extra: {},
                     },
                 ],
             ),
-            bin_name: None,
-            bin_target: None,
             supported_targets: {
                 Wasm,
                 WasmGC,
@@ -440,7 +509,7 @@ fn expect_build() {
 }
 
 #[test]
-fn expect_warnings() {
+fn expect_warnings_rejects_duplicate_configuration() {
     let actual = run(r#"
     warnings = "+unused_variable"
     options(
@@ -448,46 +517,14 @@ fn expect_warnings() {
     )
     "#);
     expect_test::expect![[r#"
-        MoonPkg {
-            name: None,
-            is_main: false,
-            force_link: false,
-            sub_package: None,
-            imports: [],
-            wbtest_imports: [],
-            test_imports: [],
-            formatter: MoonPkgFormatter {
-                ignore: {},
-            },
-            link: None,
-            warn_list: Some(
-                "+unused_variable-deprecated_syntax",
-            ),
-            proof_enabled: false,
-            targets: None,
-            pre_build: None,
-            bin_name: None,
-            bin_target: None,
-            supported_targets: {
-                Wasm,
-                WasmGC,
-                Js,
-                Native,
-                LLVM,
-            },
-            native_stub: None,
-            virtual_pkg: None,
-            implement: None,
-            overrides: None,
-            max_concurrent_tests: None,
-            regex_backend: None,
-            local_rules: None,
-        }"#]]
+        Error: [E4192] Duplicate key 'warn_list' in moon.pkg.
+          `warn-list` at moon.pkg:4:7
+          `warnings` at moon.pkg:2:5"#]]
     .assert_eq(&actual);
 }
 
 #[test]
-fn expect_supported_targets_prefers_new_config() {
+fn expect_supported_targets_rejects_duplicate_configuration() {
     let actual = run(r#"
     supported_targets = "js"
     options(
@@ -495,49 +532,26 @@ fn expect_supported_targets_prefers_new_config() {
     )
     "#);
     expect_test::expect![[r#"
-        MoonPkg {
-            name: None,
-            is_main: false,
-            force_link: false,
-            sub_package: None,
-            imports: [],
-            wbtest_imports: [],
-            test_imports: [],
-            formatter: MoonPkgFormatter {
-                ignore: {},
-            },
-            link: None,
-            warn_list: None,
-            proof_enabled: false,
-            targets: None,
-            pre_build: None,
-            bin_name: None,
-            bin_target: None,
-            supported_targets: {
-                Js,
-            },
-            native_stub: None,
-            virtual_pkg: None,
-            implement: None,
-            overrides: None,
-            max_concurrent_tests: None,
-            regex_backend: None,
-            local_rules: None,
-        }"#]]
+        Error: [E4192] Duplicate key 'supported_targets' in moon.pkg.
+          `supported-targets` at moon.pkg:4:7
+          `supported_targets` at moon.pkg:2:5"#]]
     .assert_eq(&actual);
 }
 
 #[test]
 fn expect_options() {
     let actual = run(r#"
+    virtual(has_default: false)
+    proof_enabled = true
+    max_concurrent_tests = 4
+    regex_backend = "table"
+
     options(
-      "virtual_pkg": { "has_default": false },
       "implement": "string",
       "overrides": [ "string1", "string2" ],
       "bin_name": "name",
       "bin_target": "wasm",
       "native_stub": [ "stub.c", "another_stub.c" ],
-      "max_concurrent_tests": 4,
       "targets": {
         "file.mbt": "js",
         "platform_specific.mbt": ["or", ["and", "native", "release", ["not", "wasm"], ["not","debug"]], "llvm"]
@@ -587,7 +601,8 @@ fn expect_options() {
     "#);
     expect_test::expect![[r#"
         MoonPkg {
-            name: None,
+            experimental: false,
+            allow_experimental_packages: None,
             is_main: false,
             force_link: false,
             sub_package: None,
@@ -618,6 +633,19 @@ fn expect_options() {
                                     "--flag2",
                                 ],
                             ),
+                            extra: {
+                                "heap_start_address": Number(100),
+                                "import_memory": Object {
+                                    "module": String("string"),
+                                    "name": String("string"),
+                                },
+                                "memory_limits": Object {
+                                    "min": Number(1),
+                                    "max": Number(10),
+                                },
+                                "shared_memory": Bool(true),
+                                "export_memory_name": String("name"),
+                            },
                         },
                     ),
                     wasm_gc: None,
@@ -632,6 +660,7 @@ fn expect_options() {
                             format: Some(
                                 ESM,
                             ),
+                            extra: {},
                         },
                     ),
                     native: Some(
@@ -649,14 +678,50 @@ fn expect_options() {
                             cc_link_flags: None,
                             stub_cc: None,
                             stub_cc_flags: None,
-                            stub_cc_link_flags: None,
-                            stub_lib_deps: None,
+                            extra: {
+                                "cflags": Array [
+                                    String("-flag1"),
+                                    String("-flag2"),
+                                ],
+                                "cc_link_flags": String("-flag1"),
+                                "stub_cc": String("gcc"),
+                                "stub_cflags": String("-flag2"),
+                                "stub_cc_link_flags": String("-flag1"),
+                                "stub_lib_deps": Array [
+                                    String("lib1"),
+                                    String("lib2"),
+                                ],
+                            },
                         },
                     ),
+                    extra: {
+                        "wasm_gc": Object {
+                            "exports": Array [
+                                String("f1"),
+                                String("f2"),
+                            ],
+                            "import_memory": Object {
+                                "module": String("string"),
+                                "name": String("string"),
+                            },
+                            "memory_limits": Object {
+                                "min": Number(1),
+                                "max": Number(10),
+                            },
+                            "shared_memory": Bool(true),
+                            "export_memory_name": String("name"),
+                            "flags": Array [
+                                String("--flag1"),
+                                String("--flag2"),
+                            ],
+                            "use_js_builtin_string": Bool(true),
+                            "imported_string_constants": String("string"),
+                        },
+                    },
                 },
             ),
             warn_list: None,
-            proof_enabled: false,
+            proof_enabled: true,
             targets: Some(
                 {
                     "file.mbt": Atom(
@@ -712,12 +777,6 @@ fn expect_options() {
                 },
             ),
             pre_build: None,
-            bin_name: Some(
-                "name",
-            ),
-            bin_target: Some(
-                Wasm,
-            ),
             supported_targets: {
                 Wasm,
                 WasmGC,
@@ -734,6 +793,7 @@ fn expect_options() {
             virtual_pkg: Some(
                 VirtualPkg {
                     has_default: false,
+                    extra: {},
                 },
             ),
             implement: Some(
@@ -748,7 +808,9 @@ fn expect_options() {
             max_concurrent_tests: Some(
                 4,
             ),
-            regex_backend: None,
+            regex_backend: Some(
+                Table,
+            ),
             local_rules: None,
         }"#]]
     .assert_eq(&actual);
@@ -757,13 +819,12 @@ fn expect_options() {
 #[test]
 fn expect_max_concurrent_tests() {
     let actual = run(r#"
-      options(
-        "max_concurrent_tests": 1,
-      ) 
+      max_concurrent_tests = 1
     "#);
     expect_test::expect![[r#"
         MoonPkg {
-            name: None,
+            experimental: false,
+            allow_experimental_packages: None,
             is_main: false,
             force_link: false,
             sub_package: None,
@@ -778,8 +839,6 @@ fn expect_max_concurrent_tests() {
             proof_enabled: false,
             targets: None,
             pre_build: None,
-            bin_name: None,
-            bin_target: None,
             supported_targets: {
                 Wasm,
                 WasmGC,
@@ -797,5 +856,56 @@ fn expect_max_concurrent_tests() {
             regex_backend: None,
             local_rules: None,
         }"#]]
+    .assert_eq(&actual);
+}
+
+#[test]
+fn expect_virtual_implement() {
+    let actual = run(r#"
+      virtual(implement: "path/to/virtual")
+    "#);
+    expect_test::expect![[r#"
+        MoonPkg {
+            experimental: false,
+            allow_experimental_packages: None,
+            is_main: false,
+            force_link: false,
+            sub_package: None,
+            imports: [],
+            wbtest_imports: [],
+            test_imports: [],
+            formatter: MoonPkgFormatter {
+                ignore: {},
+            },
+            link: None,
+            warn_list: None,
+            proof_enabled: false,
+            targets: None,
+            pre_build: None,
+            supported_targets: {
+                Wasm,
+                WasmGC,
+                Js,
+                Native,
+                LLVM,
+            },
+            native_stub: None,
+            virtual_pkg: None,
+            implement: Some(
+                "path/to/virtual",
+            ),
+            overrides: None,
+            max_concurrent_tests: None,
+            regex_backend: None,
+            local_rules: None,
+        }"#]]
+    .assert_eq(&actual);
+
+    let actual = run(r#"
+      virtual(has_default: true, implement: "path/to/virtual")
+    "#);
+    expect_test::expect![
+        "Error: `virtual(implement: ...)` cannot take other arguments in moon.pkg."
+    ]
     .assert_eq(&actual);
 }

@@ -1,25 +1,25 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use super::MoonBuildCli;
+use crate::cli::UniversalFlags;
 use clap::{Arg, Command, CommandFactory};
 use clap_complete::{Shell, generate};
-use moonutil::cli_support::UniversalFlags;
 use std::io::{self, Write};
 
 /// Generate shell completion for bash/elvish/fish/pwsh/zsh to stdout
@@ -156,13 +156,13 @@ Discussion:
 
     This discussion is taken from `rustup completions` command with some changes.
 "#)]
-pub(crate) struct ShellCompSubCommand {
+pub(super) struct ShellCompSubCommand {
     /// The shell to generate completion for
     #[clap(value_enum, long, ignore_case = true, value_parser = clap::builder::EnumValueParser::<Shell>::new(), default_value_t = Shell::from_env().unwrap_or(Shell::Bash), value_name = "SHELL")]
     pub shell: Shell,
 }
 
-pub(crate) fn gen_shellcomp(cli: &UniversalFlags, cmd: ShellCompSubCommand) -> anyhow::Result<i32> {
+pub(super) fn gen_shellcomp(cli: &UniversalFlags, cmd: ShellCompSubCommand) -> anyhow::Result<i32> {
     if cli.dry_run {
         anyhow::bail!("this command has no side effects, dry run is not needed.")
     }
@@ -177,15 +177,14 @@ fn generate_shell_completion(shell: Shell, mut writer: impl Write) {
 
 fn adjust_shell_completion_command(cmd: Command) -> Command {
     // Clap global args are inherited by all subcommands and can't be disabled
-    // per-subcommand. For shell completion we don't want global args on `moon ide`,
-    // so strip them from the root and reattach them as regular args everywhere
-    // except `ide`.
+    // per-subcommand. Opaque delegates own all arguments after their name, so
+    // reattach globals as regular args only to commands that interpret them.
     let cmd = add_ide_completion(cmd);
 
     let common_args = collect_global_args(&cmd);
     let mut cmd = strip_all_globals(cmd);
     for subcmd in cmd.get_subcommands_mut() {
-        if subcmd.get_name() == "ide" {
+        if matches!(subcmd.get_name(), "ide" | "new" | "testcli") {
             continue;
         }
         *subcmd = add_common_args_recursive(subcmd.clone(), &common_args);
@@ -257,6 +256,26 @@ fn add_common_args_recursive(mut cmd: Command, common_args: &[Arg]) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn testcli_completion_does_not_offer_moon_global_options() {
+        let mut command = adjust_shell_completion_command(MoonBuildCli::command());
+        command.build();
+        let testcli = command.find_subcommand("testcli").unwrap();
+        let build = command.find_subcommand("build").unwrap();
+        for global in collect_global_args(&MoonBuildCli::command()) {
+            assert!(
+                testcli
+                    .get_arguments()
+                    .all(|arg| arg.get_id() != global.get_id())
+            );
+            assert!(
+                build
+                    .get_arguments()
+                    .any(|arg| arg.get_id() == global.get_id())
+            );
+        }
+    }
 
     fn render_shell_completion(shell: Shell) -> String {
         let mut output = Vec::new();

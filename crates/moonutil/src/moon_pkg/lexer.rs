@@ -1,292 +1,219 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use anyhow::anyhow;
-use logos::{Lexer, Logos, Skip};
-use std::{fmt::Display, ops::Range};
+#[cfg(test)]
+use expect_test::expect;
+use logos::{Lexer, Logos};
+use std::ops::Range;
 
-/// Position in the source code
-#[derive(Debug, PartialEq, Clone)]
+/// One-based position in the manifest source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pos {
-    /// Line number (1-based)
+    /// LF and CRLF each start a new line.
     pub line: usize,
-    /// Column number (1-based)
+    /// Column in Unicode scalar values.
     pub column: usize,
 }
 
-/// Location range in the source code, from start (inclusive) to end (exclusive)
+impl Pos {
+    fn advance(&mut self, text: &str) {
+        for ch in text.chars() {
+            if ch == '\n' {
+                self.line += 1;
+                self.column = 1;
+            } else {
+                self.column += 1;
+            }
+        }
+    }
+}
+
+/// Half-open range in source coordinates.
 pub type Loc = Range<Pos>;
 
+/// The same half-open source range in UTF-8 bytes and in line/column coordinates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    pub bytes: Range<usize>,
+    pub loc: Loc,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+}
+
 #[derive(Logos, Debug, PartialEq, Clone)]
-#[logos(extras = (usize, usize))]
-#[logos(skip(r"(\n|\r\n)", newline_callback))]
-#[logos(skip(r"//[^\n\r]*"))] // Skip single-line comments
+// A string callback can point to the exact escape that failed. Logos uses None for an unmatched token.
+#[logos(error = Option<Range<usize>>)]
+#[logos(skip(r"\r?\n"))]
+// A line comment consumes everything up to the first CR, LF, or EOF.
+#[logos(skip(r"//[^\n\r]*", allow_greedy = true))]
 #[logos(skip(r"[ \t\f]+"))]
-pub enum Token {
-    #[token("[", with_span)]
-    LBRACKET(Loc),
-    #[token("]", with_span)]
-    RBRACKET(Loc),
-    #[token(",", with_span)]
-    COMMA(Loc),
-    #[token(":", with_span)]
-    COLON(Loc),
-    #[token("{", with_span)]
-    LBRACE(Loc),
-    #[token("}", with_span)]
-    RBRACE(Loc),
-    #[token("=", with_span)]
-    EQUAL(Loc),
-    #[token("(", with_span)]
-    LPAREN(Loc),
-    #[token(")", with_span)]
-    RPAREN(Loc),
-    #[token(";", with_span)]
-    SEMI(Loc),
-    #[token("true", with_span)]
-    TRUE(Loc),
-    #[token("false", with_span)]
-    FALSE(Loc),
-    #[token("for", with_span)]
-    FOR(Loc),
-    #[regex(r#""([^"\\]|\\.)*""#, with_string)]
-    STRING((Loc, String)),
-    #[regex(r"-?[0-9]+", with_int)]
-    INT((Loc, i32)),
-    #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", with_lexeme)]
-    LIDENT((Loc, String)),
-    #[token("as", with_span)]
-    AS(Loc),
-    #[token("import", with_span)]
-    IMPORT(Loc),
+pub enum TokenKind {
+    #[token("#cfg")]
+    Cfg,
+    #[token("[")]
+    LBracket,
+    #[token("]")]
+    RBracket,
+    #[token(",")]
+    Comma,
+    #[token(":")]
+    Colon,
+    #[token("{")]
+    LBrace,
+    #[token("}")]
+    RBrace,
+    #[token("=")]
+    Equal,
+    #[token("(")]
+    LParen,
+    #[token(")")]
+    RParen,
+    #[token(";")]
+    Semi,
+    #[token("*")]
+    Star,
+    #[token("true")]
+    True,
+    #[token("false")]
+    False,
+    #[token("for")]
+    For,
+    #[regex(r#""([^"\\]|\\.)*""#, decode_string)]
+    String(String),
+    #[regex(r"-?[0-9]+", |lex| lex.slice().to_owned())]
+    Int(String),
+    #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_owned())]
+    Ident(String),
+    #[token("as")]
+    As,
+    #[token("import")]
+    Import,
     #[regex(
         r"@[a-zA-Z_][a-zA-Z0-9_-]*(/[a-zA-Z_][a-zA-Z0-9_-]*)*",
-        with_package_name
+        |lex| lex.slice()[1..].to_owned()
     )]
-    PACKAGENAME((Loc, String)),
-    EOF(Loc),
+    PackageName(String),
+    Eof,
 }
 
-fn newline_callback(lex: &mut Lexer<Token>) -> Skip {
-    lex.extras.0 += 1;
-    lex.extras.1 = lex.span().end;
-    Skip
-}
-
-fn get_loc<'a>(lex: &mut Lexer<'a, Token>) -> Loc {
-    let span = lex.span();
-    let start = Pos {
-        line: lex.extras.0,
-        column: span.start - lex.extras.1 + 1,
-    };
-    let end = Pos {
-        line: lex.extras.0,
-        column: span.end - lex.extras.1 + 1,
-    };
-    start..end
-}
-
-fn with_span<'a>(lex: &mut Lexer<'a, Token>) -> Loc {
-    get_loc(lex)
-}
-
-fn with_lexeme<'a>(lex: &mut Lexer<'a, Token>) -> (Loc, String) {
-    let s = lex.slice();
-    let loc = get_loc(lex);
-    let lexme = s.to_string();
-    (loc, lexme)
-}
-
-fn with_int<'a>(lex: &mut Lexer<'a, Token>) -> (Loc, i32) {
-    let s = lex.slice();
-    let loc = get_loc(lex);
-    let i = s.parse::<i32>().unwrap(); // Safe because regex ensures valid integer
-    (loc, i)
-}
-
-fn with_string<'a>(lex: &mut Lexer<'a, Token>) -> Result<(Loc, String), ()> {
-    let s = lex.slice();
-    let loc = get_loc(lex);
-    let inner = &s[1..s.len() - 1];
-    let lexme = unescape_string(inner).ok_or(())?;
-    Ok((loc, lexme))
-}
-
-fn unescape_string(s: &str) -> Option<String> {
-    let mut result = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next()? {
-                'n' => result.push('\n'),
-                't' => result.push('\t'),
-                'r' => result.push('\r'),
-                'f' => result.push('\x0C'),
-                'b' => result.push('\x08'),
-                '\\' => result.push('\\'),
-                '"' => result.push('"'),
-                '/' => result.push('/'),
-                'u' => {
-                    // Parse \uXXXX unicode escape
-                    let mut hex = String::with_capacity(4);
-                    for _ in 0..4 {
-                        hex.push(chars.next()?);
-                    }
-                    let code_point = u32::from_str_radix(&hex, 16).ok()?;
-                    let ch = char::from_u32(code_point)?;
-                    result.push(ch);
-                }
-                _ => return None, // Invalid escape sequence
+fn decode_string(lex: &mut Lexer<'_, TokenKind>) -> Result<String, Range<usize>> {
+    let quoted = lex.slice();
+    let inner = &quoted[1..quoted.len() - 1];
+    let content_start = lex.span().start + 1;
+    let content_end = lex.span().end - 1;
+    let mut value = String::with_capacity(inner.len());
+    let mut chars = inner.char_indices();
+    while let Some((index, ch)) = chars.next() {
+        if ch != '\\' {
+            value.push(ch);
+            continue;
+        }
+        let slash = content_start + index;
+        let (_, escape) = chars.next().ok_or(slash..content_end)?;
+        value.push(match escape {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'f' => '\x0c',
+            'b' => '\x08',
+            '\\' | '"' | '/' => escape,
+            'u' => {
+                let (last, digit) = chars.nth(3).ok_or(slash..content_end)?;
+                let end = last + digit.len_utf8();
+                u32::from_str_radix(&inner[index + 2..end], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .ok_or(slash..content_start + end)?
             }
-        } else {
-            result.push(c);
-        }
+            _ => return Err(slash..slash + 1 + escape.len_utf8()),
+        });
     }
-
-    Some(result)
+    Ok(value)
 }
 
-fn with_package_name<'a>(lex: &mut Lexer<'a, Token>) -> (Loc, String) {
-    let loc = get_loc(lex);
-    let lexme = lex.slice()[1..].to_string();
-    (loc, lexme)
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum LexErrorKind {
+    #[error("unrecognized token")]
+    UnrecognizedToken,
+    #[error("unterminated string literal")]
+    UnterminatedString,
+    #[error("cannot decode string escape")]
+    StringEscape,
 }
 
-#[derive(Debug, PartialEq)]
-pub enum TokenKind {
-    LBRACKET,
-    RBRACKET,
-    COMMA,
-    COLON,
-    LBRACE,
-    RBRACE,
-    EQUAL,
-    LPAREN,
-    RPAREN,
-    SEMI,
-    TRUE,
-    FALSE,
-    FOR,
-    STRING,
-    INT,
-    LIDENT,
-    AS,
-    IMPORT,
-    PACKAGENAME,
-    EOF,
+#[derive(Debug, thiserror::Error)]
+#[error("{kind} at line {}, column {}", loc.start.line, loc.start.column)]
+pub struct LexError {
+    pub kind: LexErrorKind,
+    pub bytes: Range<usize>,
+    pub loc: Loc,
 }
 
-impl Token {
-    pub fn range(&self) -> &Loc {
-        match self {
-            Token::LBRACKET(r)
-            | Token::RBRACKET(r)
-            | Token::COMMA(r)
-            | Token::COLON(r)
-            | Token::LBRACE(r)
-            | Token::RBRACE(r)
-            | Token::EQUAL(r)
-            | Token::LPAREN(r)
-            | Token::RPAREN(r)
-            | Token::SEMI(r)
-            | Token::TRUE(r)
-            | Token::FALSE(r)
-            | Token::FOR(r)
-            | Token::AS(r)
-            | Token::IMPORT(r)
-            | Token::EOF(r)
-            | Token::STRING((r, _))
-            | Token::INT((r, _))
-            | Token::PACKAGENAME((r, _))
-            | Token::LIDENT((r, _)) => r,
-        }
-    }
-    pub fn kind(&self) -> TokenKind {
-        match self {
-            Token::LBRACKET(_) => TokenKind::LBRACKET,
-            Token::RBRACKET(_) => TokenKind::RBRACKET,
-            Token::COMMA(_) => TokenKind::COMMA,
-            Token::COLON(_) => TokenKind::COLON,
-            Token::LBRACE(_) => TokenKind::LBRACE,
-            Token::RBRACE(_) => TokenKind::RBRACE,
-            Token::EQUAL(_) => TokenKind::EQUAL,
-            Token::LPAREN(_) => TokenKind::LPAREN,
-            Token::RPAREN(_) => TokenKind::RPAREN,
-            Token::SEMI(_) => TokenKind::SEMI,
-            Token::TRUE(_) => TokenKind::TRUE,
-            Token::FALSE(_) => TokenKind::FALSE,
-            Token::FOR(_) => TokenKind::FOR,
-            Token::STRING(_) => TokenKind::STRING,
-            Token::INT(_) => TokenKind::INT,
-            Token::LIDENT(_) => TokenKind::LIDENT,
-            Token::AS(_) => TokenKind::AS,
-            Token::IMPORT(_) => TokenKind::IMPORT,
-            Token::EOF(_) => TokenKind::EOF,
-            Token::PACKAGENAME(_) => TokenKind::PACKAGENAME,
-        }
-    }
-}
-
-impl Display for Token {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Token::LBRACKET(_) => write!(f, "["),
-            Token::RBRACKET(_) => write!(f, "]"),
-            Token::COMMA(_) => write!(f, ","),
-            Token::COLON(_) => write!(f, ":"),
-            Token::LBRACE(_) => write!(f, "{{"),
-            Token::RBRACE(_) => write!(f, "}}"),
-            Token::EQUAL(_) => write!(f, "="),
-            Token::LPAREN(_) => write!(f, "("),
-            Token::RPAREN(_) => write!(f, ")"),
-            Token::SEMI(_) => write!(f, ";"),
-            Token::TRUE(_) => write!(f, "true"),
-            Token::FALSE(_) => write!(f, "false"),
-            Token::FOR(_) => write!(f, "for"),
-            Token::STRING((_, s)) => write!(f, "\"{}\"", s),
-            Token::INT((_, s)) => write!(f, "{}", s),
-            Token::LIDENT((_, s)) => write!(f, "{}", s),
-            Token::AS(_) => write!(f, "as"),
-            Token::IMPORT(_) => write!(f, "import"),
-            Token::PACKAGENAME((_, s)) => write!(f, "@{}", s),
-            Token::EOF(_) => write!(f, "<EOF>"),
-        }
-    }
-}
-
-pub fn tokenize(input: &str) -> anyhow::Result<Vec<Token>> {
-    let mut lexer = Token::lexer(input);
-    // Current line number and offset of current line start
-    lexer.extras = (1, 0);
+pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
     let mut tokens = Vec::new();
-    while let Some(token) = lexer.next() {
-        match token {
-            Ok(t) => tokens.push(t),
-            Err(_) => return Err(anyhow!("Lexing error at {:?}", lexer.span())),
-        }
-    }
-    let pos = Pos {
-        line: lexer.extras.0,
-        column: lexer.span().end - lexer.extras.1 + 1,
+    let mut offset = 0;
+    let mut pos = Pos { line: 1, column: 1 };
+    // Logos skips trivia. Advance across the gap as well as the token so the
+    // cursor sees every newline, including those before an error or EOF.
+    let mut locate = |bytes: &Range<usize>| {
+        pos.advance(&input[offset..bytes.start]);
+        let start = pos;
+        pos.advance(&input[bytes.clone()]);
+        offset = bytes.end;
+        start..pos
     };
-    tokens.push(Token::EOF(pos.clone()..pos));
+    let eof = (Ok(TokenKind::Eof), input.len()..input.len());
+    for (matched, bytes) in TokenKind::lexer(input).spanned().chain([eof]) {
+        let kind = matched.map_err(|escape| {
+            let (kind, bytes) = match escape {
+                Some(escape) => (LexErrorKind::StringEscape, escape),
+                None if input[bytes.clone()].starts_with('"') => {
+                    (LexErrorKind::UnterminatedString, bytes.end..bytes.end)
+                }
+                None => (LexErrorKind::UnrecognizedToken, bytes.clone()),
+            };
+            LexError {
+                kind,
+                loc: locate(&bytes),
+                bytes,
+            }
+        })?;
+        let loc = locate(&bytes);
+        tokens.push(Token {
+            kind,
+            span: Span { bytes, loc },
+        });
+    }
     Ok(tokens)
+}
+
+#[cfg(test)]
+fn describe_tokens(input: &str) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for Token { kind, span } in tokenize(input).unwrap() {
+        writeln!(text, "{kind:?} {:?}", span.bytes).unwrap();
+    }
+    text
 }
 
 #[test]
@@ -312,431 +239,65 @@ options(
 )
 
   "#;
-    let tokens = tokenize(input);
-    expect_test::expect![[r#"
-        Ok(
-            [
-                IMPORT(
-                    Pos {
-                        line: 1,
-                        column: 1,
-                    }..Pos {
-                        line: 1,
-                        column: 7,
-                    },
-                ),
-                LBRACE(
-                    Pos {
-                        line: 1,
-                        column: 8,
-                    }..Pos {
-                        line: 1,
-                        column: 9,
-                    },
-                ),
-                STRING(
-                    (
-                        Pos {
-                            line: 2,
-                            column: 3,
-                        }..Pos {
-                            line: 2,
-                            column: 17,
-                        },
-                        "path/to/pkg1",
-                    ),
-                ),
-                AS(
-                    Pos {
-                        line: 2,
-                        column: 18,
-                    }..Pos {
-                        line: 2,
-                        column: 20,
-                    },
-                ),
-                PACKAGENAME(
-                    (
-                        Pos {
-                            line: 2,
-                            column: 21,
-                        }..Pos {
-                            line: 2,
-                            column: 32,
-                        },
-                        "path/alias",
-                    ),
-                ),
-                COMMA(
-                    Pos {
-                        line: 2,
-                        column: 32,
-                    }..Pos {
-                        line: 2,
-                        column: 33,
-                    },
-                ),
-                STRING(
-                    (
-                        Pos {
-                            line: 3,
-                            column: 3,
-                        }..Pos {
-                            line: 3,
-                            column: 17,
-                        },
-                        "path/to/pkg2",
-                    ),
-                ),
-                AS(
-                    Pos {
-                        line: 3,
-                        column: 18,
-                    }..Pos {
-                        line: 3,
-                        column: 20,
-                    },
-                ),
-                PACKAGENAME(
-                    (
-                        Pos {
-                            line: 3,
-                            column: 21,
-                        }..Pos {
-                            line: 3,
-                            column: 27,
-                        },
-                        "alias",
-                    ),
-                ),
-                COMMA(
-                    Pos {
-                        line: 3,
-                        column: 27,
-                    }..Pos {
-                        line: 3,
-                        column: 28,
-                    },
-                ),
-                RBRACE(
-                    Pos {
-                        line: 4,
-                        column: 1,
-                    }..Pos {
-                        line: 4,
-                        column: 2,
-                    },
-                ),
-                IMPORT(
-                    Pos {
-                        line: 6,
-                        column: 1,
-                    }..Pos {
-                        line: 6,
-                        column: 7,
-                    },
-                ),
-                LBRACE(
-                    Pos {
-                        line: 6,
-                        column: 8,
-                    }..Pos {
-                        line: 6,
-                        column: 9,
-                    },
-                ),
-                STRING(
-                    (
-                        Pos {
-                            line: 7,
-                            column: 3,
-                        }..Pos {
-                            line: 7,
-                            column: 17,
-                        },
-                        "path/to/pkg1",
-                    ),
-                ),
-                COMMA(
-                    Pos {
-                        line: 7,
-                        column: 17,
-                    }..Pos {
-                        line: 7,
-                        column: 18,
-                    },
-                ),
-                RBRACE(
-                    Pos {
-                        line: 8,
-                        column: 1,
-                    }..Pos {
-                        line: 8,
-                        column: 2,
-                    },
-                ),
-                FOR(
-                    Pos {
-                        line: 8,
-                        column: 3,
-                    }..Pos {
-                        line: 8,
-                        column: 6,
-                    },
-                ),
-                STRING(
-                    (
-                        Pos {
-                            line: 8,
-                            column: 7,
-                        }..Pos {
-                            line: 8,
-                            column: 13,
-                        },
-                        "test",
-                    ),
-                ),
-                LIDENT(
-                    (
-                        Pos {
-                            line: 10,
-                            column: 1,
-                        }..Pos {
-                            line: 10,
-                            column: 9,
-                        },
-                        "warnings",
-                    ),
-                ),
-                EQUAL(
-                    Pos {
-                        line: 10,
-                        column: 10,
-                    }..Pos {
-                        line: 10,
-                        column: 11,
-                    },
-                ),
-                STRING(
-                    (
-                        Pos {
-                            line: 10,
-                            column: 12,
-                        }..Pos {
-                            line: 10,
-                            column: 50,
-                        },
-                        "-fragile_match+all@deprecated_syntax",
-                    ),
-                ),
-                LIDENT(
-                    (
-                        Pos {
-                            line: 12,
-                            column: 1,
-                        }..Pos {
-                            line: 12,
-                            column: 8,
-                        },
-                        "options",
-                    ),
-                ),
-                LPAREN(
-                    Pos {
-                        line: 12,
-                        column: 8,
-                    }..Pos {
-                        line: 12,
-                        column: 9,
-                    },
-                ),
-                STRING(
-                    (
-                        Pos {
-                            line: 13,
-                            column: 3,
-                        }..Pos {
-                            line: 13,
-                            column: 12,
-                        },
-                        "is_main",
-                    ),
-                ),
-                COLON(
-                    Pos {
-                        line: 13,
-                        column: 12,
-                    }..Pos {
-                        line: 13,
-                        column: 13,
-                    },
-                ),
-                TRUE(
-                    Pos {
-                        line: 13,
-                        column: 14,
-                    }..Pos {
-                        line: 13,
-                        column: 18,
-                    },
-                ),
-                COMMA(
-                    Pos {
-                        line: 13,
-                        column: 18,
-                    }..Pos {
-                        line: 13,
-                        column: 19,
-                    },
-                ),
-                LIDENT(
-                    (
-                        Pos {
-                            line: 14,
-                            column: 3,
-                        }..Pos {
-                            line: 14,
-                            column: 12,
-                        },
-                        "formatter",
-                    ),
-                ),
-                COLON(
-                    Pos {
-                        line: 14,
-                        column: 12,
-                    }..Pos {
-                        line: 14,
-                        column: 13,
-                    },
-                ),
-                LBRACE(
-                    Pos {
-                        line: 14,
-                        column: 14,
-                    }..Pos {
-                        line: 14,
-                        column: 15,
-                    },
-                ),
-                STRING(
-                    (
-                        Pos {
-                            line: 15,
-                            column: 5,
-                        }..Pos {
-                            line: 15,
-                            column: 13,
-                        },
-                        "ignore",
-                    ),
-                ),
-                COLON(
-                    Pos {
-                        line: 15,
-                        column: 13,
-                    }..Pos {
-                        line: 15,
-                        column: 14,
-                    },
-                ),
-                LBRACKET(
-                    Pos {
-                        line: 15,
-                        column: 15,
-                    }..Pos {
-                        line: 15,
-                        column: 16,
-                    },
-                ),
-                STRING(
-                    (
-                        Pos {
-                            line: 16,
-                            column: 7,
-                        }..Pos {
-                            line: 16,
-                            column: 18,
-                        },
-                        "file1.mbt",
-                    ),
-                ),
-                COMMA(
-                    Pos {
-                        line: 16,
-                        column: 18,
-                    }..Pos {
-                        line: 16,
-                        column: 19,
-                    },
-                ),
-                RBRACKET(
-                    Pos {
-                        line: 17,
-                        column: 5,
-                    }..Pos {
-                        line: 17,
-                        column: 6,
-                    },
-                ),
-                COMMA(
-                    Pos {
-                        line: 17,
-                        column: 6,
-                    }..Pos {
-                        line: 17,
-                        column: 7,
-                    },
-                ),
-                RBRACE(
-                    Pos {
-                        line: 18,
-                        column: 3,
-                    }..Pos {
-                        line: 18,
-                        column: 4,
-                    },
-                ),
-                COMMA(
-                    Pos {
-                        line: 18,
-                        column: 4,
-                    }..Pos {
-                        line: 18,
-                        column: 5,
-                    },
-                ),
-                RPAREN(
-                    Pos {
-                        line: 19,
-                        column: 1,
-                    }..Pos {
-                        line: 19,
-                        column: 2,
-                    },
-                ),
-                EOF(
-                    Pos {
-                        line: 21,
-                        column: 3,
-                    }..Pos {
-                        line: 21,
-                        column: 3,
-                    },
-                ),
-            ],
-        )
+    expect![[r#"
+        Import 0..6
+        LBrace 7..8
+        String("path/to/pkg1") 11..25
+        As 26..28
+        PackageName("path/alias") 29..40
+        Comma 40..41
+        String("path/to/pkg2") 44..58
+        As 59..61
+        PackageName("alias") 62..68
+        Comma 68..69
+        RBrace 70..71
+        Import 73..79
+        LBrace 80..81
+        String("path/to/pkg1") 84..98
+        Comma 98..99
+        RBrace 100..101
+        For 102..105
+        String("test") 106..112
+        Ident("warnings") 114..122
+        Equal 123..124
+        String("-fragile_match+all@deprecated_syntax") 125..163
+        Ident("options") 165..172
+        LParen 172..173
+        String("is_main") 176..185
+        Colon 185..186
+        True 187..191
+        Comma 191..192
+        Ident("formatter") 195..204
+        Colon 204..205
+        LBrace 206..207
+        String("ignore") 212..220
+        Colon 220..221
+        LBracket 222..223
+        String("file1.mbt") 230..241
+        Comma 241..242
+        RBracket 247..248
+        Comma 248..249
+        RBrace 252..253
+        Comma 253..254
+        RParen 255..256
+        Eof 260..260
     "#]]
-    .assert_debug_eq(&tokens);
+    .assert_eq(&describe_tokens(input));
 }
 
 #[test]
 fn tokenize_package_name_with_dash() {
     let tokens = tokenize(r#"import { "path/to/pkg" @pkg-A }"#).unwrap();
     assert!(matches!(
-        &tokens[3],
-        Token::PACKAGENAME((_, alias)) if alias == "pkg-A"
+        &tokens[3].kind,
+        TokenKind::PackageName(alias) if alias == "pkg-A"
     ));
+}
+
+#[test]
+fn tokenize_import_all_alias() {
+    let tokens = tokenize(r#"import { "path/to/pkg" * }"#).unwrap();
+    assert!(matches!(&tokens[3].kind, TokenKind::Star));
 }
 
 #[test]
@@ -747,161 +308,101 @@ fn test_comment_lexing() {
     import // another comment
     "pkg" // trailing comment
     "#;
-    let tokens = tokenize(input);
-    expect_test::expect![[r#"
-        Ok(
-            [
-                IMPORT(
-                    Pos {
-                        line: 3,
-                        column: 5,
-                    }..Pos {
-                        line: 3,
-                        column: 11,
-                    },
-                ),
-                STRING(
-                    (
-                        Pos {
-                            line: 4,
-                            column: 5,
-                        }..Pos {
-                            line: 4,
-                            column: 10,
-                        },
-                        "pkg",
-                    ),
-                ),
-                EOF(
-                    Pos {
-                        line: 5,
-                        column: 5,
-                    }..Pos {
-                        line: 5,
-                        column: 5,
-                    },
-                ),
-            ],
-        )
+    expect![[r#"
+        Import 30..36
+        String("pkg") 60..65
+        Eof 90..90
     "#]]
-    .assert_debug_eq(&tokens);
+    .assert_eq(&describe_tokens(input));
 
     // Comments between tokens
     let input = r#"import // comment
     "pkg""#;
-    let tokens = tokenize(input);
-    expect_test::expect![[r#"
-        Ok(
-            [
-                IMPORT(
-                    Pos {
-                        line: 1,
-                        column: 1,
-                    }..Pos {
-                        line: 1,
-                        column: 7,
-                    },
-                ),
-                STRING(
-                    (
-                        Pos {
-                            line: 2,
-                            column: 5,
-                        }..Pos {
-                            line: 2,
-                            column: 10,
-                        },
-                        "pkg",
-                    ),
-                ),
-                EOF(
-                    Pos {
-                        line: 2,
-                        column: 10,
-                    }..Pos {
-                        line: 2,
-                        column: 10,
-                    },
-                ),
-            ],
-        )
+    expect![[r#"
+        Import 0..6
+        String("pkg") 22..27
+        Eof 27..27
     "#]]
-    .assert_debug_eq(&tokens);
+    .assert_eq(&describe_tokens(input));
 }
 
 #[test]
 fn test_escape_sequences() {
     // Test all escape sequences: \n \t \r \f \b \\ \" \/ \uXXXX
     let input = r#""\n\t\f\b\r\\\"\/""#;
-    let tokens = tokenize(input);
-    expect_test::expect![[r#"
-        Ok(
-            [
-                STRING(
-                    (
-                        Pos {
-                            line: 1,
-                            column: 1,
-                        }..Pos {
-                            line: 1,
-                            column: 19,
-                        },
-                        "\n\t\u{c}\u{8}\r\\\"/",
-                    ),
-                ),
-                EOF(
-                    Pos {
-                        line: 1,
-                        column: 19,
-                    }..Pos {
-                        line: 1,
-                        column: 19,
-                    },
-                ),
-            ],
-        )
+    expect![[r#"
+        String("\n\t\u{c}\u{8}\r\\\"/") 0..18
+        Eof 18..18
     "#]]
-    .assert_debug_eq(&tokens);
+    .assert_eq(&describe_tokens(input));
 
     // Test unicode escape \uXXXX
     let input = r#""\u0041\u2665\uFFFF""#;
-    let tokens = tokenize(input);
-    expect_test::expect![[r#"
-        Ok(
-            [
-                STRING(
-                    (
-                        Pos {
-                            line: 1,
-                            column: 1,
-                        }..Pos {
-                            line: 1,
-                            column: 21,
-                        },
-                        "A♥\u{ffff}",
-                    ),
-                ),
-                EOF(
-                    Pos {
-                        line: 1,
-                        column: 21,
-                    }..Pos {
-                        line: 1,
-                        column: 21,
-                    },
-                ),
-            ],
-        )
+    expect![[r#"
+        String("A♥\u{ffff}") 0..20
+        Eof 20..20
     "#]]
-    .assert_debug_eq(&tokens);
+    .assert_eq(&describe_tokens(input));
 
     // Test invalid escape sequence should fail
     let input = r#""invalid\x""#;
-    let tokens = tokenize(input);
-    expect_test::expect![[r#"
-        Err(
-            "Lexing error at 0..11",
-        )
-    "#]]
-    .assert_debug_eq(&tokens);
+    assert!(tokenize(input).is_err());
+}
+
+#[test]
+fn tokenize_preserves_integer_lexemes() {
+    let tokens = tokenize("18446744073709551616").unwrap();
+    assert!(matches!(
+        &tokens[0].kind,
+        TokenKind::Int(value) if value == "18446744073709551616"
+    ));
+}
+
+#[test]
+fn lexical_errors_report_source_positions() {
+    for (source, highlighted, expected) in [
+        (
+            "// 注释\r\n  \"😀\\",
+            "",
+            "unterminated string literal at line 2, column 6",
+        ),
+        (
+            "true // header\r\n  \"é\\q\"",
+            r"\q",
+            "cannot decode string escape at line 2, column 5",
+        ),
+        (
+            r#""é\u12""#,
+            r"\u12",
+            "cannot decode string escape at line 1, column 3",
+        ),
+        (
+            r#""é\u000猫""#,
+            r"\u000猫",
+            "cannot decode string escape at line 1, column 3",
+        ),
+        ("// hi\n  ?", "?", "unrecognized token at line 2, column 3"),
+    ] {
+        let error = tokenize(source).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(&source[error.bytes], highlighted);
+    }
+}
+
+#[test]
+fn source_spans_cover_unicode_and_trailing_trivia() {
+    let source = "// 注\r\n\"😀\\n\né\"  // 末尾\r\n\t";
+    let tokens = tokenize(source).unwrap();
+    let [string, eof] = tokens.as_slice() else {
+        panic!("expected a string and EOF")
+    };
+    assert_eq!(&source[string.span.bytes.clone()], "\"😀\\n\né\"");
+    assert_eq!(string.kind, TokenKind::String("😀\n\né".into()));
+    assert_eq!(
+        string.span.loc,
+        Pos { line: 2, column: 1 }..Pos { line: 3, column: 3 }
+    );
+    let end = Pos { line: 4, column: 2 };
+    assert_eq!(eof.span.bytes, source.len()..source.len());
+    assert_eq!(eof.span.loc, end..end);
 }

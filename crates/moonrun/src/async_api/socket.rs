@@ -1,149 +1,181 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use crate::async_host::{AsyncHostError, AsyncHostResult};
+use crate::guest_memory::GuestMemory;
 #[cfg(unix)]
-use std::os::fd::AsRawFd;
-#[cfg(windows)]
-use std::os::windows::io::AsRawSocket;
-
-use crate::async_host::{AsyncHostError, AsyncHostResult, GuestMemory, read_u16};
-use crate::async_policy::AsyncPolicy;
-use crate::async_sys::internal::event_loop::thread_pool::{Resource, ResourceClass};
-use crate::async_sys::socket as sys;
+use crate::network::os::dns;
+use crate::network::os::{address, interface};
 
 use super::context::ImportContext;
+use super::os_string;
 use super::provenance::ported_imports;
 
+// These codecs only validate native address buffers. Preserve their historical
+// guest trap names while OS operations continue to return ordinary io::Error.
+fn address_error(error: std::io::Error) -> AsyncHostError {
+    match error.raw_os_error() {
+        Some(errno) if errno == AsyncHostError::Fault.errno() => AsyncHostError::Fault,
+        Some(errno) if errno == AsyncHostError::Inval.errno() => AsyncHostError::Inval,
+        _ => error.into(),
+    }
+}
+
 ported_imports! {
-#[ported(source = "src/socket/socket.c")]
-pub(super) fn ipv4_addr_size(_context: &mut ImportContext<'_, '_, '_>) -> i32 {
-    sys::ipv4_addr_size()
+#[ported(
+    source = "src/internal/event_loop/io_windows.c",
+    original = "moonbitlang_async_init_WSA"
+)]
+#[cfg(windows)]
+pub(super) fn init_wsa(context: &mut ImportContext<'_>) -> i32 {
+    // WSAStartup returns its error directly, unlike ordinary socket calls.
+    match context.host.network().init_wsa() {
+        Ok(()) => 0,
+        Err(error) => context.host.record_error(error),
+    }
+}
+
+#[ported(
+    source = "src/internal/event_loop/io_windows.c",
+    original = "moonbitlang_async_cleanup_WSA"
+)]
+#[cfg(windows)]
+pub(super) fn cleanup_wsa(context: &mut ImportContext<'_>) -> i32 {
+    zero_or_minus_one(context, context.host.network().cleanup_wsa())
 }
 
 #[ported(source = "src/socket/socket.c")]
-pub(super) fn ipv6_addr_size(_context: &mut ImportContext<'_, '_, '_>) -> i32 {
-    sys::ipv6_addr_size()
+pub(super) fn ipv4_addr_size(_context: &mut ImportContext<'_>) -> u32 {
+    address::ipv4_addr_size() as u32
+}
+
+#[ported(source = "src/socket/socket.c")]
+pub(super) fn ipv6_addr_size(_context: &mut ImportContext<'_>) -> u32 {
+    address::ipv6_addr_size() as u32
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn init_ip_addr(
-    context: &mut ImportContext<'_, '_, '_>,
-    addr: i32,
-    ip: i32,
-    port: i32,
+    context: &mut ImportContext<'_>,
+    addr: u32,
+    ip: u32,
+    port: u32,
 ) -> AsyncHostResult<()> {
     context.with_memory_mut(|memory| {
-        let addr_len = sys::ipv4_addr_size();
+        let addr_len = address::ipv4_addr_size() as u32;
         let addr = memory.read_exact_mut(addr, addr_len)?;
-        sys::init_ip_addr(addr, ip, port)
+        address::init_ip_addr(addr, ip, port as u16).map_err(address_error)
     })
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn init_ipv6_addr(
-    context: &mut ImportContext<'_, '_, '_>,
-    addr: i32,
-    ip: i32,
-    port: i32,
-    scope_id: i32,
+    context: &mut ImportContext<'_>,
+    addr: u32,
+    ip: u32,
+    port: u32,
+    scope_id: u32,
 ) -> AsyncHostResult<()> {
     context.with_memory_mut(|memory| {
-        let ip = memory.read_exact(ip, 16)?.to_vec();
-        let addr_len = sys::ipv6_addr_size();
+        let ip: [u8; 16] = memory.read_exact(ip, 16)?
+            .try_into()
+            .map_err(|_| AsyncHostError::Fault)?;
+        let addr_len = address::ipv6_addr_size() as u32;
         let addr = memory.read_exact_mut(addr, addr_len)?;
-        sys::init_ipv6_addr(addr, &ip, port, scope_id)
+        address::init_ipv6_addr(addr, &ip, port as u16, scope_id).map_err(address_error)
     })
 }
 
 #[ported(source = "src/internal/event_loop/network.wasm.mbt", original = "gai_strerror")]
 #[cfg(unix)]
-pub(super) fn gai_strerror(context: &mut ImportContext<'_, '_, '_>, code: i32) -> u64 {
-    context.host.insert_c_buffer(sys::gai_strerror(code))
+pub(super) fn gai_strerror(context: &mut ImportContext<'_>, code: i32) -> u64 {
+    context.host.buffers().publish(
+        dns::gai_strerror(code).into_bytes_with_nul().into_boxed_slice(),
+    )
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn ip_addr_get_ip(
-    context: &mut ImportContext<'_, '_, '_>,
-    addr: i32,
-    addr_len: i32,
-) -> AsyncHostResult<i32> {
+    context: &mut ImportContext<'_>,
+    addr: u32,
+    addr_len: u32,
+) -> AsyncHostResult<u32> {
     context.with_memory_mut(|memory| {
         let addr = memory.read_exact(addr, addr_len)?;
-        sys::ip_addr_get_ip(addr)
+        address::ip_addr_get_ip(addr).map_err(address_error)
     })
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn ip_addr_get_port(
-    context: &mut ImportContext<'_, '_, '_>,
-    addr: i32,
-    addr_len: i32,
-) -> AsyncHostResult<i32> {
+    context: &mut ImportContext<'_>,
+    addr: u32,
+    addr_len: u32,
+) -> AsyncHostResult<u32> {
     context.with_memory_mut(|memory| {
         let addr = memory.read_exact(addr, addr_len)?;
-        sys::ip_addr_get_port(addr)
+        address::ip_addr_get_port(addr).map(u32::from).map_err(address_error)
     })
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn addr_is_ipv6(
-    context: &mut ImportContext<'_, '_, '_>,
-    addr: i32,
-    addr_len: i32,
+    context: &mut ImportContext<'_>,
+    addr: u32,
+    addr_len: u32,
 ) -> AsyncHostResult<i32> {
     context
         .with_memory_mut(|memory| {
             let addr = memory.read_exact(addr, addr_len)?;
-            sys::addr_is_ipv6(addr)
+            address::addr_is_ipv6(addr).map_err(address_error)
         })
         .map(i32::from)
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn addr_is_multicast(
-    context: &mut ImportContext<'_, '_, '_>,
-    addr: i32,
-    addr_len: i32,
+    context: &mut ImportContext<'_>,
+    addr: u32,
+    addr_len: u32,
 ) -> AsyncHostResult<i32> {
     context
         .with_memory_mut(|memory| {
             let addr = memory.read_exact(addr, addr_len)?;
-            sys::addr_is_multicast(addr)
+            address::addr_is_multicast(addr).map_err(address_error)
         })
         .map(i32::from)
 }
 
 #[ported(source = "src/socket/socket.c")]
-pub(super) fn addr_get_ipv6_bytes_offset(_context: &mut ImportContext<'_, '_, '_>) -> i32 {
-    sys::addr_get_ipv6_bytes_offset()
+pub(super) fn addr_get_ipv6_bytes_offset(_context: &mut ImportContext<'_>) -> u32 {
+    address::addr_get_ipv6_bytes_offset() as u32
 }
 
 pub(super) fn addr_copy_ipv6_bytes(
-    context: &mut ImportContext<'_, '_, '_>,
-    addr: i32,
-    out: i32,
-    addr_len: i32,
-    len: i32,
+    context: &mut ImportContext<'_>,
+    addr: u32,
+    out: u32,
+    addr_len: u32,
+    len: u32,
 ) -> AsyncHostResult<()> {
     context.with_memory_mut(|memory| {
         let addr = memory.read_exact(addr, addr_len)?;
-        let offset =
-            usize::try_from(sys::addr_get_ipv6_bytes_offset()).map_err(|_| AsyncHostError::Fault)?;
+        let offset = address::addr_get_ipv6_bytes_offset();
         let ip = addr
             .get(offset..offset + 16)
             .ok_or(AsyncHostError::Fault)?
@@ -159,81 +191,79 @@ pub(super) fn addr_copy_ipv6_bytes(
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn addr_get_ipv6_scope_id(
-    context: &mut ImportContext<'_, '_, '_>,
-    addr: i32,
-    addr_len: i32,
-) -> AsyncHostResult<i32> {
+    context: &mut ImportContext<'_>,
+    addr: u32,
+    addr_len: u32,
+) -> AsyncHostResult<u32> {
     context.with_memory_mut(|memory| {
         let addr = memory.read_exact(addr, addr_len)?;
-        sys::addr_get_ipv6_scope_id(addr)
+        address::addr_get_ipv6_scope_id(addr).map_err(address_error)
     })
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn addr_is_ipv6_wildcard(
-    context: &mut ImportContext<'_, '_, '_>,
-    addr: i32,
-    addr_len: i32,
+    context: &mut ImportContext<'_>,
+    addr: u32,
+    addr_len: u32,
 ) -> AsyncHostResult<i32> {
     context
         .with_memory_mut(|memory| {
             let addr = memory.read_exact(addr, addr_len)?;
-            sys::addr_is_ipv6_wildcard(addr)
+            address::addr_is_ipv6_wildcard(addr).map_err(address_error)
         })
         .map(i32::from)
 }
 
-pub(super) fn addrinfo_is_null(_context: &mut ImportContext<'_, '_, '_>, addrinfo: u64) -> i32 {
-    i32::from(addrinfo == crate::async_host::INVALID_HOST_HANDLE)
+pub(super) fn addrinfo_is_null(_context: &mut ImportContext<'_>, addrinfo: u64) -> i32 {
+    i32::from(addrinfo == crate::runtime::null_handle())
 }
 
 pub(super) fn addrinfo_get_next(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     addrinfo: u64,
 ) -> AsyncHostResult<u64> {
-    context.host.addrinfo_next(addrinfo)
+    context.host.network().addrinfo_next(addrinfo)
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn addrinfo_addr_size(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     addrinfo: u64,
-) -> AsyncHostResult<i32> {
-    if addrinfo == crate::async_host::INVALID_HOST_HANDLE {
+) -> AsyncHostResult<u32> {
+    if addrinfo == crate::runtime::null_handle() {
         return Ok(0);
     }
-    let addr = context.host.addrinfo_addr(addrinfo)?;
-    Ok(sys::addrinfo_addr_size(&addr))
+    let addr = context.host.network().addrinfo_addr(addrinfo)?;
+    Ok(u32::try_from(addr.len()).unwrap_or(0))
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn addrinfo_fill_addr(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     addrinfo: u64,
-    out: i32,
-    port: i32,
-    out_len: i32,
+    out: u32,
+    port: u32,
+    out_len: u32,
 ) -> AsyncHostResult<()> {
-    if addrinfo == crate::async_host::INVALID_HOST_HANDLE {
+    if addrinfo == crate::runtime::null_handle() {
         return Ok(());
     }
-    let addr = context.host.addrinfo_addr(addrinfo)?;
+    let addr = context.host.network().addrinfo_addr(addrinfo)?;
     context.with_memory_mut(|memory| {
         let out = memory.read_exact_mut(out, out_len)?;
-        sys::addrinfo_fill_addr(&addr, out, port)
+        address::addrinfo_fill_addr(&addr, out, port as u16).map_err(address_error)
     })
 }
 
-pub(super) fn addrinfo_free(context: &mut ImportContext<'_, '_, '_>, addrinfo: u64) -> AsyncHostResult<()> {
-    context.host.free_addrinfo(addrinfo)
+pub(super) fn addrinfo_free(context: &mut ImportContext<'_>, addrinfo: u64) -> AsyncHostResult<()> {
+    context.host.network().free_addrinfo(addrinfo)
 }
 
 #[ported(source = "src/socket/socket.c")]
-pub(super) fn make_tcp_socket(context: &mut ImportContext<'_, '_, '_>, family: i32) -> u64 {
-    match sys::make_tcp_socket(family) {
-        Ok(fd) => context
-            .host
-            .insert_socket_resource(fd, ResourceClass::TcpSocket, family),
+pub(super) fn make_tcp_socket(context: &mut ImportContext<'_>, family: i32) -> u64 {
+    match context.host.make_tcp_socket(family) {
+        Ok(socket) => socket,
         Err(error) => {
             context.host.record_error(error);
             context.host.invalid_fd()
@@ -242,11 +272,10 @@ pub(super) fn make_tcp_socket(context: &mut ImportContext<'_, '_, '_>, family: i
 }
 
 #[ported(source = "src/socket/socket.c")]
-pub(super) fn make_udp_socket(context: &mut ImportContext<'_, '_, '_>, family: i32, multicast: i32) -> u64 {
-    match sys::make_udp_socket(family, multicast != 0) {
-        Ok(fd) => context
-            .host
-            .insert_socket_resource(fd, ResourceClass::UdpSocket, family),
+pub(super) fn make_udp_socket(context: &mut ImportContext<'_>, family: i32, multicast: i32) -> u64 {
+    let multicast = multicast != 0;
+    match context.host.make_udp_socket(family, multicast) {
+        Ok(socket) => socket,
         Err(error) => {
             context.host.record_error(error);
             context.host.invalid_fd()
@@ -256,19 +285,19 @@ pub(super) fn make_udp_socket(context: &mut ImportContext<'_, '_, '_>, family: i
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn join_multicast_group(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
-    multi_addr: i32,
-    local_addr: i32,
-    multi_addr_len: i32,
-    local_addr_len: i32,
+    multi_addr: u32,
+    local_addr: u32,
+    multi_addr_len: u32,
+    local_addr_len: u32,
 ) -> i32 {
     let host = context.host;
     let result = context.with_memory_mut(|memory| {
-        let multi_addr = memory.read_exact(multi_addr, multi_addr_len)?.to_vec();
-        let local_addr = memory.read_exact(local_addr, local_addr_len)?.to_vec();
-        host.with_raw_resource_class(fd, ResourceClass::UdpSocket, |fd| {
-            sys::join_multicast_group(fd, &multi_addr, &local_addr)
+        let multi_addr = memory.read_exact(multi_addr, multi_addr_len)?;
+        let local_addr = memory.read_exact(local_addr, local_addr_len)?;
+        host.with_resource(fd, |socket| {
+            host.network().join_multicast_group(socket, multi_addr, local_addr)
         })
     });
     zero_or_minus_one(context, result)
@@ -276,17 +305,17 @@ pub(super) fn join_multicast_group(
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn join_multicast_group_v6(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
-    multi_addr: i32,
-    interface_index: i32,
-    multi_addr_len: i32,
+    multi_addr: u32,
+    interface_index: u32,
+    multi_addr_len: u32,
 ) -> i32 {
     let host = context.host;
     let result = context.with_memory_mut(|memory| {
-        let multi_addr = memory.read_exact(multi_addr, multi_addr_len)?.to_vec();
-        host.with_raw_resource_class(fd, ResourceClass::UdpSocket, |fd| {
-            sys::join_multicast_group_v6(fd, &multi_addr, interface_index)
+        let multi_addr = memory.read_exact(multi_addr, multi_addr_len)?;
+        host.with_resource(fd, |socket| {
+            host.network().join_multicast_group_v6(socket, multi_addr, interface_index)
         })
     });
     zero_or_minus_one(context, result)
@@ -294,16 +323,16 @@ pub(super) fn join_multicast_group_v6(
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn set_multicast_interface(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
-    local_addr: i32,
-    local_addr_len: i32,
+    local_addr: u32,
+    local_addr_len: u32,
 ) -> i32 {
     let host = context.host;
     let result = context.with_memory_mut(|memory| {
-        let local_addr = memory.read_exact(local_addr, local_addr_len)?.to_vec();
-        host.with_raw_resource_class(fd, ResourceClass::UdpSocket, |fd| {
-            sys::set_multicast_interface(fd, &local_addr)
+        let local_addr = memory.read_exact(local_addr, local_addr_len)?;
+        host.with_resource(fd, |socket| {
+            host.network().set_multicast_interface(socket, local_addr)
         })
     });
     zero_or_minus_one(context, result)
@@ -311,22 +340,22 @@ pub(super) fn set_multicast_interface(
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn set_multicast_interface_v6(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
-    interface_index: i32,
+    interface_index: u32,
 ) -> i32 {
     let host = context.host;
     zero_or_minus_one(
         context,
-        host.with_raw_resource_class(fd, ResourceClass::UdpSocket, |fd| {
-            sys::set_multicast_interface_v6(fd, interface_index)
+        host.with_resource(fd, |socket| {
+            host.network().set_multicast_interface_v6(socket, interface_index)
         }),
     )
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn set_multicast_ttl(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
     ttl: i32,
     family: i32,
@@ -334,15 +363,15 @@ pub(super) fn set_multicast_ttl(
     let host = context.host;
     zero_or_minus_one(
         context,
-        host.with_raw_resource_class(fd, ResourceClass::UdpSocket, |fd| {
-            sys::set_multicast_ttl(fd, ttl, family)
+        host.with_resource(fd, |socket| {
+            host.network().set_multicast_ttl(socket, ttl, family)
         }),
     )
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn set_multicast_loopback(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
     enable: i32,
     family: i32,
@@ -350,49 +379,59 @@ pub(super) fn set_multicast_loopback(
     let host = context.host;
     zero_or_minus_one(
         context,
-        host.with_raw_resource_class(fd, ResourceClass::UdpSocket, |fd| {
-            sys::set_multicast_loopback(fd, enable != 0, family)
+        host.with_resource(fd, |socket| {
+            host.network().set_multicast_loopback(socket, enable != 0, family)
         }),
     )
 }
 
 #[ported(source = "src/socket/socket.c")]
-pub(super) fn disable_nagle(context: &mut ImportContext<'_, '_, '_>, fd: u64) -> i32 {
+pub(super) fn disable_nagle(context: &mut ImportContext<'_>, fd: u64) -> i32 {
     let host = context.host;
     zero_or_minus_one(
         context,
-        host.with_raw_resource_class(fd, ResourceClass::TcpSocket, sys::disable_nagle),
+        host.with_resource(fd, |socket| {
+            host.network().disable_nagle(socket)
+        }),
     )
 }
 
 #[ported(source = "src/socket/socket.c")]
-pub(super) fn allow_reuse_addr(context: &mut ImportContext<'_, '_, '_>, fd: u64) -> i32 {
+pub(super) fn allow_reuse_addr(context: &mut ImportContext<'_>, fd: u64) -> i32 {
     let host = context.host;
-    zero_or_minus_one(context, host.with_raw_socket(fd, sys::allow_reuse_addr))
+    zero_or_minus_one(context, host.with_resource(fd, |socket| {
+        host.network().allow_reuse_addr(socket)
+    }))
 }
 
 #[ported(source = "src/socket/socket.c")]
-pub(super) fn set_ipv6_only(context: &mut ImportContext<'_, '_, '_>, fd: u64, ipv6_only: i32) -> i32 {
+pub(super) fn allow_reuse_port(context: &mut ImportContext<'_>, fd: u64) -> i32 {
+    let host = context.host;
+    zero_or_minus_one(context, host.with_resource(fd, |socket| {
+        host.network().allow_reuse_port(socket)
+    }))
+}
+
+#[ported(source = "src/socket/socket.c")]
+pub(super) fn set_ipv6_only(context: &mut ImportContext<'_>, fd: u64, ipv6_only: i32) -> i32 {
     let host = context.host;
     zero_or_minus_one(
         context,
-        host.with_raw_socket(fd, |fd| sys::set_ipv6_only(fd, ipv6_only != 0)),
+        host.with_resource(fd, |socket| {
+            host.network().set_ipv6_only(socket, ipv6_only != 0)
+        }),
     )
 }
 
 #[ported(source = "src/socket/socket.c")]
-pub(super) fn listen(context: &mut ImportContext<'_, '_, '_>, fd: u64) -> i32 {
+pub(super) fn listen(context: &mut ImportContext<'_>, fd: u64) -> i32 {
     let host = context.host;
-    let result = host.with_resource_of_class(fd, ResourceClass::TcpSocket, |file| {
-        check_listen_bind_policy(host.policy(), file)?;
-        sys::listen(raw_socket(file)?)
-    });
-    zero_or_minus_one(context, result)
+    zero_or_minus_one(context, host.listen(fd))
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn enable_keepalive(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
     keep_idle: i32,
     keep_count: i32,
@@ -401,28 +440,26 @@ pub(super) fn enable_keepalive(
     let host = context.host;
     zero_or_minus_one(
         context,
-        host.with_raw_resource_class(fd, ResourceClass::TcpSocket, |fd| {
-            sys::enable_keepalive(fd, keep_idle, keep_count, keep_intvl)
+        host.with_resource(fd, |socket| {
+            host.network().enable_keepalive(socket, keep_idle, keep_count, keep_intvl)
         }),
     )
 }
 
 #[ported(source = "src/socket/socket.c")]
-pub(super) fn getsockname(context: &mut ImportContext<'_, '_, '_>, fd: u64, addr: i32, addr_len: i32) -> i32 {
+pub(super) fn getsockname(context: &mut ImportContext<'_>, fd: u64, addr: u32, addr_len: u32) -> i32 {
     let host = context.host;
     let result = context.with_memory_mut(|memory| {
         let addr = memory.read_exact_mut(addr, addr_len)?;
-        host.with_raw_socket(fd, |fd| sys::getsockname(fd, addr))
+        host.with_resource(fd, |socket| host.network().getsockname(socket, addr))
     });
     zero_or_minus_one(context, result)
 }
 
 #[ported(source = "src/socket/socket.c")]
-pub(super) fn if_nametoindex(context: &mut ImportContext<'_, '_, '_>, name: i32, name_len: i32) -> i32 {
-    let result = context.with_memory_mut(|memory| {
-        let name = read_u16(memory, name, name_len)?;
-        sys::if_nametoindex(&name)
-    });
+pub(super) fn if_nametoindex(context: &mut ImportContext<'_>, name: u32, name_len: u32) -> u32 {
+    let result = os_string::read_guest(context, name, name_len)
+        .and_then(|name| interface::if_nametoindex(&name).map_err(Into::into));
     match result {
         Ok(index) => index,
         Err(error) => {
@@ -433,45 +470,57 @@ pub(super) fn if_nametoindex(context: &mut ImportContext<'_, '_, '_>, name: i32,
 }
 
 #[ported(source = "src/socket/socket.c")]
-pub(super) fn if_indextoname(context: &mut ImportContext<'_, '_, '_>, index: i32) -> u64 {
-    match sys::if_indextoname(index) {
-        Ok(name) => context.host.insert_c_buffer(name.into_boxed_slice()),
+pub(super) fn if_indextoname(context: &mut ImportContext<'_>, index: u32) -> u64 {
+    match interface::if_indextoname(index) {
+        Ok(name) => {
+            #[cfg(unix)]
+            let bytes = {
+                use std::os::unix::ffi::OsStringExt;
+                let mut bytes = name.into_vec();
+                bytes.push(0);
+                bytes
+            };
+            #[cfg(windows)]
+            let bytes = {
+                use std::os::windows::ffi::OsStrExt;
+                name.encode_wide().chain(std::iter::once(0))
+                    .flat_map(u16::to_le_bytes).collect::<Vec<_>>()
+            };
+            context.host.buffers().publish(bytes.into_boxed_slice())
+        },
         Err(error) => {
-            context.host.record_error(error);
-            crate::async_host::INVALID_HOST_HANDLE
+            context.host.record_error(error.into());
+            crate::runtime::null_handle()
         }
     }
 }
 
 #[ported(source = "src/socket/socket.c")]
-pub(super) fn find_ipv6_test_interface(_context: &mut ImportContext<'_, '_, '_>) -> i32 {
-    sys::find_ipv6_test_interface()
+pub(super) fn find_ipv6_test_interface(_context: &mut ImportContext<'_>) -> u32 {
+    interface::find_ipv6_test_interface()
 }
 
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn udp_client_connect(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
-    addr: i32,
-    addr_len: i32,
+    addr: u32,
+    addr_len: u32,
 ) -> i32 {
     let host = context.host;
     let result = context.with_memory_mut(|memory| {
         let addr = memory.read_exact(addr, addr_len)?;
-        host.policy().connect_socket(addr)?;
-        host.with_raw_resource_class(fd, ResourceClass::UdpSocket, |fd| {
-            sys::udp_client_connect(fd, addr)
-        })
+        host.connect_udp(fd, addr)
     });
     zero_or_minus_one(context, result)
 }
 
-pub(super) fn bind(context: &mut ImportContext<'_, '_, '_>, fd: u64, addr: i32, addr_len: i32) -> i32 {
+// Deprecated: upstream binds through thread_pool/make_bind_job.
+pub(super) fn bind(context: &mut ImportContext<'_>, fd: u64, addr: u32, addr_len: u32) -> i32 {
     let host = context.host;
     let result = context.with_memory_mut(|memory| {
         let addr = memory.read_exact(addr, addr_len)?;
-        host.policy().bind_socket(addr)?;
-        host.with_raw_socket(fd, |fd| sys::bind(fd, addr))
+        host.bind(fd, addr)
     });
     zero_or_minus_one(context, result)
 }
@@ -479,30 +528,22 @@ pub(super) fn bind(context: &mut ImportContext<'_, '_, '_>, fd: u64, addr: i32, 
 #[ported(source = "src/internal/event_loop/io_unix.c")]
 #[cfg(unix)]
 pub(super) fn recvfrom(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
-    buf: i32,
-    offset: i32,
-    len: i32,
-    addr: i32,
-    addr_len: i32,
+    buf: u32,
+    offset: u32,
+    len: u32,
+    addr: u32,
+    addr_len: u32,
 ) -> i32 {
-    let offset_buf = match checked_add_i32(buf, offset) {
-        Ok(offset_buf) => offset_buf,
-        Err(error) => {
-            context.host.record_error(error);
-            return -1;
-        }
-    };
     let host = context.host;
     let result = context.with_memory_mut(|memory| {
-        memory.read_exact(offset_buf, len)?;
+        let buf = buf.checked_add(offset).ok_or(AsyncHostError::Fault)?;
+        memory.read_exact(buf, len)?;
         let mut data = vec![0; usize::try_from(len).map_err(|_| AsyncHostError::Fault)?];
         let mut addr_data = memory.read_exact(addr, addr_len)?.to_vec();
-        let n = host.with_raw_resource_class(fd, ResourceClass::UdpSocket, |fd| {
-            sys::recvfrom(fd, &mut data, &mut addr_data)
-        })?;
-        memory.write_exact(offset_buf, &data[..n])?;
+        let n = host.recv_from(fd, &mut data, &mut addr_data)?;
+        memory.write_exact(buf, &data[..n])?;
         memory.write_exact(addr, &addr_data)?;
         i32::try_from(n).map_err(|_| AsyncHostError::Fault)
     });
@@ -518,29 +559,20 @@ pub(super) fn recvfrom(
 #[ported(source = "src/internal/event_loop/io_unix.c")]
 #[cfg(unix)]
 pub(super) fn sendto(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     fd: u64,
-    buf: i32,
-    offset: i32,
-    len: i32,
-    addr: i32,
-    addr_len: i32,
+    buf: u32,
+    offset: u32,
+    len: u32,
+    addr: u32,
+    addr_len: u32,
 ) -> i32 {
-    let offset_buf = match checked_add_i32(buf, offset) {
-        Ok(offset_buf) => offset_buf,
-        Err(error) => {
-            context.host.record_error(error);
-            return -1;
-        }
-    };
     let host = context.host;
     let result = context.with_memory_mut(|memory| {
-        let data = memory.read_exact(offset_buf, len)?;
+        let buf = buf.checked_add(offset).ok_or(AsyncHostError::Fault)?;
+        let data = memory.read_exact(buf, len)?;
         let addr = memory.read_exact(addr, addr_len)?;
-        host.policy().connect_socket(addr)?;
-        host.with_raw_resource_class(fd, ResourceClass::UdpSocket, |fd| {
-            sys::sendto(fd, data, addr)
-        })
+        host.send_to(fd, data, addr)
             .and_then(|n| i32::try_from(n).map_err(|_| AsyncHostError::Fault))
     });
     match result {
@@ -554,21 +586,20 @@ pub(super) fn sendto(
 
 #[ported(source = "src/internal/event_loop/io_unix.c")]
 #[cfg(unix)]
-pub(super) fn connect(context: &mut ImportContext<'_, '_, '_>, fd: u64, addr: i32, addr_len: i32) -> i32 {
+pub(super) fn connect(context: &mut ImportContext<'_>, fd: u64, addr: u32, addr_len: u32) -> i32 {
     let host = context.host;
     let result = context.with_memory_mut(|memory| {
         let addr = memory.read_exact(addr, addr_len)?;
-        host.policy().connect_socket(addr)?;
-        host.with_raw_resource_class(fd, ResourceClass::TcpSocket, |fd| sys::connect(fd, addr))
+        host.connect_tcp(fd, addr)
     });
     zero_or_minus_one(context, result)
 }
 
 #[ported(source = "src/internal/event_loop/io_unix.c")]
 #[cfg(unix)]
-pub(super) fn getsockerr(context: &mut ImportContext<'_, '_, '_>, fd: u64) -> i32 {
+pub(super) fn getsockerr(context: &mut ImportContext<'_>, fd: u64) -> i32 {
     let host = context.host;
-    match host.with_raw_socket(fd, sys::getsockerr) {
+    match host.with_resource(fd, |socket| host.network().getsockerr(socket)) {
         Ok(err) => err,
         Err(error) => {
             context.host.record_error(error);
@@ -579,20 +610,14 @@ pub(super) fn getsockerr(context: &mut ImportContext<'_, '_, '_>, fd: u64) -> i3
 
 #[ported(source = "src/internal/event_loop/io_unix.c")]
 #[cfg(unix)]
-pub(super) fn accept(context: &mut ImportContext<'_, '_, '_>, fd: u64, addr: i32, addr_len: i32) -> u64 {
+pub(super) fn accept(context: &mut ImportContext<'_>, fd: u64, addr: u32, addr_len: u32) -> u64 {
     let host = context.host;
     let result = context.with_memory_mut(|memory| {
         let addr = memory.read_exact_mut(addr, addr_len)?;
-        host.with_resource_of_class(fd, ResourceClass::TcpSocket, |file| {
-            let family = file.socket_family().ok_or(AsyncHostError::Inval)?;
-            let fd = sys::accept(raw_socket(file)?, addr)?;
-            Ok((fd, family))
-        })
+        host.accept(fd, addr)
     });
     match result {
-        Ok((fd, family)) => context
-            .host
-            .insert_socket_resource(fd, ResourceClass::TcpSocket, family),
+        Ok(socket) => socket,
         Err(error) => {
             context.host.record_error(error);
             context.host.invalid_fd()
@@ -605,7 +630,7 @@ pub(super) fn accept(context: &mut ImportContext<'_, '_, '_>, fd: u64, addr: i32
     original = "moonbitlang_async_connect"
 )]
 #[cfg(windows)]
-pub(super) fn connect_io_result(context: &mut ImportContext<'_, '_, '_>, fd: u64, result: u64) -> i32 {
+pub(super) fn connect_io_result(context: &mut ImportContext<'_>, fd: u64, result: u64) -> i32 {
     match context.host.connect_io_result(fd, result) {
         Ok(ret) => ret,
         Err(error) => {
@@ -620,7 +645,7 @@ pub(super) fn connect_io_result(context: &mut ImportContext<'_, '_, '_>, fd: u64
     original = "moonbitlang_async_setup_connected_socket"
 )]
 #[cfg(windows)]
-pub(super) fn setup_connected_socket(context: &mut ImportContext<'_, '_, '_>, fd: u64) -> i32 {
+pub(super) fn setup_connected_socket(context: &mut ImportContext<'_>, fd: u64) -> i32 {
     zero_or_minus_one(context, context.host.setup_connected_socket(fd))
 }
 
@@ -630,7 +655,7 @@ pub(super) fn setup_connected_socket(context: &mut ImportContext<'_, '_, '_>, fd
 )]
 #[cfg(windows)]
 pub(super) fn accept_io_result(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     server_fd: u64,
     conn_fd: u64,
     result: u64,
@@ -650,7 +675,7 @@ pub(super) fn accept_io_result(
 )]
 #[cfg(windows)]
 pub(super) fn setup_accepted_socket(
-    context: &mut ImportContext<'_, '_, '_>,
+    context: &mut ImportContext<'_>,
     listen_fd: u64,
     accept_fd: u64,
 ) -> i32 {
@@ -660,185 +685,13 @@ pub(super) fn setup_accepted_socket(
     )
 }
 
-fn zero_or_minus_one(context: &mut ImportContext<'_, '_, '_>, result: AsyncHostResult<()>) -> i32 {
+fn zero_or_minus_one(context: &mut ImportContext<'_>, result: AsyncHostResult<()>) -> i32 {
     match result {
         Ok(()) => 0,
         Err(error) => {
             context.host.record_error(error);
             -1
         }
-    }
-}
-
-fn check_listen_bind_policy(policy: &AsyncPolicy, file: &Resource) -> AsyncHostResult<()> {
-    let mut local_addr = vec![0; socket_addr_buffer_len()];
-    let implicit_addr = match sys::getsockname(raw_socket(file)?, &mut local_addr) {
-        Ok(()) if socket_addr_port(&local_addr)? == 0 => Some(local_addr),
-        Ok(()) => None,
-        Err(error) => Some(listen_bind_addr_after_getsockname_error(file, error)?),
-    };
-    if let Some(addr) = implicit_addr {
-        policy.bind_socket(&addr)?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn raw_socket(file: &Resource) -> AsyncHostResult<sys::RawSocket> {
-    Ok(file.as_fd()?.as_raw_fd())
-}
-
-#[cfg(windows)]
-fn raw_socket(file: &Resource) -> AsyncHostResult<sys::RawSocket> {
-    Ok(file.as_socket()?.as_raw_socket())
-}
-
-#[cfg(unix)]
-fn listen_bind_addr_after_getsockname_error(
-    _file: &Resource,
-    error: AsyncHostError,
-) -> AsyncHostResult<Vec<u8>> {
-    Err(error)
-}
-
-#[cfg(windows)]
-fn listen_bind_addr_after_getsockname_error(
-    file: &Resource,
-    _error: AsyncHostError,
-) -> AsyncHostResult<Vec<u8>> {
-    let family = file.socket_family().ok_or(AsyncHostError::Inval)?;
-    match family {
-        4 => {
-            let mut addr =
-                vec![0; usize::try_from(sys::ipv4_addr_size()).map_err(|_| AsyncHostError::Fault)?];
-            sys::init_ip_addr(&mut addr, 0, 0)?;
-            Ok(addr)
-        }
-        6 => {
-            let mut addr =
-                vec![0; usize::try_from(sys::ipv6_addr_size()).map_err(|_| AsyncHostError::Fault)?];
-            sys::init_ipv6_addr(&mut addr, &[0; 16], 0, 0)?;
-            Ok(addr)
-        }
-        _ => Err(AsyncHostError::Inval),
-    }
-}
-
-#[cfg(unix)]
-fn socket_addr_buffer_len() -> usize {
-    std::mem::size_of::<libc::sockaddr_storage>()
-}
-
-#[cfg(windows)]
-fn socket_addr_buffer_len() -> usize {
-    use windows_sys::Win32::Networking::WinSock as ws;
-
-    std::mem::size_of::<ws::SOCKADDR_IN6>()
-}
-
-#[cfg(unix)]
-fn socket_addr_port(addr: &[u8]) -> AsyncHostResult<u16> {
-    if addr.len() < std::mem::size_of::<libc::sockaddr>() {
-        return Err(AsyncHostError::Fault);
-    }
-    let family = unsafe { addr.as_ptr().cast::<libc::sockaddr>().read_unaligned() }.sa_family;
-    match i32::from(family) {
-        libc::AF_INET => {
-            if addr.len() < std::mem::size_of::<libc::sockaddr_in>() {
-                return Err(AsyncHostError::Fault);
-            }
-            let addr = unsafe { addr.as_ptr().cast::<libc::sockaddr_in>().read_unaligned() };
-            Ok(u16::from_be(addr.sin_port))
-        }
-        libc::AF_INET6 => {
-            if addr.len() < std::mem::size_of::<libc::sockaddr_in6>() {
-                return Err(AsyncHostError::Fault);
-            }
-            let addr = unsafe { addr.as_ptr().cast::<libc::sockaddr_in6>().read_unaligned() };
-            Ok(u16::from_be(addr.sin6_port))
-        }
-        _ => Err(AsyncHostError::Inval),
-    }
-}
-
-#[cfg(windows)]
-fn socket_addr_port(addr: &[u8]) -> AsyncHostResult<u16> {
-    use windows_sys::Win32::Networking::WinSock as ws;
-
-    if addr.len() < std::mem::size_of::<ws::SOCKADDR>() {
-        return Err(AsyncHostError::Fault);
-    }
-    let family = unsafe { addr.as_ptr().cast::<ws::SOCKADDR>().read_unaligned() }.sa_family;
-    match family {
-        ws::AF_INET => {
-            if addr.len() < std::mem::size_of::<ws::SOCKADDR_IN>() {
-                return Err(AsyncHostError::Fault);
-            }
-            let addr = unsafe { addr.as_ptr().cast::<ws::SOCKADDR_IN>().read_unaligned() };
-            Ok(u16::from_be(addr.sin_port))
-        }
-        ws::AF_INET6 => {
-            if addr.len() < std::mem::size_of::<ws::SOCKADDR_IN6>() {
-                return Err(AsyncHostError::Fault);
-            }
-            let addr = unsafe { addr.as_ptr().cast::<ws::SOCKADDR_IN6>().read_unaligned() };
-            Ok(u16::from_be(addr.sin6_port))
-        }
-        _ => Err(AsyncHostError::Inval),
-    }
-}
-
-#[cfg(unix)]
-fn checked_add_i32(lhs: i32, rhs: i32) -> AsyncHostResult<i32> {
-    lhs.checked_add(rhs).ok_or(AsyncHostError::Fault)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::*;
-
-    #[test]
-    fn socket_addr_port_reads_ipv4_port() {
-        let mut addr = vec![0; usize::try_from(sys::ipv4_addr_size()).unwrap()];
-
-        sys::init_ip_addr(&mut addr, 0x7f000001, 1234).unwrap();
-
-        assert_eq!(socket_addr_port(&addr).unwrap(), 1234);
-    }
-
-    #[test]
-    fn listen_checks_bind_policy_for_unbound_socket() {
-        #[cfg(windows)]
-        assert_eq!(crate::async_sys::internal::event_loop::io::init_wsa(), 0);
-
-        let dir = tempfile::tempdir().unwrap();
-        let policy_file = dir.path().join("deny-all.toml");
-        std::fs::write(&policy_file, "").unwrap();
-        let host = crate::async_host::AsyncHost::new(Arc::new(
-            AsyncPolicy::from_file(&policy_file).unwrap(),
-        ));
-        let fd = host.insert_socket_resource(
-            sys::make_tcp_socket(4).unwrap(),
-            ResourceClass::TcpSocket,
-            4,
-        );
-
-        {
-            let file = host
-                .acquire_resource_of_class(fd, ResourceClass::TcpSocket)
-                .unwrap();
-            assert_eq!(
-                check_listen_bind_policy(host.policy(), &file),
-                Err(AsyncHostError::PermissionDenied)
-            );
-        }
-
-        host.close_fd(fd).unwrap();
-
-        #[cfg(windows)]
-        assert_eq!(crate::async_sys::internal::event_loop::io::cleanup_wsa(), 0);
     }
 }
 }

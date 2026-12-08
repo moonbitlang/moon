@@ -1,12 +1,41 @@
 use std::path::Path;
 
-use indexmap::IndexMap;
-use moonutil::test_metadata::{FileName, MbtTestInfo, MooncGenTestInfo};
+use serde_json::Value;
 
 use crate::{TestDir, get_stdout};
 
-fn total_test_count(gen_test_section: &IndexMap<FileName, Vec<MbtTestInfo>>) -> usize {
-    gen_test_section.iter().map(|x| x.1.len()).sum()
+#[test]
+fn prelude_can_compile_its_own_test_driver() {
+    let toolchain = crate::util::toolchain_root_for_tests();
+    let core = toolchain.join("lib").join("core");
+    let target = TestDir::new_empty();
+
+    // Compile in prelude's own scope. JS also typechecks the exception handler
+    // alongside the test lookup shared by all backends.
+    snapbox::cmd::Command::new(crate::util::moon_bin())
+        .env("MOON_TOOLCHAIN_ROOT", toolchain)
+        .current_dir(core)
+        .args([
+            "test",
+            "prelude",
+            "--build-only",
+            "--frozen",
+            "--target",
+            "js",
+            "--target-dir",
+        ])
+        .arg(target.as_ref())
+        .assert()
+        .success();
+}
+
+fn total_test_count(gen_test_section: &Value) -> usize {
+    gen_test_section
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|tests| tests.as_array().unwrap().len())
+        .sum()
 }
 
 #[test]
@@ -24,17 +53,17 @@ fn test_driver_no_args() {
         "No args test driver should not contain bench dependencies. Full output:\n{output}"
     );
     assert_eq!(
-        total_test_count(&meta.no_args_tests),
+        total_test_count(&meta["no_args_tests"]),
         1,
         "Expected 1 no args test"
     );
     assert_eq!(
-        total_test_count(&meta.with_args_tests),
+        total_test_count(&meta["with_args_tests"]),
         0,
         "Expected 0 with args tests"
     );
     assert_eq!(
-        total_test_count(&meta.with_bench_args_tests),
+        total_test_count(&meta["with_bench_args_tests"]),
         0,
         "Expected 0 with bench args tests"
     );
@@ -55,17 +84,17 @@ fn test_driver_with_args() {
         "With args test driver should not contain bench dependencies. Full output:\n{output}"
     );
     assert_eq!(
-        total_test_count(&meta.no_args_tests),
+        total_test_count(&meta["no_args_tests"]),
         0,
         "Expected 0 no args tests"
     );
     assert_eq!(
-        total_test_count(&meta.with_args_tests),
+        total_test_count(&meta["with_args_tests"]),
         1,
         "Expected 1 with args test"
     );
     assert_eq!(
-        total_test_count(&meta.with_bench_args_tests),
+        total_test_count(&meta["with_bench_args_tests"]),
         0,
         "Expected 0 with bench args tests"
     );
@@ -86,17 +115,17 @@ fn test_driver_with_bench_args() {
         "With args bench driver should contain bench dependencies. Full output:\n{output}"
     );
     assert_eq!(
-        total_test_count(&meta.no_args_tests),
+        total_test_count(&meta["no_args_tests"]),
         0,
         "Expected 0 no args tests"
     );
     assert_eq!(
-        total_test_count(&meta.with_args_tests),
+        total_test_count(&meta["with_args_tests"]),
         0,
         "Expected 0 with args tests"
     );
     assert_eq!(
-        total_test_count(&meta.with_bench_args_tests),
+        total_test_count(&meta["with_bench_args_tests"]),
         1,
         "Expected 1 with bench args test"
     );
@@ -117,38 +146,50 @@ fn test_driver_with_no_args_and_bench() {
         "With args bench driver should contain bench dependencies. Full output:\n{output}"
     );
     assert_eq!(
-        total_test_count(&meta.no_args_tests),
+        total_test_count(&meta["no_args_tests"]),
         1,
         "Expected 0 no args tests"
     );
     assert_eq!(
-        total_test_count(&meta.with_args_tests),
+        total_test_count(&meta["with_args_tests"]),
         0,
         "Expected 0 with args tests"
     );
     assert_eq!(
-        total_test_count(&meta.with_bench_args_tests),
+        total_test_count(&meta["with_bench_args_tests"]),
         1,
         "Expected 1 with bench args test"
     );
 }
 
-fn try_gen_output(dir: &Path, file: &Path, bench: bool) -> (String, MooncGenTestInfo) {
+fn try_gen_output(dir: &Path, file: &Path, bench: bool) -> (String, Value) {
     let file_meta_output = file.with_extension("json");
     let file_driver_output = file.with_extension("driver.mbt");
+
+    snapbox::cmd::Command::new(&*moonutil::toolchain::BINARIES.moonc)
+        .args([
+            "gen-test-info",
+            "-json",
+            "-target",
+            "wasm-gc",
+            "-include-doctests",
+        ])
+        .arg(file)
+        .arg("-o")
+        .arg(&file_meta_output)
+        .assert()
+        .success();
 
     get_stdout(
         &dir,
         [
             "generate-test-driver".as_ref(),
-            "--output-metadata".as_ref(),
+            "--input-metadata".as_ref(),
             file_meta_output.as_os_str(),
             "--output-driver".as_ref(),
             file_driver_output.as_os_str(),
-            "--target=wasm-gc".as_ref(),
             "--pkg-name=test".as_ref(),
-            "--driver-kind=blackbox".as_ref(),
-            file.as_os_str(),
+            "--async-runtime-package=moonbitlang/core/async".as_ref(),
         ]
         .into_iter()
         .chain(if bench {

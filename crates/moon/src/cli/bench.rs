@@ -1,29 +1,26 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use crate::cli::target::lower_surface_targets;
+use crate::run::TestIndexRange;
 use anyhow::Context;
-use moonutil::{
-    build_options::TestIndexRange,
-    cli_support::AutoSyncFlags,
-    command_output::CommandOutput,
-    project::PackageDirs,
-    target::{TargetBackend, lower_surface_targets},
-};
+use mooncake::cli::AutoSyncFlags;
+use moonutil::{command_output::CommandOutput, project::PackageDirs, target::TargetBackend};
 use std::path::PathBuf;
 use tracing::{Level, instrument};
 
@@ -31,7 +28,7 @@ use super::{BuildFlags, UniversalFlags};
 
 /// Run benchmarks in the current package
 #[derive(Debug, clap::Parser)]
-pub(crate) struct BenchSubcommand {
+pub(super) struct BenchSubcommand {
     #[clap(flatten)]
     pub build_flags: BuildFlags,
 
@@ -66,7 +63,7 @@ pub(crate) struct BenchSubcommand {
 }
 
 #[instrument(skip_all)]
-pub(crate) fn run_bench(
+pub(super) fn run_bench(
     cli: UniversalFlags,
     cmd: BenchSubcommand,
     output: &CommandOutput,
@@ -74,22 +71,32 @@ pub(crate) fn run_bench(
     let dirs = cli
         .source_tgt_dir
         .query(cli.workspace_env.clone())?
+        .select(output.user_log())?
         .package_dirs()?;
 
     if cmd.build_flags.target.is_empty() {
-        return run_bench_internal(&cli, &cmd, &dirs, None, None, output);
+        return run_bench_internal(&cli, &cmd, &dirs, false, None, output);
     }
     let surface_targets = cmd.build_flags.target.clone();
     let targets = lower_surface_targets(&surface_targets);
-    let display_backend_hint = if targets.len() > 1 { Some(()) } else { None };
-
-    let mut ret_value = 0;
-    for t in targets {
-        let x = run_bench_internal(&cli, &cmd, &dirs, display_backend_hint, Some(t), output)
-            .context(format!("failed to run bench for target {t:?}"))?;
-        ret_value = ret_value.max(x);
-    }
-    Ok(ret_value)
+    let display_backend_hint = targets.len() > 1;
+    let bench_cmd: super::test::TestLikeSubcommand<'_> = (&cmd).into();
+    super::test::validate_test_or_bench_invocation(&cli, &bench_cmd)?;
+    let discovered =
+        super::test::sync_and_discover_test_or_bench_project(&bench_cmd, &dirs, output)?;
+    super::test::run_test_or_bench_from_discovered(
+        &cli,
+        &bench_cmd,
+        &dirs,
+        display_backend_hint,
+        &targets,
+        discovered,
+        output,
+    )
+    .with_context(|| match targets.as_slice() {
+        [target] => format!("failed to run bench for target {target:?}"),
+        _ => format!("failed to run bench for targets {targets:?}"),
+    })
 }
 
 #[instrument(level = Level::DEBUG, skip_all)]
@@ -98,11 +105,11 @@ fn run_bench_internal(
     cli: &UniversalFlags,
     cmd: &BenchSubcommand,
     dirs: &PackageDirs,
-    display_backend_hint: Option<()>,
+    display_backend_hint: bool,
     selected_target_backend: Option<TargetBackend>,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
-    super::run_test_or_bench_internal(
+    super::test::run_test_or_bench_internal(
         cli,
         cmd.into(),
         dirs,

@@ -1,18 +1,18 @@
 // moon: The build system and package manager for MoonBit.
-// Copyright (C) 2024 International Digital Economy Academy
+// Copyright (C) 2026 International Digital Economy Academy
 //
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
 //
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
@@ -133,16 +133,10 @@ fn os_string_decode(
 fn free_errno_str(ptr : UInt64) -> Unit = "moonbitlang/async" "os_error/free_errno_str"
 
 ///|
-fn c_buffer_free(ptr : UInt64) -> Unit = "moonbitlang/async" "c_buffer/free"
-
-///|
 fn get_tmp_path_len() -> Int = "moonbitlang/async" "fs/get_tmp_path_len"
 
 ///|
 fn get_tmp_path(dst : Int, len : Int) -> Int = "moonbitlang/async" "fs/get_tmp_path"
-
-///|
-fn get_tmp_path_buffer() -> UInt64 = "moonbitlang/async" "fs/get_tmp_path_buffer"
 
 ///|
 #borrow(str)
@@ -238,22 +232,6 @@ fn main {
   assert_true(
     message != String::make(message_len, '\u{0}'),
     "errno string fill wrote an empty message",
-  )
-  let tmp_path_buf = get_tmp_path_buffer()
-  let tmp_path_from_buf_len = os_string_decode_len(tmp_path_buf, 0, -1)
-  assert_true(tmp_path_from_buf_len > 0, "tmp path buffer size query failed")
-  let tmp_path_from_buf = String::make(tmp_path_from_buf_len, '\u{0}')
-  os_string_decode(
-    tmp_path_buf,
-    0,
-    -1,
-    string_to_ptr(tmp_path_from_buf),
-    tmp_path_from_buf_len,
-  )
-  c_buffer_free(tmp_path_buf)
-  assert_true(
-    tmp_path_from_buf != String::make(tmp_path_from_buf_len, '\u{0}'),
-    "tmp path buffer decode wrote an empty path",
   )
   let tmp_path_len = get_tmp_path_len()
   assert_true(tmp_path_len > 0, "tmp path size query failed")

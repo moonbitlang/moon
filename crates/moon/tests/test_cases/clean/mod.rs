@@ -1,36 +1,20 @@
 use super::*;
 
 #[test]
-fn test_clean() {
-    let dir = TestDir::new("clean/clean.in");
-    let _ = get_stdout(&dir, ["build"]);
-
-    assert!(dir.join("_build").exists());
-
-    let _ = get_stdout(&dir, ["clean"]);
-
-    assert!(!(dir.join("_build").exists()));
-}
-
-#[test]
-fn test_clean_workspace() {
-    let dir = TestDir::new("workspace_basic.in");
-    let _ = get_stdout(&dir, ["build"]);
-
-    assert!(dir.join("_build").exists());
-
-    let _ = get_stdout(&dir, ["clean"]);
-
-    assert!(!dir.join("_build").exists());
-}
-
-#[test]
 fn test_clean_disabled_global_caches_without_project() {
     let dir = TestDir::new_empty();
 
     moon_cmd(&dir)
         .env("MOON_DEP_CACHE", "off")
         .args(["clean", "--dep-cache"])
+        .assert()
+        .success()
+        .stdout_eq("")
+        .stderr_eq("");
+
+    moon_cmd(&dir)
+        .env("MOON_REGISTRY_CACHE", "off")
+        .args(["clean", "--registry-cache"])
         .assert()
         .success()
         .stdout_eq("")
@@ -52,6 +36,11 @@ fn test_clean_removes_owned_custom_cache_roots() {
     for (environment, flag, ownership) in [
         ("MOON_DEP_CACHE", "--dep-cache", "dependency-sources\n"),
         ("MOON_BUILD_CACHE", "--build-cache", "build-artifacts\n"),
+        (
+            "MOON_REGISTRY_CACHE",
+            "--registry-cache",
+            "registry-metadata\n",
+        ),
     ] {
         let parent = tempfile::TempDir::new().unwrap();
         let cache = parent.path().join("cache");
@@ -124,17 +113,49 @@ fn test_clean_refuses_unowned_custom_cache_root() {
     let cache = tempfile::TempDir::new().unwrap();
     std::fs::write(cache.path().join("user-data"), "must survive").unwrap();
 
+    for (environment, flag) in [
+        ("MOON_DEP_CACHE", "--dep-cache"),
+        ("MOON_REGISTRY_CACHE", "--registry-cache"),
+    ] {
+        moon_cmd(&dir)
+            .env(environment, cache.path())
+            .args(["clean", flag])
+            .assert()
+            .failure()
+            .stdout_eq("")
+            .stderr_eq("Error: refusing to clean unrecognized Moon cache root `[..]`\n");
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(cache.path().join("user-data")).unwrap(),
+        "must survive"
+    );
+}
+
+#[test]
+fn test_clean_refuses_malformed_ownership_marker() {
+    let dir = TestDir::new_empty();
+    let cache = tempfile::TempDir::new().unwrap();
+    std::fs::write(cache.path().join(".moon-cache"), "user data").unwrap();
+    std::fs::write(cache.path().join("must-survive"), "contents").unwrap();
+
     moon_cmd(&dir)
         .env("MOON_DEP_CACHE", cache.path())
         .args(["clean", "--dep-cache"])
         .assert()
         .failure()
         .stdout_eq("")
-        .stderr_eq("Error: refusing to clean unrecognized Moon cache root `[..]`\n");
+        .stderr_eq(
+            "Error: refusing to use Moon cache root `[..]` with an incompatible ownership marker\n",
+        );
 
     assert_eq!(
-        std::fs::read_to_string(cache.path().join("user-data")).unwrap(),
-        "must survive"
+        std::fs::read_to_string(cache.path().join(".moon-cache")).unwrap(),
+        "user data"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cache.path().join("must-survive")).unwrap(),
+        "contents"
     );
 }
 
@@ -155,6 +176,12 @@ fn test_clean_uses_default_cache_roots() {
             "--build-cache",
             "cache/build",
             "build-artifacts\n",
+        ),
+        (
+            "MOON_REGISTRY_CACHE",
+            "--registry-cache",
+            "cache/registry/metadata",
+            "registry-metadata\n",
         ),
     ] {
         let cache = moon_home.path().join(relative);

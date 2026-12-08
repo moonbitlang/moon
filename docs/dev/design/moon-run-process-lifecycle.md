@@ -39,7 +39,10 @@ on every platform.
 
 The execution flow is:
 
-1. Build the selected artifact while holding the target-directory lock.
+1. Acquire the target-directory lock, then plan and build the selected artifact.
+   Planning includes module-level prebuild scripts, which may update persistent
+   build inputs. A dry run holds the lock during planning only when it executes
+   a module-level prebuild script; otherwise it skips locking.
 2. Construct its runtime command as `std::process::Command`.
 3. Release the build lock.
 4. Install the platform's parent-side terminal-signal handling.
@@ -63,6 +66,32 @@ runner converts the standard command into a Tokio command only at its own
 execution seam. On macOS, that seam retains the historical wait workaround but
 restores the parent's original signal mask in the child before `exec`, so the
 temporary block does not escape into the test program.
+
+## Supervised artifact delivery
+
+A private prefix, `--moonrun-artifact-handoff <directory>`, lets a moonrun
+supervisor request `moon run` preparation without program execution. Moon
+copies the Wasm executable, optional source map and policy before releasing
+build locks or deleting temporary source. Handoff accepts Wasm targets only;
+native, JS and LLVM targets are rejected before input consumption or building.
+Moon publishes the result manifest last and exits; the supervisor requires successful helper exit before consuming it.
+Arguments and the effective cwd travel in that manifest. Dry-run, build-only,
+and profiling are rejected in this mode.
+
+Standalone builds used by moonx retain their `BuildSession` in the returned
+`StandaloneWasm`. The caller keeps that result alive through handoff publication,
+so copying the Wasm and source map remains protected by the original build lock.
+For ordinary execution, command preparation finishes and drops the result before
+delegating to moonrun; prebuild scripts likewise release it before launch.
+
+For Wasm execution, `moon run --wasm-policy <path>` forwards the selected policy
+to moonrun. Its `process.virtualize` field selects virtual supervision; the
+existing `process.spawn` / `process.allow` rules authorize all guest spawns in
+both modes. Moon does not parse execution settings or forward separate mode
+flags. As before, `--wasm-policy` only applies to Wasm execution; native/Node
+roots execute outside Moonrun.
+A handoff returns Wasm to the existing Engine. Native/Node programs keep the
+ordinary process-execution path; there is no Engine native/JS delivery branch.
 
 ## Why Unix `exec` was rejected
 
