@@ -24,7 +24,7 @@
 
 use crate::{
     discover::{DiscoverError, DiscoverResult, SingleFileSourceKind, discover_for_build},
-    pkg_solve::{self, PackageRelations, PackageWarning},
+    pkg_solve::{self, PackageRelations, PackageResolutionError, PackageWarning},
     special_cases::self_coverage,
 };
 use log::{debug, info};
@@ -83,7 +83,7 @@ impl Deref for ResolvedProject {
 pub struct PackageResolution {
     discovered: DiscoveredProject,
     warnings: Vec<PackageWarning>,
-    relations: Result<BTreeMap<TargetBackend, PackageRelations>, ProjectResolutionError>,
+    relations: Result<BTreeMap<TargetBackend, PackageRelations>, PackageResolutionError>,
 }
 
 impl PackageResolution {
@@ -96,7 +96,7 @@ impl PackageResolution {
     }
 
     /// Consume the attempt after inspecting its warnings. This performs no output.
-    pub fn into_result(self) -> Result<ResolvedProject, ProjectResolutionError> {
+    pub fn into_result(self) -> Result<ResolvedProject, PackageResolutionError> {
         Ok(ResolvedProject {
             discovered: self.discovered,
             package_relations: self.relations?,
@@ -159,8 +159,7 @@ impl DiscoveredProject {
                             } => experimental_dependencies.insert((*importer, *dependency)),
                         }),
                 );
-                let packages = result
-                    .map_err(|e| ProjectResolutionError::PackageResolutionError(Box::new(e)))?;
+                let packages = result?;
                 info!("Package dependency resolution completed successfully");
                 debug!(
                     "Package dependency graph has {} nodes",
@@ -197,16 +196,6 @@ pub struct DiscoveryConfig {
     pub jobs: Option<usize>,
 }
 
-/// Failures from package discovery or package relationship resolution.
-#[derive(Debug, thiserror::Error)]
-pub enum ProjectResolutionError {
-    #[error("Failed when discovering packages")]
-    DiscoverError(#[from] DiscoverError),
-
-    #[error("Failed to solve package relationship")]
-    PackageResolutionError(#[source] Box<pkg_solve::PackageResolutionError>),
-}
-
 /// Discover packages from already synced dependencies without solving imports.
 #[instrument(skip_all)]
 pub fn discover_synced_project(
@@ -214,7 +203,7 @@ pub fn discover_synced_project(
     synced_dependencies: (ModuleDependencyGraph, DirSyncResult),
     user_log: &UserLog,
     reporter: &dyn DiagnosticReporter,
-) -> Result<DiscoveredProject, ProjectResolutionError> {
+) -> Result<DiscoveredProject, DiscoverError> {
     let (module_graph, dir_sync_result) = synced_dependencies;
 
     let mut discover_result = discover_for_build(
@@ -256,7 +245,7 @@ pub fn discover_single_file_project(
     warn_list: Option<String>,
     user_log: &UserLog,
     reporter: &dyn DiagnosticReporter,
-) -> Result<DiscoveredProject, ProjectResolutionError> {
+) -> Result<DiscoveredProject, DiscoverError> {
     let (module_graph, dir_sync_result) = synced_dependencies;
     // Discover all packages in resolved modules
     let mut discover_result = discover_for_build(

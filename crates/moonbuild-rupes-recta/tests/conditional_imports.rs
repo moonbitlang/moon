@@ -26,8 +26,7 @@ use moonbuild_rupes_recta::{
     discover_synced_project,
     metadata::{CheckCommandMap, gen_metadata_json},
     model::{BackendConfig, BuildTarget, TargetKind},
-    pkg_solve::PackageWarning,
-    resolve::ProjectResolutionError,
+    pkg_solve::{PackageResolutionError, PackageWarning},
     target_layout::{ArtifactPathResolver, TargetLayout, TargetLayoutMode},
 };
 use moonutil::{
@@ -538,11 +537,7 @@ import { "example/conditional/other/app" @app } for "test"
         "example/conditional/b"
     );
     assert_eq!(experimental_dependency, executable_dependency);
-    let ProjectResolutionError::PackageResolutionError(error) =
-        resolution.into_result().unwrap_err()
-    else {
-        panic!("expected the conflicting @x imports");
-    };
+    let error = resolution.into_result().unwrap_err();
     assert!(error.to_string().contains("same alias 'x'"));
 }
 
@@ -580,9 +575,8 @@ import { "example/conditional/missing" }
     assert_eq!(&source[span.bytes.clone()], "@app");
     assert!(matches!(
         resolution.into_result(),
-        Err(ProjectResolutionError::PackageResolutionError(error))
-            if matches!(*error, moonbuild_rupes_recta::pkg_solve::PackageResolutionError::ImportNotFound { ref import, .. }
-                if import == "example/conditional/missing")
+        Err(PackageResolutionError::ImportNotFound { ref import, .. })
+            if import == "example/conditional/missing"
     ));
 }
 
@@ -620,9 +614,8 @@ import { "example/conditional/never" }
             .into_result()
             .unwrap_err();
         assert!(
-            matches!(error, ProjectResolutionError::PackageResolutionError(source)
-            if matches!(*source, moonbuild_rupes_recta::pkg_solve::PackageResolutionError::ImportNotFound { ref import, .. }
-                if import == "example/conditional/missing"))
+            matches!(error, PackageResolutionError::ImportNotFound { ref import, .. }
+                if import == "example/conditional/missing")
         );
     }
 }

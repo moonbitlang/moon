@@ -22,9 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use moonbuild::execution::{JsonBuildDiagnostic, OutputStyle, render_manifest_warning};
 use moonbuild_rupes_recta::{
-    ResolvedProject,
-    pkg_solve::PackageResolutionError,
-    resolve::{PackageResolution, ProjectResolutionError},
+    ResolvedProject, pkg_solve::PackageResolutionError, resolve::PackageResolution,
 };
 use moonutil::{
     command_output::CommandOutput,
@@ -52,13 +50,10 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
             other_errors: Vec::new(),
         });
     }
-    let ProjectResolutionError::PackageResolutionError(resolution) = error
+    let resolution = error
         .chain()
-        .find_map(|cause| cause.downcast_ref::<ProjectResolutionError>())?
-    else {
-        return None;
-    };
-    let errors = match resolution.as_ref() {
+        .find_map(|cause| cause.downcast_ref::<PackageResolutionError>())?;
+    let errors = match resolution {
         PackageResolutionError::Multiple(group) => group.0.as_slice(),
         single => std::slice::from_ref(single),
     };

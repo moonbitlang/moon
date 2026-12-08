@@ -23,10 +23,8 @@ pub use single_file::discover_single_file_project;
 
 use anyhow::Context;
 use moonbuild_rupes_recta::{
-    DiscoveredProject, DiscoveryConfig, ResolvedProject,
-    model::TargetKind,
-    pkg_solve::PackageWarning,
-    resolve::{PackageResolution, ProjectResolutionError},
+    DiscoveredProject, DiscoveryConfig, ResolvedProject, discover::DiscoverError,
+    model::TargetKind, pkg_solve::PackageWarning, resolve::PackageResolution,
 };
 use mooncake::pkg::sync::{SyncOptions, auto_sync};
 use moonutil::{
@@ -89,8 +87,8 @@ pub enum ProjectPreparationError {
     #[error("Failed to parse single file front matter configuration")]
     SingleFileParseError(#[source] anyhow::Error),
 
-    #[error(transparent)]
-    ProjectResolution(#[from] ProjectResolutionError),
+    #[error("Failed when discovering packages")]
+    DiscoverError(#[from] DiscoverError),
 }
 
 /// Resolve module sources and versions and synchronize their directories for
@@ -131,7 +129,7 @@ pub fn sync_and_discover_project(
         )
     })?;
     let synced_modules = sync_module_dependencies(preparation_config, dirs, user_log)?;
-    Ok(moonbuild_rupes_recta::discover_synced_project(
+    moonbuild_rupes_recta::discover_synced_project(
         &DiscoveryConfig {
             enable_coverage: preparation_config.enable_coverage,
             jobs: preparation_config.sync.jobs,
@@ -139,7 +137,8 @@ pub fn sync_and_discover_project(
         synced_modules,
         user_log,
         reporter,
-    )?)
+    )
+    .context("Failed when discovering packages")
 }
 
 /// Deliver package-resolution diagnostics using the caller's
@@ -153,7 +152,9 @@ pub fn report_package_resolution(
     for warning in resolution.warnings() {
         report_package_warning(resolution.discovered(), warning, user_log, reporter)?;
     }
-    Ok(resolution.into_result()?)
+    resolution
+        .into_result()
+        .context("Failed to solve package relationship")
 }
 
 fn report_package_warning(

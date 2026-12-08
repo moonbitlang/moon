@@ -479,7 +479,8 @@ the requested backends using the coverage setting captured during discovery.
 It returns a `PackageResolution` that owns the declarations, deduplicated domain
 warnings, and the success or failure of the attempt. Warnings retain their
 declaration context on failure. Its `into_result` produces a `ResolvedProject`
-only when all requested backends succeeded. `ResolvedProject` pairs those validated
+only when all requested backends succeeded, or returns `PackageResolutionError`.
+Discovery separately returns `DiscoverError`. `ResolvedProject` pairs those validated
 package relationships with the declarations and selected module dependencies
 used to resolve them.
 
