@@ -80,7 +80,9 @@ pub fn discover_single_file_project(
     };
 
     for import in &front_matter_config.imports {
-        import.warn_deprecated_import_all(user_log);
+        if let Some(warning) = import.deprecated_import_all_warning() {
+            user_log.warn(warning.to_string());
+        }
     }
 
     let backend = header

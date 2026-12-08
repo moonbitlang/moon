@@ -16,16 +16,10 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use moonutil::diagnostic::{IgnoreDiagnostics, ManifestWarning};
+use moonutil::manifest::{PackageManifestWarning, parse_package, parse_package_json};
 
 fn parse(source: &str) -> anyhow::Result<moonutil::manifest::MoonPkg> {
-    moonutil::manifest::parse_package(
-        source,
-        std::path::Path::new("moon.pkg"),
-        true,
-        &moonutil::user_log::UserLog::new(log::LevelFilter::Error),
-        &IgnoreDiagnostics,
-    )
+    moonutil::manifest::parse_package(source, std::path::Path::new("moon.pkg"), &mut Vec::new())
 }
 
 fn run(source: &str) -> String {
@@ -35,51 +29,93 @@ fn run(source: &str) -> String {
 }
 
 #[test]
-fn in_memory_package_warnings_follow_the_callers_context() {
+fn in_memory_package_warnings_retain_source_locations() {
     let path = std::path::Path::new("in-memory/moon.pkg");
     let source = "options(link: {}, unknown: true)";
-    for is_project_owned in [false, true] {
-        let (log, capture) = moonutil::user_log::UserLog::captured(log::LevelFilter::Warn);
-        let located = std::sync::Mutex::new(Vec::new());
-        let package = moonutil::manifest::parse_package(
-            source,
-            path,
-            is_project_owned,
-            &log,
-            &|diagnostic: ManifestWarning| {
-                assert_eq!(diagnostic.path, path);
-                let span = diagnostic
-                    .span
-                    .expect("DSL link warning has a token location");
-                assert_eq!(&source[span.bytes], "link");
-                located.lock().unwrap().push(span.loc);
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert!(!package.is_main);
-        let located = located.into_inner().unwrap();
-        assert_eq!(located.len(), usize::from(is_project_owned));
-        if let [loc] = located.as_slice() {
-            assert_eq!((loc.start.line, loc.start.column), (1, 9));
-            assert_eq!((loc.end.line, loc.end.column), (1, 13));
-        }
-        assert_eq!(
-            capture
-                .take()
-                .into_iter()
-                .map(|entry| entry.message)
-                .collect::<Vec<_>>(),
-            if is_project_owned {
-                vec![format!(
-                    "Unknown configuration key `unknown` in `{}`.",
-                    path.display()
-                )]
-            } else {
-                Vec::new()
-            },
-        );
-    }
+    let mut warnings = Vec::new();
+    let package = parse_package(source, path, &mut warnings).unwrap();
+    assert!(!package.is_main);
+    let [
+        PackageManifestWarning::UnknownField {
+            path: warning_path,
+            key,
+        },
+        PackageManifestWarning::PackageKind {
+            span: Some(span), ..
+        },
+    ] = warnings.as_slice()
+    else {
+        panic!("unexpected warnings: {warnings:?}")
+    };
+    assert_eq!(warning_path, path);
+    assert_eq!(key, "unknown");
+    assert_eq!(&source[span.bytes.clone()], "link");
+    assert_eq!((span.loc.start.line, span.loc.start.column), (1, 9));
+    assert_eq!((span.loc.end.line, span.loc.end.column), (1, 13));
+}
+
+#[test]
+fn failed_dsl_decode_retains_earlier_warnings_and_fixes() {
+    let source = r#"import { "example/lib" * }
+options(link: false)
+warnings = "+27"
+rule(name: "duplicate", command: "first")
+rule(name: "duplicate", command: "second")"#;
+    let mut warnings = Vec::new();
+    let error = parse_package(source, std::path::Path::new("moon.pkg"), &mut warnings).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Duplicate rule name `duplicate` found in moon.pkg."
+    );
+    let [
+        PackageManifestWarning::DeprecatedImportAll { package },
+        PackageManifestWarning::PackageKind {
+            span: Some(span),
+            warn_list,
+            fix: Some(fix),
+            ..
+        },
+    ] = warnings.as_slice()
+    else {
+        panic!("warnings before the error must survive: {warnings:?}")
+    };
+    assert_eq!(package, "example/lib");
+    assert_eq!(&source[span.bytes.clone()], "link");
+    assert_eq!(warn_list, "+27");
+    assert_eq!(fix.edits.len(), 1);
+    assert_eq!(fix.edits[0].expect, "options(link: false)");
+    assert_eq!(fix.edits[0].new_text, "");
+}
+
+#[test]
+fn failed_json_decode_retains_earlier_warnings() {
+    let source = r#"{
+        "import": [{"path": "example/lib", "import-all": true}],
+        "link": false,
+        "rule": [
+            {"name": "duplicate", "command": "first"},
+            {"name": "duplicate", "command": "second"}
+        ]
+    }"#;
+    let mut warnings = Vec::new();
+    let error = parse_package_json(source, std::path::Path::new("moon.pkg.json"), &mut warnings)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Duplicate rule name `duplicate` found in moon.pkg."
+    );
+    let [
+        PackageManifestWarning::DeprecatedImportAll { package },
+        PackageManifestWarning::PackageKind {
+            span: None,
+            fix: None,
+            ..
+        },
+    ] = warnings.as_slice()
+    else {
+        panic!("warnings before the error must survive: {warnings:?}")
+    };
+    assert_eq!(package, "example/lib");
 }
 
 #[test]

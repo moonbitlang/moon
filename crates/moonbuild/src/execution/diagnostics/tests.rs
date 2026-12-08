@@ -93,19 +93,26 @@ fn manifest_fix_requires_a_path_representable_in_json() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
 
     let path = Path::new(OsStr::from_bytes(b"/invalid\xff/moon.pkg"));
-    let warning = std::sync::OnceLock::new();
-    moonutil::manifest::parse_package(
-        "options(link: false)",
-        path,
-        true,
-        &UserLog::new(log::LevelFilter::Off),
-        &|diagnostic: ManifestWarning| {
-            warning.set(diagnostic).unwrap();
-            Ok(())
-        },
-    )
-    .unwrap();
-    let warning = warning.into_inner().unwrap();
+    let mut warnings = Vec::new();
+    moonutil::manifest::parse_package("options(link: false)", path, &mut warnings).unwrap();
+    assert_eq!(warnings.len(), 1);
+    let moonutil::manifest::PackageManifestWarning::PackageKind {
+        message,
+        span,
+        warn_list,
+        fix,
+    } = warnings.pop().unwrap()
+    else {
+        panic!("expected package-kind warning")
+    };
+    let warning = ManifestWarning {
+        code: moonutil::diagnostic::DEPRECATED_SYNTAX,
+        path: path.to_owned(),
+        message,
+        span,
+        warn_list,
+        fix,
+    };
     assert!(warning.fix.is_some());
     let json = JsonBuildDiagnostic::manifest_warning(&warning, "warning").value;
     assert_eq!(json["path"], path.to_string_lossy().as_ref());

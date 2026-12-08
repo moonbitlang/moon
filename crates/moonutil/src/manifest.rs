@@ -32,7 +32,7 @@ use serde_json_lenient::{Map, Value};
 use crate::{
     constants::{MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON},
     dependency::SourceDependencyInfo,
-    diagnostic::DiagnosticReporter,
+    diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning},
     module::ModuleValidationError,
     moon_pkg,
     target::TargetBackend,
@@ -41,11 +41,7 @@ use crate::{
 
 mod package;
 
-pub use package::parse_package;
-use package::{
-    read_package_from_dsl_with_supported_targets_decl,
-    read_package_from_json_with_supported_targets_decl,
-};
+pub use package::{PackageManifestWarning, parse_package, parse_package_json};
 
 pub use crate::module::{MoonMod, MoonModJSON, MoonModRule, convert_module_to_mod_json};
 pub use crate::package::{MoonPkg, MoonPkgJSON, SupportedTargetsDeclKind};
@@ -718,14 +714,14 @@ pub fn read_package_desc_file_from_path_with_supported_targets_decl(
     is_project_owned: bool,
     reporter: &dyn DiagnosticReporter,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    match path.file_name() {
+    let mut warnings = Vec::new();
+    let result = match path.file_name() {
         Some(filename) if filename == OsStr::new(MOON_PKG) => {
-            read_package_from_dsl_with_supported_targets_decl(
-                path,
-                is_project_owned,
-                user_log,
-                reporter,
-            )
+            let source = match reporter.sources() {
+                Some(sources) => sources.read(path)?,
+                None => std::sync::Arc::new(std::fs::read_to_string(path)?),
+            };
+            package::parse_package_dsl(&source, path, &mut warnings)
         }
         Some(filename) if filename == OsStr::new(MOON_PKG_JSON) => {
             if !allow_legacy {
@@ -734,7 +730,15 @@ pub fn read_package_desc_file_from_path_with_supported_targets_decl(
                     path.parent().unwrap_or(path).display()
                 );
             }
-            read_package_from_json_with_supported_targets_decl(path, is_project_owned, user_log)
+            std::fs::read_to_string(path)
+                .map_err(anyhow::Error::from)
+                .and_then(|source| {
+                    package::parse_package_json_with_supported_targets_decl(
+                        &source,
+                        path,
+                        &mut warnings,
+                    )
+                })
                 .context(format!("Failed to load {:?}", path))
         }
         _ => bail!(
@@ -743,5 +747,32 @@ pub fn read_package_desc_file_from_path_with_supported_targets_decl(
             MOON_PKG,
             MOON_PKG_JSON
         ),
+    };
+    // Deliver warnings before propagating a later validation error. Dependency
+    // declarations are validated identically, but their author warnings stay quiet.
+    // TODO: Move this output policy to the build caller when package discovery
+    // exposes manifest warnings independently of its result.
+    if is_project_owned {
+        for warning in warnings {
+            match warning {
+                PackageManifestWarning::PackageKind {
+                    message,
+                    span: Some(span),
+                    warn_list,
+                    fix,
+                } => {
+                    reporter.report(ManifestWarning {
+                        code: DEPRECATED_SYNTAX,
+                        path: path.to_owned(),
+                        span: Some(span),
+                        message,
+                        warn_list,
+                        fix,
+                    })?;
+                }
+                warning => user_log.warn(warning.to_string()),
+            }
+        }
     }
+    result
 }
