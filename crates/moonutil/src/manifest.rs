@@ -32,7 +32,7 @@ use serde_json_lenient::{Map, Value};
 use crate::{
     constants::{MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON},
     dependency::SourceDependencyInfo,
-    diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning},
+    diagnostic::ManifestSources,
     module::ModuleValidationError,
     moon_pkg,
     target::TargetBackend,
@@ -162,15 +162,6 @@ impl ManifestOptions {
                 .with_context(|| format!("invalid `{key}` in {}", self.manifest)),
             None => Ok(None),
         }
-    }
-}
-
-fn warn_unknown_fields(unknown: &[String], manifest: &Path, user_log: &UserLog) {
-    for field in unknown {
-        user_log.warn(format!(
-            "Unknown configuration key `{field}` in `{}`.",
-            manifest.display()
-        ));
     }
 }
 
@@ -487,13 +478,41 @@ pub fn preferred_manifest_in_dir(
     }
 }
 
-/// Warn about the selected manifest without reading or parsing it again.
-pub fn warn_module_manifest(
+/// Nonfatal problems observed while reading a module manifest.
+#[derive(Debug)]
+pub enum ModuleManifestWarning {
+    UnknownField { path: PathBuf, key: String },
+    DeprecatedPrebuildStdin { module: String, script: String },
+    ShadowedLegacyManifest { root: PathBuf },
+}
+
+impl fmt::Display for ModuleManifestWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownField { path, key } => write!(
+                f,
+                "Unknown configuration key `{key}` in `{}`.",
+                path.display()
+            ),
+            Self::DeprecatedPrebuildStdin { module, script } => write!(
+                f,
+                "Legacy stdin JSON for prebuild script `{script}` in module `{module}` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead."
+            ),
+            Self::ShadowedLegacyManifest { root } => write!(
+                f,
+                "Both moon.mod.json and moon.mod exist at module root '{}', using the new format moon.mod. Please remove the deprecated moon.mod.json.",
+                root.display()
+            ),
+        }
+    }
+}
+
+/// Inspect the selected module manifest without parsing it again.
+pub fn module_manifest_warnings(
     dir: &Path,
     format: ManifestFormat,
     module: &MoonMod,
-    user_log: &UserLog,
-) {
+) -> Vec<ModuleManifestWarning> {
     let manifest = match format {
         ManifestFormat::New => MOON_MOD,
         ManifestFormat::Legacy => MOON_MOD_JSON,
@@ -518,37 +537,41 @@ pub fn warn_module_manifest(
     for (index, rule) in module.rule.iter().flatten().enumerate() {
         unknown.extend(unknown_field_paths(&rule.extra, &format!("rule[{index}]")));
     }
-    warn_unknown_fields(&unknown, &dir.join(manifest), user_log);
+    let mut warnings: Vec<_> = unknown
+        .into_iter()
+        .map(|key| ModuleManifestWarning::UnknownField {
+            path: dir.join(manifest),
+            key,
+        })
+        .collect();
     // TODO(1.0): Drop this migration notice when prebuild stdin JSON is removed.
     // Warn about the protocol, without guessing whether a script reads stdin.
     if let Some(script) = &module.__moonbit_unstable_prebuild {
-        user_log.warn(format!(
-            "Legacy stdin JSON for prebuild script `{script}` in module `{}` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead.",
-            module.name
-        ));
+        warnings.push(ModuleManifestWarning::DeprecatedPrebuildStdin {
+            module: module.name.clone(),
+            script: script.clone(),
+        });
     }
-    if matches!(format, ManifestFormat::Legacy) {
-        return;
+    if matches!(format, ManifestFormat::New) && dir.join(MOON_MOD_JSON).exists() {
+        warnings.push(ModuleManifestWarning::ShadowedLegacyManifest {
+            root: dir.to_owned(),
+        });
     }
-    if dir.join(MOON_MOD_JSON).exists() {
-        warn_known_shadowed_manifest(
-            MOON_MOD_JSON,
-            MOON_MOD,
-            &format!("at module root '{}'", dir.display()),
-            user_log,
-        );
-    }
+    warnings
 }
 
-pub fn warn_known_shadowed_manifest(
-    legacy_manifest: &'static str,
-    new_manifest: &'static str,
-    location: &str,
+/// Report module notices for package-management callers.
+// TODO: Remove this adapter once package-management callers consume module
+// manifest warnings directly.
+pub fn warn_module_manifest(
+    dir: &Path,
+    format: ManifestFormat,
+    module: &MoonMod,
     user_log: &UserLog,
 ) {
-    user_log.warn(format!(
-            "Both {legacy_manifest} and {new_manifest} exist {location}, using the new format {new_manifest}. Please remove the deprecated {legacy_manifest}."
-        ));
+    for warning in module_manifest_warnings(dir, format, module) {
+        user_log.warn(warning.to_string());
+    }
 }
 
 /// Write a module manifest in the user-facing legacy JSON format.
@@ -667,34 +690,23 @@ pub fn read_dependency_module_manifest(dir: &Path) -> anyhow::Result<MoonMod> {
     }
 }
 
+/// Read a package declaration and retain warnings independently of its result.
 pub fn read_package_desc_file_in_dir(
     dir: &Path,
-    is_project_owned: bool,
-    user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    sources: Option<&ManifestSources>,
+    warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<MoonPkg> {
-    Ok(read_package_desc_file_in_dir_with_supported_targets_decl(
-        dir,
-        is_project_owned,
-        user_log,
-        reporter,
-    )?
-    .0)
+    Ok(read_package_desc_file_in_dir_with_supported_targets_decl(dir, sources, warnings)?.0)
 }
 
 pub fn read_package_desc_file_in_dir_with_supported_targets_decl(
     dir: &Path,
-    is_project_owned: bool,
-    user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    sources: Option<&ManifestSources>,
+    warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     match preferred_manifest_in_dir(dir, MOON_PKG, MOON_PKG_JSON) {
         Some((path, _)) => read_package_desc_file_from_path_with_supported_targets_decl(
-            &path,
-            user_log,
-            false,
-            is_project_owned,
-            reporter,
+            &path, false, sources, warnings,
         ),
         None => bail!(
             "Failed to find `{}` or `{}` for package at path `{}`",
@@ -705,23 +717,21 @@ pub fn read_package_desc_file_in_dir_with_supported_targets_decl(
     }
 }
 
-/// Read the selected package manifest. Project-owned manifests get author-facing
-/// warnings and route source-located diagnostics to the supplied reporter.
+/// Read the selected manifest without choosing warning visibility or output.
+/// Warnings found before a later error remain in the caller's collection.
 pub fn read_package_desc_file_from_path_with_supported_targets_decl(
     path: &Path,
-    user_log: &UserLog,
     allow_legacy: bool,
-    is_project_owned: bool,
-    reporter: &dyn DiagnosticReporter,
+    sources: Option<&ManifestSources>,
+    warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let mut warnings = Vec::new();
-    let result = match path.file_name() {
+    match path.file_name() {
         Some(filename) if filename == OsStr::new(MOON_PKG) => {
-            let source = match reporter.sources() {
+            let source = match sources {
                 Some(sources) => sources.read(path)?,
                 None => std::sync::Arc::new(std::fs::read_to_string(path)?),
             };
-            package::parse_package_dsl(&source, path, &mut warnings)
+            package::parse_package_dsl(&source, path, warnings)
         }
         Some(filename) if filename == OsStr::new(MOON_PKG_JSON) => {
             if !allow_legacy {
@@ -733,11 +743,7 @@ pub fn read_package_desc_file_from_path_with_supported_targets_decl(
             std::fs::read_to_string(path)
                 .map_err(anyhow::Error::from)
                 .and_then(|source| {
-                    package::parse_package_json_with_supported_targets_decl(
-                        &source,
-                        path,
-                        &mut warnings,
-                    )
+                    package::parse_package_json_with_supported_targets_decl(&source, path, warnings)
                 })
                 .context(format!("Failed to load {:?}", path))
         }
@@ -747,32 +753,5 @@ pub fn read_package_desc_file_from_path_with_supported_targets_decl(
             MOON_PKG,
             MOON_PKG_JSON
         ),
-    };
-    // Deliver warnings before propagating a later validation error. Dependency
-    // declarations are validated identically, but their author warnings stay quiet.
-    // TODO: Move this output policy to the build caller when package discovery
-    // exposes manifest warnings independently of its result.
-    if is_project_owned {
-        for warning in warnings {
-            match warning {
-                PackageManifestWarning::PackageKind {
-                    message,
-                    span: Some(span),
-                    warn_list,
-                    fix,
-                } => {
-                    reporter.report(ManifestWarning {
-                        code: DEPRECATED_SYNTAX,
-                        path: path.to_owned(),
-                        span: Some(span),
-                        message,
-                        warn_list,
-                        fix,
-                    })?;
-                }
-                warning => user_log.warn(warning.to_string()),
-            }
-        }
     }
-    result
 }

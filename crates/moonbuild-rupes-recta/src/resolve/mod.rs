@@ -23,18 +23,19 @@
 //! and script declaration preparation belong to `moonbuild::prepare`.
 
 use crate::{
-    discover::{DiscoverError, DiscoverResult, SingleFileSourceKind, discover_for_build},
+    discover::{
+        DiscoverError, DiscoverResult, DiscoveryWarning, SingleFileSourceKind, discover_for_build,
+    },
     pkg_solve::{self, PackageRelations, PackageResolutionError, PackageWarning},
     special_cases::self_coverage,
 };
 use log::{debug, info};
 use moonutil::{
-    diagnostic::DiagnosticReporter,
+    diagnostic::ManifestSources,
     manifest::MoonMod,
     package::Import,
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleId},
     target::TargetBackend,
-    user_log::UserLog,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -197,22 +198,18 @@ pub struct DiscoveryConfig {
 }
 
 /// Discover packages from already synced dependencies without solving imports.
+/// Warnings are appended independently of success; the caller owns reporting.
 #[instrument(skip_all)]
 pub fn discover_synced_project(
     cfg: &DiscoveryConfig,
     synced_dependencies: (ModuleDependencyGraph, DirSyncResult),
-    user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    sources: Option<&ManifestSources>,
+    warnings: &mut Vec<DiscoveryWarning>,
 ) -> Result<DiscoveredProject, DiscoverError> {
     let (module_graph, dir_sync_result) = synced_dependencies;
 
-    let mut discover_result = discover_for_build(
-        &module_graph,
-        &dir_sync_result,
-        cfg.jobs,
-        user_log,
-        reporter,
-    )?;
+    let mut discover_result =
+        discover_for_build(&module_graph, &dir_sync_result, cfg.jobs, sources, warnings)?;
     if cfg.enable_coverage {
         self_coverage::augment_builtin_sources(&module_graph, &mut discover_result);
     }
@@ -233,6 +230,7 @@ pub fn discover_synced_project(
 /// Discover the supplied modules and synthesize a package from a prepared
 /// single-file declaration. Dependencies must already be available on disk.
 /// `source_file` preserves the invoked filename, including symlinks.
+/// Warnings are appended independently of success; the caller owns reporting.
 #[instrument(skip_all)]
 #[allow(clippy::too_many_arguments)]
 pub fn discover_single_file_project(
@@ -243,18 +241,13 @@ pub fn discover_single_file_project(
     run_mode: bool,
     imports: Vec<Import>,
     warn_list: Option<String>,
-    user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    sources: Option<&ManifestSources>,
+    warnings: &mut Vec<DiscoveryWarning>,
 ) -> Result<DiscoveredProject, DiscoverError> {
     let (module_graph, dir_sync_result) = synced_dependencies;
     // Discover all packages in resolved modules
-    let mut discover_result = discover_for_build(
-        &module_graph,
-        &dir_sync_result,
-        cfg.jobs,
-        user_log,
-        reporter,
-    )?;
+    let mut discover_result =
+        discover_for_build(&module_graph, &dir_sync_result, cfg.jobs, sources, warnings)?;
     // Synthesize the single-file package with only its declared imports.
     crate::discover::synth::build_synth_single_file_package(
         source_file,

@@ -26,26 +26,17 @@ use moonutil::target::TargetBackend;
 #[test]
 fn manifest_error_renders_the_input_that_was_parsed() {
     use moonutil::{
-        diagnostic::{IgnoreDiagnostics, ManifestSources, WithManifestSources},
+        diagnostic::ManifestSources,
         manifest::{ManifestFieldError, read_package_desc_file_in_dir},
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("moon.pkg");
     let sources = ManifestSources::default();
-    let log = UserLog::new(log::LevelFilter::Off);
     let parse = || {
-        read_package_desc_file_in_dir(
-            dir.path(),
-            true,
-            &log,
-            &WithManifestSources {
-                sources: Some(&sources),
-                reporter: &IgnoreDiagnostics,
-            },
-        )
-        .unwrap_err()
-        .downcast::<ManifestFieldError>()
-        .unwrap()
+        read_package_desc_file_in_dir(dir.path(), Some(&sources), &mut Vec::new())
+            .unwrap_err()
+            .downcast::<ManifestFieldError>()
+            .unwrap()
     };
     let render = |error: &ManifestFieldError| {
         let input = sources.get(&error.path).unwrap();
@@ -130,7 +121,6 @@ fn composed_build_input() -> BuildInput {
     };
     use moonutil::{
         cond_expr::OptLevel,
-        diagnostic::IgnoreDiagnostics,
         resolution::{DEFAULT_VERSION, DirSyncResult, ModuleDependencyGraph, ModuleSource},
         user_log::user_log_level,
     };
@@ -157,8 +147,8 @@ fn composed_build_input() -> BuildInput {
     let resolved = moonbuild_rupes_recta::discover_synced_project(
         &DiscoveryConfig::default(),
         (modules, dirs),
-        &user_log,
-        &IgnoreDiagnostics,
+        None,
+        &mut Vec::new(),
     )
     .unwrap()
     .resolve_packages(&[TargetBackend::WasmGC, TargetBackend::Js])

@@ -61,10 +61,8 @@ mod tests {
     use super::*;
     use crate::{DiscoveryConfig, discover_synced_project, model::TargetKind};
     use moonutil::{
-        diagnostic::IgnoreDiagnostics,
         manifest::read_module_desc_file_in_dir,
         resolution::{DirSyncResult, ModuleSource},
-        user_log::UserLog,
     };
 
     #[test]
@@ -100,8 +98,8 @@ mod tests {
             let project = discover_synced_project(
                 &DiscoveryConfig::default(),
                 (module_graph, module_dirs),
-                &UserLog::new(log::LevelFilter::Off),
-                &IgnoreDiagnostics,
+                None,
+                &mut Vec::new(),
             )?;
             // Resolution only needs declarations, even when producing located warnings.
             dir.close()?;

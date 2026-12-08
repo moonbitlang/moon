@@ -258,6 +258,26 @@ impl FmtProject {
     }
 }
 
+/// A nonfatal discovery problem with the module role needed by its caller.
+/// Role is context only: discovery records dependency warnings as well.
+#[derive(Debug)]
+pub enum DiscoveryWarning {
+    ModuleManifest {
+        is_project_owned: bool,
+        warning: moonutil::manifest::ModuleManifestWarning,
+    },
+    PackageManifest {
+        is_project_owned: bool,
+        path: PathBuf,
+        module_warn_list: Option<String>,
+        warning: moonutil::manifest::PackageManifestWarning,
+    },
+    AmbiguousPackageName {
+        is_project_owned: bool,
+        package: PackageFQN,
+    },
+}
+
 /// The result of a package discovery process.
 #[derive(Debug, Clone, Default)]
 pub struct DiscoverResult {

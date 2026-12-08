@@ -115,7 +115,8 @@ pub fn discover_single_file_project(
     )
     .map_err(ProjectPreparationError::SyncModulesError)?;
     log::debug!("Dir sync result: {:?}", synced_modules.1);
-    let discovered = moonbuild_rupes_recta::resolve::discover_single_file_project(
+    let mut warnings = Vec::new();
+    let result = moonbuild_rupes_recta::resolve::discover_single_file_project(
         &DiscoveryConfig {
             enable_coverage: cfg.enable_coverage,
             jobs: cfg.sync.jobs,
@@ -126,10 +127,12 @@ pub fn discover_single_file_project(
         run_mode,
         front_matter_config.imports,
         front_matter_config.warn_list,
-        user_log,
-        reporter,
-    )?;
-    Ok((discovered, backend))
+        reporter.sources(),
+        &mut warnings,
+    );
+    super::report_discovery_warnings(warnings, user_log, reporter)
+        .map_err(ProjectPreparationError::DiagnosticOutput)?;
+    Ok((result?, backend))
 }
 
 #[derive(Default)]
