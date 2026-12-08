@@ -59,11 +59,11 @@ env:
 
 jobs:
   test:
-    name: ${{ matrix.v8 == 'upstream' && matrix.os || format('trimmed V8 / {0}', matrix.os) }}
+    name: ${{ matrix.v8 == 'trimmed' && matrix.os || format('upstream V8 / {0}', matrix.os) }}
     strategy:
       fail-fast: false
       matrix:
-        v8: [upstream, trimmed]
+        v8: [trimmed, upstream]
         os:
           - ubuntu-latest
           - macos-latest
@@ -110,11 +110,9 @@ jobs:
         if: matrix.os == 'windows-latest'
         run: cargo run --bin moon -- -C "$env:USERPROFILE\.moon\lib\core" bundle --all
 
-      - name: Test Moonrun with trimmed V8
-        if: matrix.v8 == 'trimmed'
-        # This runner uses the verified trimmed archive for the entire job.
-        # Reuse the dependencies from the build step and shared debug cache.
-        run: cargo test --locked --config .cargo/v8-trimmed.toml --target-dir target -p moonrun
+      - name: Test Moonrun with upstream V8
+        if: matrix.v8 == 'upstream'
+        run: cargo test --locked -p moonrun
 
       - name: Test Moonrun against upstream async
         run: cargo test -p moonrun --test test test_moonrun_against_upstream_async -- --ignored --exact
