@@ -17,7 +17,7 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use crate::cli::UniversalFlags;
-use crate::cli::diagnostic::CommandDiagnostics;
+use crate::cli::diagnostic::ManifestDiagnostics;
 use crate::cli::target::{SurfaceTarget, lower_surface_targets};
 use anyhow::Context;
 use moonbuild::BuildMeta;
@@ -133,7 +133,7 @@ fn run_bundle_rr_from_discovered(
         cmd,
         selected_target_backends,
         discovered,
-        &CommandDiagnostics::Build(output, &cmd.build_flags),
+        &ManifestDiagnostics::rendered(output, Some(&cmd.build_flags)),
     )?;
 
     if cli.dry_run {
@@ -169,12 +169,14 @@ fn sync_and_discover_bundle_project(
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs);
-    moonbuild::prepare::sync_and_discover_project(
+    let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
+    let discovery = moonbuild::prepare::sync_and_discover_project(
         &preparation_config,
         dirs,
         output.user_log(),
-        &CommandDiagnostics::Build(output, &cmd.build_flags),
-    )
+        &diagnostics,
+    );
+    diagnostics.finish(discovery)
 }
 
 /// Selects backends, resolves packages, then plans one bundle per backend.
@@ -184,7 +186,7 @@ pub(super) fn plan_bundle_rr_from_discovered(
     cmd: &BundleSubcommand,
     selected_target_backends: &[TargetBackend],
     discovered: moonbuild_rupes_recta::DiscoveredProject,
-    reporter: &dyn moonutil::diagnostic::DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<Vec<(BuildMeta, BuildInput)>> {
     let user_log = session.user_log();
     let target_backends = if selected_target_backends.is_empty() {
@@ -199,7 +201,8 @@ pub(super) fn plan_bundle_rr_from_discovered(
         .iter()
         .map(|&backend| cmd.build_flags.configuration(backend, RunMode::Bundle))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let resolved_project = discovered.resolve_packages(&target_backends, user_log, reporter)?;
+    let resolution = discovered.resolve_packages(&target_backends, user_log, reporter);
+    let resolved_project = reporter.finish(resolution.map_err(Into::into))?;
     configurations
         .into_iter()
         .map(|configuration| {

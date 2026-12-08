@@ -115,23 +115,39 @@ pub(super) struct ReportedManifestError;
 
 #[derive(Clone, Copy)]
 pub(super) enum ManifestErrorPolicy {
-    StopBeforeBuild,
-    ContinueForFixes,
+    StopAfterPhase,
+    Continue,
 }
 
 /// Delivers diagnostics as they arrive, then applies the caller's stop policy
 /// at a phase boundary. A promoted warning is not a failure to deliver it.
 pub(super) struct ManifestDiagnostics<'a> {
-    flags: &'a BuildFlags,
+    flags: Option<&'a BuildFlags>,
     sources: Option<&'a ManifestSources>,
-    emit: &'a (dyn Fn(ManifestWarning, log::Level) -> anyhow::Result<()> + Sync),
+    destination: ManifestDestination<'a>,
     policy: ManifestErrorPolicy,
     denied: AtomicBool,
 }
 
+enum ManifestDestination<'a> {
+    Render(&'a CommandOutput),
+    Collect(&'a (dyn Fn(ManifestWarning, log::Level) -> anyhow::Result<()> + Sync)),
+}
+
 impl<'a> ManifestDiagnostics<'a> {
-    pub(super) fn new(
-        flags: &'a BuildFlags,
+    pub(super) fn rendered(output: &'a CommandOutput, flags: Option<&'a BuildFlags>) -> Self {
+        let style = flags.map_or(OutputStyle::Fancy, BuildFlags::output_style);
+        Self {
+            flags,
+            sources: (style == OutputStyle::Fancy).then_some(&output.manifest_sources),
+            destination: ManifestDestination::Render(output),
+            policy: ManifestErrorPolicy::StopAfterPhase,
+            denied: AtomicBool::new(false),
+        }
+    }
+
+    pub(super) fn collecting(
+        flags: Option<&'a BuildFlags>,
         sources: Option<&'a ManifestSources>,
         emit: &'a (dyn Fn(ManifestWarning, log::Level) -> anyhow::Result<()> + Sync),
         policy: ManifestErrorPolicy,
@@ -139,7 +155,7 @@ impl<'a> ManifestDiagnostics<'a> {
         Self {
             flags,
             sources,
-            emit,
+            destination: ManifestDestination::Collect(emit),
             policy,
             denied: AtomicBool::new(false),
         }
@@ -151,7 +167,7 @@ impl<'a> ManifestDiagnostics<'a> {
     pub(super) fn finish<T>(&self, result: anyhow::Result<T>) -> anyhow::Result<T> {
         let denied = self.denied.swap(false, Ordering::Relaxed);
         let value = result?;
-        if denied && matches!(self.policy, ManifestErrorPolicy::StopBeforeBuild) {
+        if denied && matches!(self.policy, ManifestErrorPolicy::StopAfterPhase) {
             return Err(ReportedManifestError.into());
         }
         Ok(value)
@@ -164,22 +180,22 @@ impl DiagnosticReporter for ManifestDiagnostics<'_> {
     }
 
     fn report(&self, diagnostic: ManifestWarning) -> anyhow::Result<()> {
-        let Some(level) = warning_level(&diagnostic, Some(self.flags)) else {
+        let Some(level) = warning_level(&diagnostic, self.flags) else {
             return Ok(());
         };
         if level == log::Level::Error {
             self.denied.store(true, Ordering::Relaxed);
         }
-        (self.emit)(diagnostic, level)
+        match self.destination {
+            ManifestDestination::Render(output) => self.render(output, &diagnostic, level),
+            ManifestDestination::Collect(emit) => emit(diagnostic, level),
+        }
     }
 }
 
 /// Apply warning switches in compiler order. The compiler validates the full
 /// warning list, including mnemonics unrelated to manifest diagnostics.
-pub(super) fn warning_level(
-    warning: &ManifestWarning,
-    flags: Option<&BuildFlags>,
-) -> Option<log::Level> {
+fn warning_level(warning: &ManifestWarning, flags: Option<&BuildFlags>) -> Option<log::Level> {
     let mut level = Some(log::Level::Warn);
     for options in [
         warning.warn_list.as_str(),
@@ -232,50 +248,20 @@ pub(super) fn warning_level(
     level
 }
 
-pub(super) enum CommandDiagnostics<'a> {
-    Terminal(&'a CommandOutput),
-    Build(&'a CommandOutput, &'a BuildFlags),
-}
-
-impl DiagnosticReporter for CommandDiagnostics<'_> {
-    fn sources(&self) -> Option<&moonutil::diagnostic::ManifestSources> {
-        match self {
-            Self::Terminal(output) => Some(&output.manifest_sources),
-            Self::Build(output, flags) => {
-                (flags.output_style() == OutputStyle::Fancy).then_some(&output.manifest_sources)
-            }
-        }
-    }
-    fn report(&self, diagnostic: ManifestWarning) -> anyhow::Result<()> {
-        let flags = match self {
-            Self::Terminal(_) => None,
-            Self::Build(_, flags) => Some(*flags),
-        };
-        let Some(level) = warning_level(&diagnostic, flags) else {
-            return Ok(());
-        };
-        self.emit(&diagnostic, level)?;
-        // TODO: Migrate remaining commands to phase-boundary policy checks, as
-        // `moon check` does, instead of stopping diagnostic delivery here.
-        if level == log::Level::Error {
-            return Err(ReportedManifestError.into());
-        }
-        Ok(())
-    }
-}
-
-impl CommandDiagnostics<'_> {
-    pub(super) fn emit(
+impl ManifestDiagnostics<'_> {
+    fn render(
         &self,
+        output: &CommandOutput,
         diagnostic: &ManifestWarning,
         level: log::Level,
     ) -> anyhow::Result<()> {
-        let log = match self {
-            Self::Terminal(output) | Self::Build(output, _) => output.user_log(),
-        };
+        let log = output.user_log();
         let denied = level == log::Level::Error;
-        match self {
-            Self::Build(output, flags) if flags.output_style() == OutputStyle::Json => {
+        match self
+            .flags
+            .map_or(OutputStyle::Fancy, BuildFlags::output_style)
+        {
+            OutputStyle::Json => {
                 output.write_result(|writer| -> anyhow::Result<()> {
                     serde_json::to_writer(
                         &mut *writer,
@@ -289,7 +275,7 @@ impl CommandDiagnostics<'_> {
                     Ok(())
                 })?;
             }
-            Self::Build(_, flags) if flags.output_style() == OutputStyle::Raw => {
+            OutputStyle::Raw => {
                 let range = diagnostic
                     .span
                     .as_ref()
@@ -357,24 +343,25 @@ mod tests {
         let sources = ManifestSources::default();
         for sources in [None, Some(&sources)] {
             for policy in [
-                ManifestErrorPolicy::StopBeforeBuild,
-                ManifestErrorPolicy::ContinueForFixes,
+                ManifestErrorPolicy::StopAfterPhase,
+                ManifestErrorPolicy::Continue,
             ] {
                 let delivered = std::sync::Mutex::new(Vec::new());
                 let emit = |_: ManifestWarning, level| {
                     delivered.lock().unwrap().push(level);
                     Ok(())
                 };
-                let diagnostics = ManifestDiagnostics::new(&flags, sources, &emit, policy);
+                let diagnostics =
+                    ManifestDiagnostics::collecting(Some(&flags), sources, &emit, policy);
                 diagnostics.report(warning()).unwrap();
                 diagnostics.report(warning()).unwrap();
                 assert_eq!(*delivered.lock().unwrap(), [log::Level::Error; 2]);
                 let result = diagnostics.finish(Ok(()));
                 match policy {
-                    ManifestErrorPolicy::StopBeforeBuild => {
+                    ManifestErrorPolicy::StopAfterPhase => {
                         assert!(result.unwrap_err().is::<ReportedManifestError>())
                     }
-                    ManifestErrorPolicy::ContinueForFixes => result.unwrap(),
+                    ManifestErrorPolicy::Continue => result.unwrap(),
                 }
                 // A subsequent watch attempt must not inherit the failure.
                 diagnostics.finish(Ok(())).unwrap();
@@ -388,11 +375,11 @@ mod tests {
             deny_warn: true,
             ..Default::default()
         };
-        let diagnostics = ManifestDiagnostics::new(
-            &flags,
+        let diagnostics = ManifestDiagnostics::collecting(
+            Some(&flags),
             None,
             &|_, _| Ok(()),
-            ManifestErrorPolicy::StopBeforeBuild,
+            ManifestErrorPolicy::StopAfterPhase,
         );
         diagnostics.report(warning()).unwrap();
         let error = diagnostics
@@ -409,8 +396,12 @@ mod tests {
             ..Default::default()
         };
         let emit = |_, _| Err(io::Error::from(io::ErrorKind::BrokenPipe).into());
-        let diagnostics =
-            ManifestDiagnostics::new(&flags, None, &emit, ManifestErrorPolicy::ContinueForFixes);
+        let diagnostics = ManifestDiagnostics::collecting(
+            Some(&flags),
+            None,
+            &emit,
+            ManifestErrorPolicy::Continue,
+        );
         let result = diagnostics.report(warning());
         assert_eq!(
             result

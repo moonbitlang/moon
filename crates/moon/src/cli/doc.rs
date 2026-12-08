@@ -16,7 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use crate::cli::diagnostic::CommandDiagnostics;
+use crate::cli::diagnostic::ManifestDiagnostics;
 mod server;
 
 use std::path::Path;
@@ -134,23 +134,22 @@ pub(super) fn run_doc_rr(
         cmd.auto_sync_flags.frozen,
         build_flags.enable_coverage,
     );
-    let discovered = moonbuild::prepare::sync_and_discover_project(
+    let diagnostics = ManifestDiagnostics::rendered(output, None);
+    let discovery = moonbuild::prepare::sync_and_discover_project(
         &preparation_config,
         &dirs,
         user_log,
-        &CommandDiagnostics::Terminal(output),
-    )?;
+        &diagnostics,
+    );
+    let discovered = diagnostics.finish(discovery)?;
     let module_id = selected_doc_module_id(&discovered, &selected_module.root)?;
     let target_backend = discovered
         .module_info(module_id)
         .preferred_target
         .unwrap_or_default();
     let configuration = build_flags.configuration(target_backend, RunMode::Check)?;
-    let resolved_project = discovered.resolve_packages(
-        &[configuration.backend],
-        user_log,
-        &CommandDiagnostics::Terminal(output),
-    )?;
+    let resolution = discovered.resolve_packages(&[configuration.backend], user_log, &diagnostics);
+    let resolved_project = diagnostics.finish(resolution.map_err(Into::into))?;
 
     let mut compile_config = build_flags.compile_config(
         &cli,

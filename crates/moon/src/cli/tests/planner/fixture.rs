@@ -226,8 +226,9 @@ impl PlanningFixture {
         cmd: &TestSubcommand,
         selected_target_backend: Option<moonutil::target::TargetBackend>,
     ) -> anyhow::Result<Vec<PlannedGraph>> {
-        let user_log = UserLog::new(cli.user_log_level());
-        let session = BuildSession::new(&self.target_dir, true, &user_log)?;
+        let output = moonutil::command_output::CommandOutput::new(cli.user_log_level());
+        let user_log = output.user_log();
+        let session = BuildSession::new(&self.target_dir, true, user_log)?;
         let borrowed: TestLikeSubcommand<'_> = cmd.into();
         crate::cli::test::plan_test_or_bench_rr_from_discovered(
             &session,
@@ -235,7 +236,7 @@ impl PlanningFixture {
             &borrowed,
             selected_target_backend.as_slice(),
             self.discovered.clone(),
-            &user_log,
+            &crate::cli::diagnostic::ManifestDiagnostics::rendered(&output, Some(&cmd.build_flags)),
         )
         .map(|plans| {
             plans
@@ -264,8 +265,9 @@ impl PlanningFixture {
         cli: &UniversalFlags,
         cmd: &BenchSubcommand,
     ) -> anyhow::Result<Vec<PlannedGraph>> {
-        let user_log = UserLog::new(cli.user_log_level());
-        let session = BuildSession::new(&self.target_dir, true, &user_log)?;
+        let output = moonutil::command_output::CommandOutput::new(cli.user_log_level());
+        let user_log = output.user_log();
+        let session = BuildSession::new(&self.target_dir, true, user_log)?;
         let borrowed: TestLikeSubcommand<'_> = cmd.into();
         crate::cli::test::plan_test_or_bench_rr_from_discovered(
             &session,
@@ -273,7 +275,7 @@ impl PlanningFixture {
             &borrowed,
             cmd.build_flags.resolve_single_target_backend()?.as_slice(),
             self.discovered.clone(),
-            &user_log,
+            &crate::cli::diagnostic::ManifestDiagnostics::rendered(&output, Some(&cmd.build_flags)),
         )
         .map(|plans| {
             plans
@@ -319,15 +321,16 @@ impl PlanningFixture {
         cmd: &BuildSubcommand,
         selected_target_backend: Option<moonutil::target::TargetBackend>,
     ) -> anyhow::Result<Vec<PlannedGraph>> {
-        let user_log = UserLog::new(cli.user_log_level());
-        let session = BuildSession::new(&self.target_dir, true, &user_log)?;
+        let output = moonutil::command_output::CommandOutput::new(cli.user_log_level());
+        let user_log = output.user_log();
+        let session = BuildSession::new(&self.target_dir, true, user_log)?;
         crate::cli::build::plan_build_rr_from_discovered(
             &session,
             cli,
             cmd,
             selected_target_backend.as_slice(),
             self.discovered.clone(),
-            &user_log,
+            &crate::cli::diagnostic::ManifestDiagnostics::rendered(&output, Some(&cmd.build_flags)),
         )
         .map(|plans| {
             plans
@@ -343,15 +346,16 @@ impl PlanningFixture {
         cmd: &BundleSubcommand,
         selected_target_backend: Option<moonutil::target::TargetBackend>,
     ) -> anyhow::Result<Vec<PlannedGraph>> {
-        let user_log = UserLog::new(cli.user_log_level());
-        let session = BuildSession::new(&self.target_dir, true, &user_log)?;
+        let output = moonutil::command_output::CommandOutput::new(cli.user_log_level());
+        let user_log = output.user_log();
+        let session = BuildSession::new(&self.target_dir, true, user_log)?;
         crate::cli::bundle::plan_bundle_rr_from_discovered(
             &session,
             cli,
             cmd,
             selected_target_backend.as_slice(),
             self.discovered.clone(),
-            &user_log,
+            &crate::cli::diagnostic::ManifestDiagnostics::rendered(&output, Some(&cmd.build_flags)),
         )
         .map(|plans| {
             plans
@@ -385,14 +389,9 @@ impl PlanningFixture {
         cmd: &CheckSubcommand,
         selected_target_backend: Option<moonutil::target::TargetBackend>,
     ) -> anyhow::Result<Vec<PlannedGraph>> {
-        use crate::cli::diagnostic::{ManifestDiagnostics, ManifestErrorPolicy};
-
-        let user_log = UserLog::new(cli.user_log_level());
-        let emit = |warning: moonutil::diagnostic::ManifestWarning, _| {
-            user_log.warn(warning.message);
-            Ok(())
-        };
-        let session = BuildSession::new(&self.target_dir, true, &user_log)?;
+        let output = moonutil::command_output::CommandOutput::new(cli.user_log_level());
+        let user_log = output.user_log();
+        let session = BuildSession::new(&self.target_dir, true, user_log)?;
         crate::cli::check::plan_check_rr_from_discovered(
             &session,
             cli,
@@ -400,12 +399,7 @@ impl PlanningFixture {
             &self.source_dir,
             selected_target_backend.as_slice(),
             self.discovered.clone(),
-            &ManifestDiagnostics::new(
-                &cmd.build_flags,
-                None,
-                &emit,
-                ManifestErrorPolicy::StopBeforeBuild,
-            ),
+            &crate::cli::diagnostic::ManifestDiagnostics::rendered(&output, Some(&cmd.build_flags)),
         )
         .map(|plans| {
             plans
@@ -428,8 +422,9 @@ impl PlanningFixture {
         cli: &UniversalFlags,
         cmd: &RunSubcommand,
     ) -> anyhow::Result<PlannedGraph> {
-        let user_log = UserLog::new(cli.user_log_level());
-        let session = BuildSession::new(&self.target_dir, true, &user_log)?;
+        let output = moonutil::command_output::CommandOutput::new(cli.user_log_level());
+        let user_log = output.user_log();
+        let session = BuildSession::new(&self.target_dir, true, user_log)?;
         let mut cmd = cmd.clone();
         if cmd.command.is_none()
             && let Some(input) = cmd.package_or_mbt_file.as_deref()
@@ -445,7 +440,7 @@ impl PlanningFixture {
             &cmd,
             cmd.build_flags.resolve_single_target_backend()?,
             self.discovered.clone(),
-            &user_log,
+            &crate::cli::diagnostic::ManifestDiagnostics::rendered(&output, Some(&cmd.build_flags)),
         )?;
         Ok(PlannedGraph::new(build_meta, build_graph))
     }

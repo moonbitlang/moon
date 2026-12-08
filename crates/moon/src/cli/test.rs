@@ -21,7 +21,7 @@ use super::selection::{
     filter_pkg_by_dir, format_supported_backends, group_packages_by_preferred_backend,
     match_packages_with_fuzzy, package_supports_backend, select_packages,
 };
-use crate::cli::diagnostic::CommandDiagnostics;
+use crate::cli::diagnostic::ManifestDiagnostics;
 use crate::cli::profile;
 use crate::cli::target::{SurfaceTarget, lower_surface_targets};
 use crate::run::collect_test_outline;
@@ -586,25 +586,25 @@ fn run_test_in_single_file_rr(
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs);
-    let (discovered, backend) = moonbuild::prepare::discover_single_file_project(
+    let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
+    let discovery = moonbuild::prepare::discover_single_file_project(
         &preparation_config,
         dirs,
         single_file_path,
         false,
         user_log,
-        &CommandDiagnostics::Build(output, &cmd.build_flags),
-    )?;
+        &diagnostics,
+    );
+    let (discovered, backend) = diagnostics.finish(discovery.map_err(Into::into))?;
     let target_backends =
         super::selection::single_file_target_backends(&discovered, &targets, backend, user_log);
     let configurations = target_backends
         .iter()
         .map(|&backend| build_flags.configuration(backend, RunMode::Test))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let resolved = discovered.resolve_packages(
-        &target_backends,
-        user_log,
-        &CommandDiagnostics::Build(output, &build_flags),
-    )?;
+    let diagnostics = ManifestDiagnostics::rendered(output, Some(&build_flags));
+    let resolution = discovered.resolve_packages(&target_backends, user_log, &diagnostics);
+    let resolved = diagnostics.finish(resolution.map_err(Into::into))?;
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
     let pkg = super::selection::local_packages(&resolved)
@@ -761,7 +761,7 @@ pub(super) fn plan_test_or_bench_rr_from_discovered(
     cmd: &TestLikeSubcommand<'_>,
     selected_target_backends: &[TargetBackend],
     discovered: moonbuild_rupes_recta::DiscoveredProject,
-    reporter: &dyn moonutil::diagnostic::DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> Result<Vec<(BuildMeta, BuildInput, TestFilter)>, anyhow::Error> {
     let user_log = session.user_log();
     // Resolve selectors into intent and runtime filters while only discovery data
@@ -796,7 +796,8 @@ pub(super) fn plan_test_or_bench_rr_from_discovered(
         .iter()
         .map(|configuration| configuration.backend)
         .collect::<Vec<_>>();
-    let resolved_project = discovered.resolve_packages(&target_backends, user_log, reporter)?;
+    let resolution = discovered.resolve_packages(&target_backends, user_log, reporter);
+    let resolved_project = reporter.finish(resolution.map_err(Into::into))?;
     selections
         .into_iter()
         .zip(configurations)
@@ -960,12 +961,14 @@ pub(super) fn sync_and_discover_test_or_bench_project(
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs);
-    moonbuild::prepare::sync_and_discover_project(
+    let diagnostics = ManifestDiagnostics::rendered(output, Some(cmd.build_flags));
+    let discovery = moonbuild::prepare::sync_and_discover_project(
         &preparation_config,
         dirs,
         output.user_log(),
-        &CommandDiagnostics::Build(output, cmd.build_flags),
-    )
+        &diagnostics,
+    );
+    diagnostics.finish(discovery)
 }
 
 #[instrument(skip_all)]
@@ -1018,7 +1021,7 @@ pub(super) fn run_test_or_bench_from_discovered(
         cmd,
         selected_target_backends,
         discovered,
-        &CommandDiagnostics::Build(output, cmd.build_flags),
+        &ManifestDiagnostics::rendered(output, Some(cmd.build_flags)),
     )?;
     run_test_workflow(
         cli,

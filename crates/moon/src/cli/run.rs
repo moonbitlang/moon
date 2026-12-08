@@ -16,7 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use crate::cli::diagnostic::CommandDiagnostics;
+use crate::cli::diagnostic::ManifestDiagnostics;
 use crate::cli::target::SurfaceTarget;
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
@@ -498,12 +498,14 @@ fn build_package_executable(
     )
     .with_jobs(cmd.build_flags.jobs)
     .with_quiet_sync(!options.output.verbose);
-    let discovered = moonbuild::prepare::sync_and_discover_project(
+    let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
+    let discovery = moonbuild::prepare::sync_and_discover_project(
         &preparation_config,
         &dirs,
         user_log,
-        &CommandDiagnostics::Build(output, &cmd.build_flags),
-    )?;
+        &diagnostics,
+    );
+    let discovered = diagnostics.finish(discovery)?;
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
     let (build_meta, build_graph) = plan_run_rr_from_discovered(
         &session,
@@ -511,7 +513,7 @@ fn build_package_executable(
         cmd,
         selected_target_backend,
         discovered,
-        &CommandDiagnostics::Build(output, &cmd.build_flags),
+        &diagnostics,
     )?;
     build_executable_from_plan(
         cli,
@@ -536,7 +538,7 @@ pub(super) fn plan_run_rr_from_discovered(
     cmd: &RunSubcommand,
     selected_target_backend: Option<TargetBackend>,
     discovered: DiscoveredProject,
-    reporter: &dyn moonutil::diagnostic::DiagnosticReporter,
+    reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<(BuildMeta, BuildInput)> {
     let user_log = session.user_log();
     let input_path = cmd
@@ -553,8 +555,8 @@ pub(super) fn plan_run_rr_from_discovered(
     let configuration = cmd
         .build_flags
         .configuration(target_backend, RunMode::Run)?;
-    let resolved_project =
-        discovered.resolve_packages(&[configuration.backend], user_log, reporter)?;
+    let resolution = discovered.resolve_packages(&[configuration.backend], user_log, reporter);
+    let resolved_project = reporter.finish(resolution.map_err(Into::into))?;
     let compile_config = cmd.build_flags.compile_config(
         cli,
         configuration,
@@ -703,25 +705,24 @@ fn build_single_file_executable(
         resolve_cache_root(CacheKind::DependencySources)
             .context("Failed to resolve the module dependency graph")?,
     );
-    let (discovered, backend) = moonbuild::prepare::discover_single_file_project(
+    let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
+    let discovery = moonbuild::prepare::discover_single_file_project(
         &preparation_config,
         &dirs,
         &input_path,
         true,
         user_log,
-        &CommandDiagnostics::Build(output, &cmd.build_flags),
-    )?;
+        &diagnostics,
+    );
+    let (discovered, backend) = diagnostics.finish(discovery.map_err(Into::into))?;
     let selected_target_backend = selected_target_backend
         .or(backend)
         .unwrap_or(options.default_target_backend);
     let configuration = cmd
         .build_flags
         .configuration(selected_target_backend, RunMode::Run)?;
-    let resolved = discovered.resolve_packages(
-        &[configuration.backend],
-        user_log,
-        &CommandDiagnostics::Build(output, &cmd.build_flags),
-    )?;
+    let resolution = discovered.resolve_packages(&[configuration.backend], user_log, &diagnostics);
+    let resolved = diagnostics.finish(resolution.map_err(Into::into))?;
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
     let compile_config = cmd.build_flags.compile_config(
