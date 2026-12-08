@@ -26,10 +26,10 @@ use std::{
 use crate::{
     CompileConfig, ResolvedProject,
     build_plan::InputDirective,
-    model::{BuildPlanNode, BuildTarget, PackageId, WasmObject},
+    model::{BackendConfig, BuildPlanNode, BuildTarget, PackageId, WasmObject},
     prebuild::PrebuildOutput,
 };
-use moonutil::{compiler_flags::Toolchain, user_log::UserLog};
+use moonutil::{compiler_flags::Toolchain, cond_expr::OptLevel, user_log::UserLog};
 use tracing::{Level, instrument};
 
 use super::{
@@ -227,6 +227,37 @@ impl<'a> BuildPlanConstructor<'a> {
         self.register_artifact_outputs(node);
     }
 
+    fn optimizes_wasm(&self, target: BuildTarget) -> bool {
+        if !matches!(self.config.backend(), BackendConfig::Wasm { .. })
+            || self.config.configuration().profile != OptLevel::Release
+        {
+            return false;
+        }
+        // Binaryen 125 cannot decode the wide arithmetic opcodes that moonc
+        // emits on request. Remove this exception when the shipped tool can.
+        let package = self.input.pkg_dirs.get_package(target.package);
+        let module = self.input.pkg_dirs.module_info(package.module);
+        let wasm_flags = package
+            .raw
+            .link
+            .as_ref()
+            .and_then(|link| link.wasm.as_ref())
+            .and_then(|config| config.flags.as_deref())
+            .unwrap_or_default();
+        !wasm_flags
+            .iter()
+            .chain(module.link_flags.iter().flatten())
+            .any(|flag| flag == "-wide-arithmetic")
+    }
+
+    fn link_provider(&self, target: BuildTarget) -> BuildPlanNode {
+        if self.links_wasm_objects(target) {
+            BuildPlanNode::LinkWasmObjects(target)
+        } else {
+            BuildPlanNode::LinkCore(target)
+        }
+    }
+
     fn register_artifact_outputs(&mut self, node: BuildPlanNode) {
         match node {
             BuildPlanNode::Check(target) => {
@@ -301,9 +332,14 @@ impl<'a> BuildPlanConstructor<'a> {
                     .artifacts
                     .provide(node, ArtifactKey::CStubLibrary { package });
             }
-            BuildPlanNode::LinkCore(target) => {
+            BuildPlanNode::LinkCore(target) | BuildPlanNode::LinkWasmObjects(target) => {
                 let artifact = if self.config.configuration().backend.is_native() {
                     ArtifactKey::LinkedCore {
+                        package: target.package,
+                        target_kind: target.kind,
+                    }
+                } else if self.optimizes_wasm(target) {
+                    ArtifactKey::LinkedWasm {
                         package: target.package,
                         target_kind: target.kind,
                     }
@@ -325,7 +361,16 @@ impl<'a> BuildPlanConstructor<'a> {
                 };
                 self.res.artifacts.provide(node, artifact);
             }
-            BuildPlanNode::LinkWasmObjects(target) | BuildPlanNode::MakeExecutable(target) => {
+            BuildPlanNode::PrintWat(target) => {
+                self.res.artifacts.provide(
+                    node,
+                    ArtifactKey::WasmText {
+                        package: target.package,
+                        target_kind: target.kind,
+                    },
+                );
+            }
+            BuildPlanNode::OptimizeWasm(target) | BuildPlanNode::MakeExecutable(target) => {
                 self.res.artifacts.provide(
                     node,
                     ArtifactKey::Executable {
@@ -453,6 +498,10 @@ impl<'a> BuildPlanConstructor<'a> {
                 package,
                 target_kind,
             } => BuildPlanNode::LinkCore(package.build_target(*target_kind)),
+            ArtifactKey::LinkedWasm {
+                package,
+                target_kind,
+            } => self.link_provider(package.build_target(*target_kind)),
             ArtifactKey::WasmMainObject {
                 package,
                 target_kind,
@@ -473,6 +522,10 @@ impl<'a> BuildPlanConstructor<'a> {
                 );
                 BuildPlanNode::ArchiveForeignLibrary(*package)
             }
+            ArtifactKey::WasmText {
+                package,
+                target_kind,
+            } => BuildPlanNode::PrintWat(package.build_target(*target_kind)),
             ArtifactKey::Executable {
                 package,
                 target_kind,
@@ -480,10 +533,10 @@ impl<'a> BuildPlanConstructor<'a> {
                 let target = package.build_target(*target_kind);
                 if self.config.configuration().backend.is_native() {
                     BuildPlanNode::MakeExecutable(target)
-                } else if self.links_wasm_objects(target) {
-                    BuildPlanNode::LinkWasmObjects(target)
+                } else if self.optimizes_wasm(target) {
+                    BuildPlanNode::OptimizeWasm(target)
                 } else {
-                    BuildPlanNode::LinkCore(target)
+                    self.link_provider(target)
                 }
             }
             ArtifactKey::GeneratedTestDriver {
@@ -614,7 +667,9 @@ impl<'a> BuildPlanConstructor<'a> {
                     node
                 );
             }
-            BuildPlanNode::GenerateTestDriver(_)
+            BuildPlanNode::OptimizeWasm(_)
+            | BuildPlanNode::PrintWat(_)
+            | BuildPlanNode::GenerateTestDriver(_)
             | BuildPlanNode::GenerateNodeTestPackageConfig(_)
             | BuildPlanNode::GenerateMbti(_) => (),
             BuildPlanNode::BuildRuntimeObject(index) => {
@@ -695,6 +750,28 @@ impl<'a> BuildPlanConstructor<'a> {
             BuildPlanNode::LinkCore(target) => self.build_link_core(node, target),
             BuildPlanNode::BuildWasmObject(object) => self.build_wasm_object(node, object),
             BuildPlanNode::LinkWasmObjects(target) => self.build_link_wasm_objects(node, target),
+            BuildPlanNode::OptimizeWasm(target) => {
+                self.require_artifact(
+                    node,
+                    ArtifactKey::LinkedWasm {
+                        package: target.package,
+                        target_kind: target.kind,
+                    },
+                );
+                self.resolved_node(node);
+                Ok(())
+            }
+            BuildPlanNode::PrintWat(target) => {
+                self.require_artifact(
+                    node,
+                    ArtifactKey::Executable {
+                        package: target.package,
+                        target_kind: target.kind,
+                    },
+                );
+                self.resolved_node(node);
+                Ok(())
+            }
             BuildPlanNode::MakeExecutable(target) => self.build_native_executable(node, target),
             BuildPlanNode::CompileGeneratedC(target) => {
                 self.build_compile_generated_c(node, target)

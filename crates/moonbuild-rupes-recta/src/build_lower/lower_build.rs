@@ -685,6 +685,55 @@ impl<'a> LoweringContext<'a> {
         })
     }
 
+    pub(super) fn lower_optimize_wasm(&self, artifacts: &ActionArtifacts) -> BuildCommand {
+        let input = artifacts
+            .single_dependency_path_matching(|a| matches!(a, ArtifactKey::LinkedWasm { .. }));
+        let output = artifacts.single_output_path();
+        BuildCommand {
+            commandline: vec![
+                dunce::simplified(&BINARIES.moon_wasm_opt)
+                    .display()
+                    .to_string(),
+                dunce::simplified(&input).display().to_string(),
+                "-O2".into(),
+                // Even stripped release modules can carry a package name.
+                "-g".into(),
+                // moonc emits bulk operations, multivalue results, SIMD, and
+                // exception tags. Modules can also import shared memory.
+                "--enable-bulk-memory".into(),
+                "--enable-exception-handling".into(),
+                "--enable-multivalue".into(),
+                "--enable-nontrapping-float-to-int".into(),
+                "--enable-reference-types".into(),
+                "--enable-simd".into(),
+                "--enable-relaxed-simd".into(),
+                "--enable-threads".into(),
+                "-o".into(),
+                dunce::simplified(&output).display().to_string(),
+            ]
+            .into(),
+            extra_inputs: Vec::new(),
+        }
+    }
+
+    pub(super) fn lower_print_wat(&self, artifacts: &ActionArtifacts) -> BuildCommand {
+        let input = artifacts
+            .single_dependency_path_matching(|a| matches!(a, ArtifactKey::Executable { .. }));
+        let output = artifacts.single_output_path();
+        BuildCommand {
+            commandline: vec![
+                dunce::simplified(&BINARIES.moonbuild).display().to_string(),
+                "tool".into(),
+                "print-wat".into(),
+                dunce::simplified(&input).display().to_string(),
+                "-o".into(),
+                dunce::simplified(&output).display().to_string(),
+            ]
+            .into(),
+            extra_inputs: Vec::new(),
+        }
+    }
+
     /// The Wasm settings of every wasm1 object and of the `moonc wasm-ld`
     /// link that combines them, taken from the backend alone: a library
     /// object is shared by every executable using it, and the linker
@@ -825,7 +874,7 @@ impl<'a> LoweringContext<'a> {
 
         if matches!(
             self.opt.backend(),
-            BackendConfig::Wasm { use_wat: false, .. } | BackendConfig::WasmGc { use_wat: false }
+            BackendConfig::Wasm { .. } | BackendConfig::WasmGc { use_wat: false }
         ) && self.opt.configuration().profile == OptLevel::Release
         {
             let module = self.packages.module_info(pkg.module);

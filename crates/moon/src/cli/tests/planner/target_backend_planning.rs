@@ -115,6 +115,27 @@ fn bundle_requests_package_cores_including_virtual_defaults() {
 }
 
 #[test]
+fn wasm_text_is_a_separate_requested_artifact() {
+    let fixture = PlanningFixture::new("wasm_module_name/versioned").unwrap();
+    let (cli, build) = parse_build_command(&["build", "--target", "wasm", "--output-wat"]);
+    let plan = fixture.plan_build_graph_with_cli(&cli, &build).unwrap();
+    assert_eq!(
+        planned_requested_artifacts(plan),
+        ["example/wasm-module-name/app wat"]
+    );
+
+    let (cli, run) = parse_run_command(&["run", "app", "--target", "wasm", "--output-wat"]);
+    let plan = fixture.plan_run_graph_with_cli(&cli, &run).unwrap();
+    assert_eq!(
+        planned_requested_artifacts(plan),
+        [
+            "example/wasm-module-name/app executable",
+            "example/wasm-module-name/app wat"
+        ]
+    );
+}
+
+#[test]
 fn target_backend_build_planning_respects_default_and_explicit_backend() {
     let fixture = PlanningFixture::new("target_backend").expect("fixture should resolve");
 

@@ -157,8 +157,9 @@ fn test_export_memory_name() {
             .join("main.wat"),
     )
     .unwrap();
-    assert!(content.contains(r#"(export "memory" (memory $moonbit.memory))"#));
-    assert!(content.contains(r#"(export "awesome_memory" (memory $moonbit.memory))"#));
+    // The stripped binary identifies the shared exported memory by index.
+    assert!(content.contains(r#"(export "memory" (memory 0))"#));
+    assert!(content.contains(r#"(export "awesome_memory" (memory 0))"#));
 }
 
 #[test]

@@ -205,10 +205,7 @@ impl<'a> LoweringContext<'a> {
     // selected in the Backend Plan.
     pub(super) fn artifact_path_options(&self) -> ArtifactPathOptions {
         let (executable, linked_core) = match self.opt.backend() {
-            BackendConfig::Wasm { use_wat, .. } => (
-                ExecutableArtifact::Wasm { use_wat: *use_wat },
-                LinkedCoreArtifact::Wasm { use_wat: *use_wat },
-            ),
+            BackendConfig::Wasm { .. } => (ExecutableArtifact::Wasm, LinkedCoreArtifact::Wasm),
             BackendConfig::WasmGc { use_wat } => (
                 ExecutableArtifact::WasmGC { use_wat: *use_wat },
                 LinkedCoreArtifact::WasmGC { use_wat: *use_wat },
@@ -337,6 +334,8 @@ impl<'a> LoweringContext<'a> {
             BuildAction::LinkWasmObjects { target, info } => {
                 self.lower_link_wasm_objects(&action_artifacts, target, info)?
             }
+            BuildAction::OptimizeWasm => self.lower_optimize_wasm(&action_artifacts),
+            BuildAction::PrintWat => self.lower_print_wat(&action_artifacts),
             BuildAction::MakeExecutable { target, info } => {
                 self.lower_make_exe(&action_artifacts, target, info)
             }
@@ -442,6 +441,8 @@ impl<'a> LoweringContext<'a> {
             // `links_wasm_objects`.
             BuildAction::BuildWasmObject { .. }
             | BuildAction::LinkWasmObjects { .. }
+            | BuildAction::OptimizeWasm
+            | BuildAction::PrintWat
             | BuildAction::ArchiveForeignLibrary { .. }
             | BuildAction::GenerateDsym { .. }
             | BuildAction::GenerateTestInfo { .. }
@@ -488,6 +489,8 @@ impl<'a> LoweringContext<'a> {
             BuildAction::BuildCStub { .. }
             | BuildAction::ArchiveOrLinkCStubs { .. }
             | BuildAction::LinkWasmObjects { .. }
+            | BuildAction::OptimizeWasm
+            | BuildAction::PrintWat
             | BuildAction::MakeExecutable { .. }
             | BuildAction::CompileGeneratedC { .. }
             | BuildAction::ArchiveForeignLibrary { .. }

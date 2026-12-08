@@ -128,15 +128,22 @@ fn test_wasm_separate_compilation_build() {
         "#]],
     );
 
-    // Text output and other backends keep the whole-program link.
-    for args in [
-        &["build", "--target", "wasm", "--output-wat", "--dry-run"][..],
-        &["build", "--target", "wasm-gc", "--dry-run"],
-    ] {
-        let out = get_stdout_with_envs(&dir, args, SEPARATE_COMPILATION);
-        assert!(!out.contains("wasm-ld"), "{args:?}: {out}");
-        assert!(!out.contains("-pkg-type library -o"), "{args:?}: {out}");
-    }
+    // Printing WAT consumes the same separately linked binary.
+    let out = get_stdout_with_envs(
+        &dir,
+        ["build", "--target", "wasm", "--output-wat", "--dry-run"],
+        SEPARATE_COMPILATION,
+    );
+    assert!(out.contains("moonc wasm-ld"), "{out}");
+    assert!(out.contains("tool print-wat"), "{out}");
+
+    let out = get_stdout_with_envs(
+        &dir,
+        ["build", "--target", "wasm-gc", "--dry-run"],
+        SEPARATE_COMPILATION,
+    );
+    assert!(!out.contains("wasm-ld"), "{out}");
+    assert!(!out.contains("-pkg-type library -o"), "{out}");
 }
 
 #[test]

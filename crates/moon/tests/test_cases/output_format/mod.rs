@@ -48,12 +48,13 @@ fn test_output_format() {
         ))
         .exists()
     );
-    assert!(
-        !dir.join(format!(
+    assert_eq!(
+        dir.join(format!(
             "_build/{}/debug/build/main/main.wasm",
             TargetBackend::default().to_backend_ext()
         ))
-        .exists()
+        .exists(),
+        TargetBackend::default() == TargetBackend::Wasm
     );
 
     snapbox::cmd::Command::new(moon_bin())
@@ -90,9 +91,20 @@ fn test_output_format() {
 
     snapbox::cmd::Command::new(moon_bin())
         .current_dir(&dir)
-        .args(["run", "main", "--output-wat"])
+        .args(["run", "main", "--target", "wasm-gc", "--output-wat"])
         .assert()
         .failure();
+
+    // Linear-memory Wasm runs the binary and also writes its disassembly.
+    moon_cmd(&dir)
+        .args(["run", "main", "--target", "wasm", "--output-wat"])
+        .assert()
+        .success();
+    let wasm = dir.join("_build/wasm/debug/build/main/main.wasm");
+    assert_eq!(
+        std::fs::read_to_string(wasm.with_extension("wat")).unwrap(),
+        wasmprinter::print_file(wasm).unwrap(),
+    );
 
     snapbox::cmd::Command::new(moon_bin())
         .current_dir(&dir)

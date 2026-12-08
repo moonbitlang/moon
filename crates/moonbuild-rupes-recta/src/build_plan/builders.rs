@@ -1124,7 +1124,7 @@ impl<'a> BuildPlanConstructor<'a> {
     /// (Wasm separate compilation) rather than by one whole-program
     /// `link-core`.
     ///
-    /// This is the single rule for choosing the provider of the executable.
+    /// This is the single rule for choosing the Wasm linker.
     /// Executables that need what only a whole-program link supports keep it:
     /// - the objects carry no link configuration, so a package with
     ///   `link.wasm` settings (exports, memory, flags) or a module with link
@@ -1138,11 +1138,9 @@ impl<'a> BuildPlanConstructor<'a> {
     /// - a library object cannot refer to the package its main object
     ///   compiles, so a test whose linked libraries depend on the package
     ///   under test is linked whole (see
-    ///   [`Self::links_dependent_of_main_package`]);
-    /// - `moonc wasm-ld` writes binary modules only.
+    ///   [`Self::links_dependent_of_main_package`]).
     pub(super) fn links_wasm_objects(&self, target: BuildTarget) -> bool {
         let BackendConfig::Wasm {
-            use_wat: false,
             separate_compilation: true,
             ..
         } = self.config.backend()

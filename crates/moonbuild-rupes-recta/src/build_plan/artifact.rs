@@ -94,6 +94,16 @@ pub enum ArtifactKey {
         package: PackageId,
         target_kind: TargetKind,
     },
+    /// The complete linear-memory Wasm module consumed by the release optimizer.
+    LinkedWasm {
+        package: PackageId,
+        target_kind: TargetKind,
+    },
+    /// The WAT disassembly of the final linear-memory Wasm executable.
+    WasmText {
+        package: PackageId,
+        target_kind: TargetKind,
+    },
     /// The relocatable wasm1 object of an executable's main package target:
     /// the program's entry, exports and link settings (Wasm separate
     /// compilation). The `BuildWasmObject` action provides it by running
@@ -166,7 +176,7 @@ impl ArtifactKey {
     /// The package target whose compilation lifecycle owns this artifact.
     /// Module-wide, package-wide, and runtime artifacts have no
     /// `BuildTarget` identity.
-    pub(crate) fn package_target(&self) -> Option<BuildTarget> {
+    pub fn package_target(&self) -> Option<BuildTarget> {
         match self {
             Self::CheckMi {
                 package,
@@ -189,6 +199,14 @@ impl ArtifactKey {
                 target_kind,
             }
             | Self::LinkedCore {
+                package,
+                target_kind,
+            }
+            | Self::LinkedWasm {
+                package,
+                target_kind,
+            }
+            | Self::WasmText {
                 package,
                 target_kind,
             }

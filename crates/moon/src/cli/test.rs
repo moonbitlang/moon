@@ -37,9 +37,8 @@ use moonbuild::execution::BuildConfig;
 use moonbuild::execution::BuildInput;
 use moonbuild_rupes_recta::BuildConfiguration;
 use moonbuild_rupes_recta::RunMode;
-use moonbuild_rupes_recta::build_plan::{ArtifactKey, InputDirective};
+use moonbuild_rupes_recta::build_plan::InputDirective;
 use moonbuild_rupes_recta::intent::UserIntent;
-use moonbuild_rupes_recta::model::BuildTarget;
 use moonbuild_rupes_recta::model::{PackageId, TargetKind};
 use mooncake::cli::AutoSyncFlags;
 use moonutil::command_output::CommandOutput;
@@ -1220,18 +1219,17 @@ fn run_tests_with_updates(
                 .as_ref()
                 .cloned()
                 .expect("build graph backup should be present when update is true");
-            let want_files = rerun_filter
-                .0
-                .keys()
-                .copied()
-                .flat_map(artifacts_from_target)
-                .flat_map(|artifact| {
-                    build_meta
-                        .artifacts
-                        .get(&artifact)
-                        .expect("test result from the last test run should be present")
-                        .as_slice()
-                });
+            // Rebuild all requested outputs for the promoted targets, including
+            // their WAT when disassembly was requested alongside the test binary.
+            let want_files = build_meta
+                .artifacts
+                .iter()
+                .filter(|(artifact, _)| {
+                    artifact
+                        .package_target()
+                        .is_some_and(|target| rerun_filter.0.contains_key(&target))
+                })
+                .flat_map(|(_, paths)| paths);
             let result = session.rebuild(
                 build_config,
                 build_graph,
@@ -1260,24 +1258,6 @@ fn run_tests_with_updates(
         }
     }
     Ok(exit_code)
-}
-
-/// The results needed to rerun a test target after snapshot promotion.
-fn artifacts_from_target(x: BuildTarget) -> [ArtifactKey; 3] {
-    [
-        ArtifactKey::Executable {
-            package: x.package,
-            target_kind: x.kind,
-        },
-        ArtifactKey::GeneratedTestDriver {
-            package: x.package,
-            target_kind: x.kind,
-        },
-        ArtifactKey::GeneratedTestMetadata {
-            package: x.package,
-            target_kind: x.kind,
-        },
-    ]
 }
 
 /// Apply the hierarchy of filters of packages, file and index

@@ -26,6 +26,7 @@ pub(super) mod generate_node_test_package_config;
 pub(super) mod migrate_manifest;
 
 use crate::cli::UniversalFlags;
+use anyhow::Context;
 use archive::*;
 use demangle::*;
 use embed::*;
@@ -33,6 +34,7 @@ use format_and_diff::*;
 use format_workspace::*;
 use generate_node_test_package_config::*;
 use migrate_manifest::*;
+use std::path::PathBuf;
 
 #[derive(Debug, clap::Parser)]
 pub(super) struct ToolSubcommand {
@@ -44,6 +46,13 @@ pub(super) struct ToolSubcommand {
 pub(super) enum ToolSubcommands {
     #[clap(hide = true)]
     Archive(ArchiveSubcommand),
+    /// Disassemble a linked Wasm module.
+    #[clap(hide = true)]
+    PrintWat {
+        input: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     FormatAndDiff(FormatAndDiffSubcommand),
     FormatWorkspace(FormatWorkspaceSubcommand),
     #[clap(hide = true)]
@@ -57,6 +66,14 @@ pub(super) enum ToolSubcommands {
 pub(super) fn run_tool(cli: &UniversalFlags, cmd: ToolSubcommand) -> anyhow::Result<i32> {
     match cmd.subcommand {
         ToolSubcommands::Archive(subcmd) => run_archive(cli, subcmd),
+        ToolSubcommands::PrintWat { input, output } => {
+            anyhow::ensure!(!cli.dry_run, "dry-run is not supported for tool print-wat");
+            let wat = wasmprinter::print_file(&input)
+                .with_context(|| format!("failed to disassemble {}", input.display()))?;
+            std::fs::write(&output, wat)
+                .with_context(|| format!("failed to write {}", output.display()))?;
+            Ok(0)
+        }
         ToolSubcommands::FormatAndDiff(subcmd) => run_format_and_diff(subcmd),
         ToolSubcommands::FormatWorkspace(subcmd) => run_format_workspace(subcmd),
         ToolSubcommands::GenerateNodeTestPackageConfig(subcmd) => {

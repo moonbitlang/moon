@@ -28,7 +28,7 @@ use crate::{
     build_plan::{ArtifactKey, InputDirective},
     cond_comp::get_file_target_backend,
     discover::DiscoveredPackage,
-    model::{BuildTarget, PackageId, TargetKind},
+    model::{BackendConfig, BuildTarget, PackageId, TargetKind},
     resolve::ResolvedProject,
 };
 
@@ -58,6 +58,29 @@ pub enum UserIntent {
 }
 
 impl UserIntent {
+    fn append_program(
+        self,
+        out: &mut Vec<ArtifactKey>,
+        backend: &BackendConfig,
+        target: BuildTarget,
+    ) {
+        if matches!(backend, BackendConfig::Wasm { use_wat: true, .. }) {
+            out.push(ArtifactKey::WasmText {
+                package: target.package,
+                target_kind: target.kind,
+            });
+            // Build reports the requested WAT. Run, test and bench also need
+            // the executable as a requested result for their runtime.
+            if matches!(self, Self::Build(_)) {
+                return;
+            }
+        }
+        out.push(ArtifactKey::Executable {
+            package: target.package,
+            target_kind: target.kind,
+        });
+    }
+
     /// Append the logical artifacts represented by this intent to `out`.
     ///
     /// This does not deduplicate; callers can handle that if necessary.
@@ -67,8 +90,9 @@ impl UserIntent {
         out: &mut Vec<ArtifactKey>,
         user_log: &UserLog,
         directive: &InputDirective,
-        target_backend: TargetBackend,
+        backend: &BackendConfig,
     ) {
+        let target_backend = backend.target_backend();
         match self {
             UserIntent::Build(pkg) => {
                 let pkg_info = resolved.pkg_dirs.get_package(pkg);
@@ -77,19 +101,15 @@ impl UserIntent {
                     out.push(ArtifactKey::VirtualContractMi { package: pkg });
                 } else {
                     // FIXME: Wasm and JS still request `Executable` for a
-                    // foreign library, which their `LinkCore` provides. Request
-                    // `ForeignLibrary` on every backend, with `LinkCore` as its
-                    // Wasm and JS provider, so a foreign library has one
+                    // foreign library. Request `ForeignLibrary` on every
+                    // backend so a foreign library has one
                     // artifact identity on all backends.
                     if is_foreign_library(pkg_info) && target_backend.is_native() {
                         // Native and LLVM hosts link a foreign library as a
                         // static archive instead of running an executable.
                         out.push(ArtifactKey::ForeignLibrary { package: pkg });
                     } else if is_linkable(pkg_info) {
-                        out.push(ArtifactKey::Executable {
-                            package: pkg,
-                            target_kind: TargetKind::Source,
-                        });
+                        self.append_program(out, backend, pkg.build_target(TargetKind::Source));
                     } else {
                         out.push(ArtifactKey::CoreIr {
                             package: pkg,
@@ -103,10 +123,7 @@ impl UserIntent {
                 if !pkg_info.has_implementation() {
                     // Pure virtual package: we can't do anything
                 } else {
-                    out.push(ArtifactKey::Executable {
-                        package: pkg,
-                        target_kind: TargetKind::Source,
-                    });
+                    self.append_program(out, backend, pkg.build_target(TargetKind::Source));
                 }
             }
             UserIntent::Check(pkg) => {
@@ -212,10 +229,7 @@ impl UserIntent {
                             continue;
                         }
                         if !matches!(self, UserIntent::TestOutline(_)) {
-                            out.push(ArtifactKey::Executable {
-                                package: pkg,
-                                target_kind: k,
-                            });
+                            self.append_program(out, backend, t);
                             out.push(ArtifactKey::GeneratedTestDriver {
                                 package: pkg,
                                 target_kind: k,

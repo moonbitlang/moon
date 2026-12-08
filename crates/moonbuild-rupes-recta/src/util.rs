@@ -181,6 +181,8 @@ impl BuildPlanNode {
             BuildPlanNode::LinkCore(target) => format!("{:?}@LinkCore", target),
             BuildPlanNode::BuildWasmObject(object) => format!("{:?}@BuildWasmObject", object),
             BuildPlanNode::LinkWasmObjects(target) => format!("{:?}@LinkWasmObjects", target),
+            BuildPlanNode::OptimizeWasm(target) => format!("{:?}@OptimizeWasm", target),
+            BuildPlanNode::PrintWat(target) => format!("{:?}@PrintWat", target),
             BuildPlanNode::MakeExecutable(target) => format!("{:?}@MakeExecutable", target),
             BuildPlanNode::CompileGeneratedC(target) => {
                 format!("{:?}@CompileGeneratedC", target)
@@ -242,6 +244,14 @@ impl BuildPlanNode {
                 let fqn = packages.fqn(target.package);
                 format!("{}\\nLinkWasmObjects", fqn)
             }
+            BuildPlanNode::OptimizeWasm(target) => {
+                let fqn = packages.fqn(target.package);
+                format!("{}\\nOptimizeWasm", fqn)
+            }
+            BuildPlanNode::PrintWat(target) => {
+                let fqn = packages.fqn(target.package);
+                format!("{}\\nPrintWat", fqn)
+            }
             BuildPlanNode::MakeExecutable(target) => {
                 let fqn = packages.fqn(target.package);
                 format!("{}\\nMakeExecutable", fqn)
@@ -299,6 +309,7 @@ impl BuildPlanNode {
             BuildPlanNode::LinkCore(_) => "lightcoral",
             BuildPlanNode::BuildWasmObject(_) => "lightcoral",
             BuildPlanNode::LinkWasmObjects(_) => "lightpink",
+            BuildPlanNode::OptimizeWasm(_) | BuildPlanNode::PrintWat(_) => "lightpink",
             BuildPlanNode::MakeExecutable(_) => "lightpink",
             BuildPlanNode::CompileGeneratedC(_) => "lightcoral",
             BuildPlanNode::ArchiveForeignLibrary(_) => "lightpink",

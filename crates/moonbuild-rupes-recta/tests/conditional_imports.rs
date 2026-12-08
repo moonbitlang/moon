@@ -471,7 +471,7 @@ import { "example/conditional/js" @blackbox } for "test"
         &mut artifacts,
         &UserLog::new(log::LevelFilter::Error),
         &InputDirective::default(),
-        Js,
+        &moonbuild_rupes_recta::model::BackendConfig::Js,
     );
     assert!(artifacts.contains(&ArtifactKey::CheckMi {
         package: whitebox.package,

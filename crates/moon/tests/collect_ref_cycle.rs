@@ -160,9 +160,16 @@ options(link: {{ "wasm": {{ "flags": ["-allocator", {allocator:?}] }} }})
             link.windows(2)
                 .any(|pair| pair == ["-allocator", allocator])
         );
+        let binary = &link.windows(2).find(|args| args[0] == "-o").unwrap()[1];
+        let print = commands
+            .iter()
+            .find(|args| args.iter().any(|arg| arg == "print-wat"))
+            .unwrap();
+        assert!(print.contains(binary));
         assert!(
-            link.windows(2)
-                .any(|pair| pair[0] == "-o" && pair[1].ends_with(".wat"))
+            print
+                .windows(2)
+                .any(|args| args[0] == "-o" && args[1].ends_with(".wat"))
         );
     }
 }

@@ -137,6 +137,7 @@ mod virtual_pkg_test;
 mod warns;
 mod wasm_memory;
 mod wasm_module_name;
+mod wasm_optimization;
 mod wasm_separate_compilation;
 mod wbtest_coverage;
 mod whitespace_test;

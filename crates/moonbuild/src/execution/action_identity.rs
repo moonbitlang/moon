@@ -273,6 +273,12 @@ impl From<&ArtifactKey> for LogicalProduct {
             ArtifactKey::LinkedCore { target_kind, .. } => {
                 (b"linked-core".as_slice(), Some(*target_kind), None)
             }
+            ArtifactKey::LinkedWasm { target_kind, .. } => {
+                (b"linked-wasm".as_slice(), Some(*target_kind), None)
+            }
+            ArtifactKey::WasmText { target_kind, .. } => {
+                (b"wasm-text".as_slice(), Some(*target_kind), None)
+            }
             ArtifactKey::WasmMainObject { target_kind, .. } => {
                 (b"wasm-main-object".as_slice(), Some(*target_kind), None)
             }

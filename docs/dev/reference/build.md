@@ -186,7 +186,8 @@ When actually building a package, the pipeline depends on the backend:
 2. **Link** into executable, via `moonc link-core` / `LinkCore` node.
    This step reads in all CoreIR files produced by the package and all its transitive dependencies,
    and links into an executable output.
-   For JS/WASM backends, this already outputs the final executable.
+   For JS and WasmGC this produces the final output. Linear-memory Wasm
+   applies the [Wasm post-link steps](#wasm-post-link-steps).
    When the prebuilt standard library is injected, the stdlib packages reached
    through imports (including the implicit `prelude` and `builtin` imports) are
    linked from their installed
@@ -261,8 +262,7 @@ The `BuildPackage` node produces two main output files.
 The `LinkCore` node produces a single backend-specific compilation output,
 containing all compiled MoonBit code for the package to build:
 
-- For JS, WASM and WASM-GC backend,
-  this is the final executable to use: A JavaScript or WASM file.
+- For JS, Wasm and WasmGC, the linker produces a JavaScript or WebAssembly module.
 - The Native backend outputs either generated C or a direct object file,
   according to the selected Native Payload Form.
 - The LLVM backend outputs an object file to be linked with the system library.
@@ -274,7 +274,24 @@ declares a version, or as `module/package` otherwise. Release-profile test build
 targets use the owning source package's identity rather than a synthetic
 test-target suffix. This name is debugging information that tools may strip or
 rewrite; it is not trusted provenance. Moon does not request this name for debug
-builds or plain WAT output.
+builds or WasmGC WAT output.
+
+### Wasm post-link steps
+
+On the linear-memory Wasm backend, `OptimizeWasm` runs `moon-wasm-opt -O2 -g`
+on the release linker's `.{artifact}.unoptimized.wasm` and produces
+`{artifact}.wasm`. Binaryen's `-g` preserves the module name in stripped
+whole-program links and the names of surviving functions when available.
+Optimization can discard local variable names even with `--no-strip`.
+An explicit `-wide-arithmetic` in the module or package link flags bypasses
+this action because the shipped Binaryen 125 cannot decode those instructions.
+
+With `--output-wat`, `PrintWat` disassembles the final binary into
+`{artifact}.wat` using `moon tool print-wat`. The binary path, linker choice,
+symbol settings, and optimization are identical for binary and text builds.
+This applies to both debug and release. The CLI reports the requested WAT path.
+The compiler's text-only `source_pos` and `prologue_end` comments are absent
+from the binary and therefore from this disassembly.
 
 ### Wasm separate compilation (experimental)
 
@@ -305,7 +322,7 @@ program package they are already among its dependencies through `prelude`.
   library`. The object compiles its package's source target alone, so every
   executable using the package shares it; it does not read the package's link
   configuration.
-- `LinkWasmObjects(BuildTarget)` provides the `Executable` with
+- `LinkWasmObjects(BuildTarget)` links the binary module with
   `moonc wasm-ld`. It links the objects of the packages the main object
   reads, in the same dependency order, then the main package's object. The
   linker initializes packages in this order and drops what the program does
@@ -317,7 +334,7 @@ program package they are already among its dependencies through `prelude`.
   names.
 
 `BuildPlanConstructor::links_wasm_objects` decides per target, and keeps the
-whole-program `LinkCore` for: `--output-wat`; targets other
+whole-program `LinkCore` for targets other
 than main packages and tests; the blackbox tests of main packages, which
 would need a main package's library object; packages with `link.wasm`
 settings and modules with link flags, which objects cannot carry;
@@ -406,7 +423,7 @@ A package declared with `pkgtype(kind: "foreign_library")` (or the legacy
 `link: true`) and no `main` is built for a foreign host. On Native and LLVM,
 `moon build` requests a `ForeignLibrary` artifact, provided by
 `ArchiveForeignLibrary`, and plans no executable link. Wasm and JS still
-request the package's `Executable`, which their `LinkCore` provides; moving
+request the package's `Executable` through the usual backend link pipeline; moving
 them to `ForeignLibrary` is a pending change marked in the intent code.
 
 `ArchiveForeignLibrary` creates one static archive whose members are objects,
@@ -542,6 +559,8 @@ Backend build-plan nodes and package prebuild actions are peer action kinds.
 | `LinkCore(BuildTarget)`             | `moonc link-core`           | backend-specific      | `.core` of all transitive deps             | Links all transitive deps into output          |
 | `BuildWasmObject(WasmObject)`       | `moonc link-core`           | wasm1 object          | `.core` of the target and its deps         | Main or library object (separate compilation)  |
 | `LinkWasmObjects(BuildTarget)`      | `moonc wasm-ld`             | executable            | wasm1 main object, library objects         | Links Wasm objects (separate compilation)      |
+| `OptimizeWasm(BuildTarget)`         | `moon-wasm-opt`             | optimized Wasm binary | linked Wasm module                         | Optimizes linear-memory Wasm release builds    |
+| `PrintWat(BuildTarget)`             | `moon tool print-wat`       | WAT                   | final Wasm binary                          | Disassembles the requested module              |
 | `MakeExecutable(BuildTarget)`       | C compiler                  | executable            | `LinkCore` outputs, C stubs, runtime       | Compiles/links the final executable (optional) |
 | `GenerateDsym(BuildTarget)`         | `dsymutil`                  | `.dSYM` bundle        | executable                                 | Generates macOS debug symbols (optional)       |
 | `CompileGeneratedC(BuildTarget)`    | C compiler                  | object file           | generated-C `LinkCore` output              | Compiles a foreign library's payload           |
