@@ -39,6 +39,7 @@ fn resolve_executable_override(path: &OsStr) -> PathBuf {
 const EXECUTABLE_OVERRIDES: &[&str] = &[
     "MOON_OVERRIDE",
     "MOONC_OVERRIDE",
+    "MOON_WASM_OPT_OVERRIDE",
     "MOONCAKE_OVERRIDE",
     "MOON_IDE_OVERRIDE",
     "MOONDOC_OVERRIDE",
@@ -147,6 +148,7 @@ fn get_fallback_binary(name: &str) -> PathBuf {
 pub struct CachedBinaries {
     pub moonbuild: LazyLock<PathBuf>,
     pub moonc: LazyLock<PathBuf>,
+    pub moon_wasm_opt: LazyLock<PathBuf>,
     /// Standalone prover shipped next to the selected `moonc`.
     pub moonc_prove: LazyLock<PathBuf>,
     pub mooncake: LazyLock<PathBuf>,
@@ -180,6 +182,7 @@ impl CachedBinaries {
 pub static BINARIES: CachedBinaries = CachedBinaries {
     moonbuild: LazyLock::new(|| moon_executable("moon", "MOON_OVERRIDE")),
     moonc: LazyLock::new(|| moon_executable("moonc", "MOONC_OVERRIDE")),
+    moon_wasm_opt: LazyLock::new(|| moon_executable("moon-wasm-opt", "MOON_WASM_OPT_OVERRIDE")),
     moonc_prove: LazyLock::new(|| {
         ensure_exe_extension(BINARIES.moonc.with_file_name("moonc-prove"))
     }),

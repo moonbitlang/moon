@@ -52,7 +52,7 @@ const PACKAGES_INDEX_JSON: &str = "index.json";
 
 #[derive(Clone, Copy, Debug)]
 pub enum ExecutableArtifact {
-    Wasm { use_wat: bool },
+    Wasm,
     WasmGC { use_wat: bool },
     Js,
     NativeExecutable,
@@ -61,7 +61,7 @@ pub enum ExecutableArtifact {
 
 #[derive(Clone, Copy, Debug)]
 pub enum LinkedCoreArtifact {
-    Wasm { use_wat: bool },
+    Wasm,
     WasmGC { use_wat: bool },
     Js,
     NativeC,
@@ -72,7 +72,7 @@ pub enum LinkedCoreArtifact {
 impl LinkedCoreArtifact {
     fn target_backend(self) -> TargetBackend {
         match self {
-            Self::Wasm { .. } => TargetBackend::Wasm,
+            Self::Wasm => TargetBackend::Wasm,
             Self::WasmGC { .. } => TargetBackend::WasmGC,
             Self::Js => TargetBackend::Js,
             Self::NativeC | Self::NativeObject => TargetBackend::Native,
@@ -82,8 +82,8 @@ impl LinkedCoreArtifact {
 
     fn extension(self, os: OperatingSystem) -> &'static str {
         match self {
-            Self::Wasm { use_wat } | Self::WasmGC { use_wat } if use_wat => ".wat",
-            Self::Wasm { .. } | Self::WasmGC { .. } => ".wasm",
+            Self::WasmGC { use_wat: true } => ".wat",
+            Self::Wasm | Self::WasmGC { .. } => ".wasm",
             Self::Js => ".js",
             Self::NativeC => ".c",
             Self::NativeObject | Self::LlvmObject => object_file_ext(os),
@@ -94,7 +94,7 @@ impl LinkedCoreArtifact {
 impl ExecutableArtifact {
     fn target_backend(self) -> TargetBackend {
         match self {
-            Self::Wasm { .. } => TargetBackend::Wasm,
+            Self::Wasm => TargetBackend::Wasm,
             Self::WasmGC { .. } => TargetBackend::WasmGC,
             Self::Js => TargetBackend::Js,
             Self::NativeExecutable => TargetBackend::Native,
@@ -104,8 +104,8 @@ impl ExecutableArtifact {
 
     fn extension(self) -> &'static str {
         match self {
-            Self::Wasm { use_wat } | Self::WasmGC { use_wat } if use_wat => ".wat",
-            Self::Wasm { .. } | Self::WasmGC { .. } => ".wasm",
+            Self::WasmGC { use_wat: true } => ".wat",
+            Self::Wasm | Self::WasmGC { .. } => ".wasm",
             Self::Js => ".js",
             Self::NativeExecutable | Self::LlvmExecutable => ".exe",
         }
@@ -771,12 +771,12 @@ impl ArtifactPathResolver {
 
     pub(crate) fn paths_for_artifact(
         &self,
-        artifact: &ArtifactKey,
+        key: &ArtifactKey,
         action_context: BuildAction<'_>,
         packages: &DiscoverResult,
         options: ArtifactPathOptions,
     ) -> Vec<PathBuf> {
-        match artifact {
+        match key {
             ArtifactKey::CheckMi {
                 package,
                 target_kind,
@@ -834,6 +834,30 @@ impl ArtifactPathResolver {
                     options.linked_core,
                 )]
             }
+            ArtifactKey::LinkedWasm {
+                package,
+                target_kind,
+            } => {
+                let fqn = &packages.get_package(*package).fqn;
+                // A visible intermediate could collide with a child package directory.
+                vec![
+                    self.target_layout
+                        .package_dir(fqn)
+                        .join(format!(".{}.unoptimized.wasm", artifact(fqn, *target_kind))),
+                ]
+            }
+            ArtifactKey::WasmText {
+                package,
+                target_kind,
+            } => vec![
+                self.target_layout
+                    .executable_of_build_target(
+                        packages,
+                        &package.build_target(*target_kind),
+                        ExecutableArtifact::Wasm,
+                    )
+                    .with_extension("wat"),
+            ],
             ArtifactKey::WasmMainObject {
                 package,
                 target_kind,
@@ -1128,7 +1152,7 @@ mod tests {
 
     fn artifact_options(executable: ExecutableArtifact) -> ArtifactPathOptions {
         let linked_core = match executable {
-            ExecutableArtifact::Wasm { use_wat } => LinkedCoreArtifact::Wasm { use_wat },
+            ExecutableArtifact::Wasm => LinkedCoreArtifact::Wasm,
             ExecutableArtifact::WasmGC { use_wat } => LinkedCoreArtifact::WasmGC { use_wat },
             ExecutableArtifact::Js => LinkedCoreArtifact::Js,
             ExecutableArtifact::NativeExecutable => LinkedCoreArtifact::NativeC,

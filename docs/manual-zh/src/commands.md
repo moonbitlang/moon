@@ -129,7 +129,7 @@ A successful build also lists each executable and foreign library it built on st
 
 * `--enable-coverage` — Enable coverage instrumentation
 * `--sort-input` — Sort input files
-* `--output-wat` — Output WAT instead of WASM
+* `--output-wat` — Output WebAssembly text (the wasm target also keeps the binary)
 * `-d`, `--deny-warn` — Treat all warnings as errors
 * `--no-render` — Don't render diagnostics (in raw human-readable format)
 * `--output-json` — Output diagnostics in JSON format
@@ -171,7 +171,7 @@ A successful check also updates `pkg.generated.mbti` of the checked local packag
 
 * `--enable-coverage` — Enable coverage instrumentation
 * `--sort-input` — Sort input files
-* `--output-wat` — Output WAT instead of WASM
+* `--output-wat` — Output WebAssembly text (the wasm target also keeps the binary)
 * `-d`, `--deny-warn` — Treat all warnings as errors
 * `--no-render` — Don't render diagnostics (in raw human-readable format)
 * `--output-json` — Output diagnostics in JSON format
@@ -278,7 +278,7 @@ Run a main package
 
 * `--enable-coverage` — Enable coverage instrumentation
 * `--sort-input` — Sort input files
-* `--output-wat` — Output WAT instead of WASM
+* `--output-wat` — Output WebAssembly text (the wasm target also keeps the binary)
 * `-d`, `--deny-warn` — Treat all warnings as errors
 * `--no-render` — Don't render diagnostics (in raw human-readable format)
 * `--output-json` — Output diagnostics in JSON format
@@ -324,7 +324,7 @@ Test executables run in parallel using the available CPU count by default. Use `
 
 * `--enable-coverage` — Enable coverage instrumentation
 * `--sort-input` — Sort input files
-* `--output-wat` — Output WAT instead of WASM
+* `--output-wat` — Output WebAssembly text (the wasm target also keeps the binary)
 * `-d`, `--deny-warn` — Treat all warnings as errors
 * `--no-render` — Don't render diagnostics (in raw human-readable format)
 * `--output-json` — Output diagnostics in JSON format
@@ -500,7 +500,7 @@ Run benchmarks in the current package
 
 * `--enable-coverage` — Enable coverage instrumentation
 * `--sort-input` — Sort input files
-* `--output-wat` — Output WAT instead of WASM
+* `--output-wat` — Output WebAssembly text (the wasm target also keeps the binary)
 * `-d`, `--deny-warn` — Treat all warnings as errors
 * `--no-render` — Don't render diagnostics (in raw human-readable format)
 * `--output-json` — Output diagnostics in JSON format

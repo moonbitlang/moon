@@ -311,13 +311,14 @@ pub enum BuildPlanNode {
     /// packages it loads into its executable (separate compilation).
     LinkWasmObjects(BuildTarget),
 
-    /// The final runnable artifact for a target.
-    ///
-    /// This action exists only for native and LLVM targets, where the output
-    /// from `LinkCore` needs native linking. Generated C first passes through
-    /// `CompileGeneratedC`. Wasm and JavaScript `LinkCore` actions provide the final
-    /// executable artifact directly, except for executables that Wasm separate
-    /// compilation links with `LinkWasmObjects`.
+    /// Optimize a linked Wasm module into the final release executable.
+    OptimizeWasm(BuildTarget),
+
+    /// Disassemble the final binary module for `--output-wat`.
+    PrintWat(BuildTarget),
+
+    /// Link a native or LLVM executable. Generated C first passes through
+    /// `CompileGeneratedC`.
     MakeExecutable(BuildTarget),
 
     /// Compile generated-C `LinkCore` output into a native object.
@@ -385,6 +386,8 @@ impl BuildPlanNode {
             | BuildPlanNode::LinkCore(target)
             | BuildPlanNode::BuildWasmObject(WasmObject::Main(target))
             | BuildPlanNode::LinkWasmObjects(target)
+            | BuildPlanNode::OptimizeWasm(target)
+            | BuildPlanNode::PrintWat(target)
             | BuildPlanNode::MakeExecutable(target)
             | BuildPlanNode::CompileGeneratedC(target)
             | BuildPlanNode::GenerateDsym(target)
@@ -466,6 +469,14 @@ impl BuildPlanNode {
             BuildPlanNode::LinkWasmObjects(build_target) => {
                 let fqn = packages.fqn(build_target.package);
                 format!("link wasm objects {}{}", fqn, qualifier(build_target.kind))
+            }
+            BuildPlanNode::OptimizeWasm(target) => {
+                let fqn = packages.fqn(target.package);
+                format!("optimize wasm {}{}", fqn, qualifier(target.kind))
+            }
+            BuildPlanNode::PrintWat(target) => {
+                let fqn = packages.fqn(target.package);
+                format!("print wat {}{}", fqn, qualifier(target.kind))
             }
             BuildPlanNode::MakeExecutable(build_target) => {
                 let fqn = packages.fqn(build_target.package);
@@ -571,6 +582,14 @@ impl BuildPlanNode {
             BuildPlanNode::LinkWasmObjects(t) => {
                 let fqn = packages.fqn(t.package);
                 format!("{}@{:?}@LinkWasmObjects", fqn, t.kind)
+            }
+            BuildPlanNode::OptimizeWasm(t) => {
+                let fqn = packages.fqn(t.package);
+                format!("{}@{:?}@OptimizeWasm", fqn, t.kind)
+            }
+            BuildPlanNode::PrintWat(t) => {
+                let fqn = packages.fqn(t.package);
+                format!("{}@{:?}@PrintWat", fqn, t.kind)
             }
             BuildPlanNode::MakeExecutable(t) => {
                 let fqn = packages.fqn(t.package);

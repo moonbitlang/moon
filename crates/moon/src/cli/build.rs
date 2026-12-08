@@ -389,8 +389,9 @@ fn built_outputs(build_metas: &[BuildMeta]) -> Vec<BuiltOutput<'_>> {
     for build_meta in build_metas {
         let target_backend = build_meta.target_backend();
         for (artifact, paths) in &build_meta.artifacts {
-            let (ArtifactKey::Executable { package, .. } | ArtifactKey::ForeignLibrary { package }) =
-                artifact
+            let (ArtifactKey::Executable { package, .. }
+            | ArtifactKey::WasmText { package, .. }
+            | ArtifactKey::ForeignLibrary { package }) = artifact
             else {
                 continue;
             };

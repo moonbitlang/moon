@@ -12,6 +12,22 @@ MOON_WASM_NEW_ALLOCATOR=1 moon build --target wasm
 
 未设置此变量或值不为 `1` 时，使用编译器的默认分配器。其他后端不受影响。
 
+## Release 优化和 WAT
+
+`moon build --target wasm --release` 会用 `moon-wasm-opt -O2` 优化链接后的模块。
+使用 release 配置运行程序、测试和基准测试时也会执行这一步。优化器会保留链接器写入的模块名，
+以及优化后仍然存在的函数的名称。函数内联可能减少调用栈中的帧数。
+对于显式指定 `-wide-arithmetic` 的构建，随工具链分发的优化器暂时无法读取这类指令，Moon 会直接使用链接结果。
+
+在 `--target wasm` 下，加上 `--output-wat` 会将最终的 `.wasm` 反汇编为同目录下的 `.wat`。
+debug、release 和分包编译都从同一次链接生成这两个文件。
+`moon build` 报告请求的 `.wat` 路径。使用同一选项时，
+`moon run`、`moon test` 和 `moon bench` 会执行二进制并额外生成 WAT。
+WAT 按二进制 `name` 段中保留的名称显示符号。旧版由 `moonc` 直接输出 WAT，
+即使启用 `--strip` 也会显示内部名称。现在匿名项用数字索引引用。
+旧版在 `--no-strip` 下还会输出带有 MoonBit 文件名、行号和列号的 `source_pos` 注释。
+这些注释只存在于编译器的文本输出中。release 优化还可能移除局部变量名。
+
 ## 异步测试
 
 `moon test --target wasm-gc` 会将选中的每个 `async test` 计为 `unsupported`。

@@ -69,7 +69,7 @@ pub(super) struct BuildFlags {
     #[clap(long)]
     pub sort_input: bool,
 
-    /// Output WAT instead of WASM
+    /// Output WebAssembly text (the wasm target also keeps the binary)
     // TODO: we need a more general name, like `--emit-asm` or even `--emit={binary,asm}`
     #[clap(long)]
     pub output_wat: bool,

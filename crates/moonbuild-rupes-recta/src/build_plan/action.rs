@@ -68,6 +68,8 @@ pub(crate) enum BuildAction<'a> {
         target: BuildTarget,
         info: &'a WasmLinkInfo,
     },
+    OptimizeWasm,
+    PrintWat,
     MakeExecutable {
         target: BuildTarget,
         info: &'a MakeExecutableInfo,
@@ -205,6 +207,8 @@ impl BackendPlan {
                     .get(&target)
                     .expect("Wasm link info should be present for LinkWasmObjects nodes"),
             },
+            BuildPlanNode::OptimizeWasm(_) => BuildAction::OptimizeWasm,
+            BuildPlanNode::PrintWat(_) => BuildAction::PrintWat,
             BuildPlanNode::MakeExecutable(target) => BuildAction::MakeExecutable {
                 target,
                 info: self

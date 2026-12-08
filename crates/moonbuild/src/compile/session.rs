@@ -28,8 +28,9 @@ use moonbuild_rupes_recta::{
     CompileConfig, ResolvedProject, RunMode,
     build_plan::{ArtifactKey, InputDirective},
     intent::UserIntent,
+    model::BackendConfig,
 };
-use moonutil::{target::TargetBackend, user_log::UserLog};
+use moonutil::user_log::UserLog;
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -53,7 +54,7 @@ impl BuildRequest {
         &self,
         resolved_project: &ResolvedProject,
         user_log: &UserLog,
-        target_backend: TargetBackend,
+        backend: &BackendConfig,
     ) -> Vec<ArtifactKey> {
         let mut artifacts = Vec::new();
         for intent in &self.intents {
@@ -62,7 +63,7 @@ impl BuildRequest {
                 &mut artifacts,
                 user_log,
                 &self.directive,
-                target_backend,
+                backend,
             );
         }
         artifacts
@@ -181,7 +182,7 @@ impl BuildSession {
 
         info!("Expanding user intents to requested artifacts");
         let requested_artifacts =
-            intent.requested_artifacts(&resolved_project, user_log, target_backend);
+            intent.requested_artifacts(&resolved_project, user_log, cx.backend());
         info!("Begin lowering to build graph");
         let compile_output = super::compile(
             &cx,

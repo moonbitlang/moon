@@ -106,6 +106,8 @@ pub enum ArtifactKey {
     RuntimeLibrary,
     GeneratedTestDriver { package: PackageId, target_kind: TargetKind },
     LinkedCore { package: PackageId, target_kind: TargetKind },
+    LinkedWasm { package: PackageId, target_kind: TargetKind },
+    WasmText { package: PackageId, target_kind: TargetKind },
     WasmMainObject { package: PackageId, target_kind: TargetKind },
     WasmLibraryObject { package: PackageId },
     GeneratedCObject { package: PackageId, target_kind: TargetKind },
@@ -158,7 +160,11 @@ object, and the executable's target never runs `LinkCore`. Its
 package target, carrying its entry, exports and link settings. Its
 `WasmObject::Library` form provides each other package's `WasmLibraryObject`,
 which is keyed by package alone because every executable shares it.
-`LinkWasmObjects` consumes both and provides the `Executable`.
+`LinkWasmObjects` consumes both. It and the whole-program linker feed the same
+[Wasm post-link steps](build.md#wasm-post-link-steps). `LinkedWasm` is the
+optimizer input. The final binary is always `Executable`. `PrintWat` consumes
+it and provides `WasmText`. With `--output-wat`, build requests the text;
+run, test, and bench request both artifacts so they can execute the binary.
 
 `Executable { package, target_kind }` includes test executables: source,
 inline-test, whitebox-test, and blackbox-test targets have different
@@ -247,7 +253,7 @@ in a dependency edge.
 
 The same rule handles invocation roots. `UserIntent` names results such as
 `CheckMi`, `CoreIr`, or `Executable`; it does not construct provider actions.
-For example, `Executable` selects `LinkCore` for Wasm/JS backends and
+For example, `Executable` selects `LinkCore` for JS and
 `MakeExecutable` for native/LLVM backends. Proof-surface artifacts select
 `EmitProof`, including those requested by `moon prove`.
 
@@ -486,9 +492,8 @@ Plan construction selects provider actions from those keys. `ExecutionPlan`,
 physical paths, so upper layers do not recover result meaning from provider
 nodes or output positions.
 
-For non-native backends, `LinkCore` directly provides `Executable`; there is no
-planning-only `MakeExecutable` alias and every planned action lowers exactly
-once. Native and LLVM plans retain the distinct `LinkedCore` intermediate and a
+For JS and WasmGC, `LinkCore` directly provides `Executable`. Each planned
+action lowers exactly once. Native and LLVM plans retain the distinct `LinkedCore` intermediate and a
 real `MakeExecutable` provider.
 
 A foreign-library package requests `ForeignLibrary` instead of `Executable` on

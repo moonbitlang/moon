@@ -138,6 +138,7 @@ wasmtime = { version = "48.0.7", default-features = false, features = [
     "gc-copying",
 ] }
 wat = "1.255.0"
+wasmprinter = { version = "0.254.2", default-features = false }
 
 libc = "0.2.177"
 

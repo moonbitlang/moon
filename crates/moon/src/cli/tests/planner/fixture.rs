@@ -513,6 +513,7 @@ pub(super) fn planned_requested_artifacts(plan: PlannedGraph) -> Vec<String> {
             let (package, kind) = match artifact {
                 ArtifactKey::CoreIr { package, .. } => (package, "core"),
                 ArtifactKey::Executable { package, .. } => (package, "executable"),
+                ArtifactKey::WasmText { package, .. } => (package, "wat"),
                 ArtifactKey::ForeignLibrary { package } => (package, "foreign library"),
                 _ => return None,
             };
@@ -553,6 +554,8 @@ fn root_package_names(meta: &BuildMeta) -> Vec<String> {
         | ArtifactKey::ProofMi { package, .. }
         | ArtifactKey::ProofWhyml { package, .. }
         | ArtifactKey::LinkedCore { package, .. }
+        | ArtifactKey::LinkedWasm { package, .. }
+        | ArtifactKey::WasmText { package, .. }
         | ArtifactKey::Executable { package, .. }
         | ArtifactKey::ForeignLibrary { package }
         | ArtifactKey::GeneratedTestDriver { package, .. }

@@ -13,6 +13,28 @@ This applies to the `wasm` backend in `moon build`, `moon run`, `moon test`, and
 When unset or set to any value other than `1`, the compiler's default allocator
 is used. Other target backends are unaffected.
 
+## Release optimization and WAT
+
+`moon build --target wasm --release` optimizes the linked module with
+`moon-wasm-opt -O2`. This also applies when running, testing, or benchmarking
+with the release profile. The optimizer preserves the module name and the
+names of surviving functions when the linker emitted them. Optimization can
+inline functions and remove stack frames. Builds that explicitly request
+`-wide-arithmetic` use the linker output because the bundled optimizer cannot
+read those instructions.
+
+For `--target wasm`, add `--output-wat` to disassemble the final `.wasm`
+into a sibling `.wat` file. Both files come from the same link in debug and
+release builds, including under separate compilation.
+`moon build` reports the requested `.wat` path. With the same flag,
+`moon run`, `moon test`, and `moon bench` execute the binary and also emit WAT.
+The WAT uses the names retained in the binary's `name` section. Earlier
+versions printed WAT directly from `moonc`, including internal names even
+with `--strip`. Anonymous references now use numeric indices. The old
+`--no-strip` output also included `source_pos` comments with MoonBit file,
+line, and column information. These comments exist only in the compiler's
+text output. Release optimization can also remove local variable names.
+
 ## Async tests
 
 `moon test --target wasm-gc` counts every selected `async test` as
