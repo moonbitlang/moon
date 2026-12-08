@@ -24,6 +24,63 @@ use moonutil::manifest::{
 use moonutil::user_log::UserLog;
 
 #[test]
+fn package_warnings_are_reported_before_a_later_validation_error() {
+    let dir = tempfile::tempdir().unwrap();
+    for (filename, source) in [
+        (
+            "moon.pkg",
+            r#"import { "example/lib" *, "example/lib" }
+options(link: false)
+rule(name: "duplicate", command: "first")
+rule(name: "duplicate", command: "second")"#,
+        ),
+        (
+            "moon.pkg.json",
+            r#"{"import": [{"path": "example/lib", "import-all": true}, "example/lib"],
+                "link": false, "rule": [
+                {"name": "duplicate", "command": "first"},
+                {"name": "duplicate", "command": "second"}
+            ]}"#,
+        ),
+    ] {
+        let path = dir.path().join(filename);
+        std::fs::write(&path, source).unwrap();
+        for is_project_owned in [true, false] {
+            let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
+            let error = read_package_desc_file_from_path_with_supported_targets_decl(
+                &path,
+                &log,
+                true,
+                is_project_owned,
+                &log,
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.root_cause().to_string(),
+                "Duplicate rule name `duplicate` found in moon.pkg."
+            );
+            let warnings: Vec<_> = capture
+                .take()
+                .into_iter()
+                .map(|entry| entry.message)
+                .collect();
+            assert_eq!(
+                warnings,
+                if is_project_owned {
+                    vec![
+                        "Importing all symbols from `example/lib` with `*` is deprecated. Use qualified names or explicit `using` declarations.",
+                        "Duplicate import of package `example/lib` in `import`.",
+                        "`link: false` is deprecated; remove it.",
+                    ]
+                } else {
+                    vec![]
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn package_kind_resolution_and_migration_warnings() {
     let dir = tempfile::tempdir().unwrap();
     for (fields, kind, expected) in [

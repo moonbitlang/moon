@@ -137,6 +137,11 @@ value in terminal and JSON diagnostics, including for `options("warn-list": ...)
 Legacy `moon.pkg.json` files use their own `MoonPkgJSON` converter. Both converters
 share package-kind resolution, import warnings, formatter defaults, and rule
 validation. Both readers warn about unknown option keys, including nested keys.
+Package decoding appends domain warnings to a caller-owned collection, including
+warnings found before a later validation error. It does not select an output
+channel or distinguish project packages from dependencies. The file reader
+applies that distinction and delivers warnings before returning the parse result;
+DSL package-kind warnings retain their source spans and suggested edits.
 Module diagnostics are retained with the parsed manifest until its role in
 resolution is known.
 

@@ -16,14 +16,13 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! Turn a package-kind migration into a diagnostic at the original option key.
-
-use std::path::Path;
+//! Locate a package-kind migration and its suggested edits in the original source.
 
 use anyhow::Context;
 
+use super::PackageManifestWarning;
 use crate::{
-    diagnostic::{DEPRECATED_SYNTAX, ManifestEdit, ManifestFix, ManifestWarning},
+    diagnostic::{ManifestEdit, ManifestFix},
     moon_pkg::{Dsl, FieldLocation, Pos},
     package::PackageKind,
 };
@@ -43,21 +42,18 @@ pub(super) enum Fix {
 }
 
 impl Migration {
-    pub(super) fn diagnostic(
+    pub(super) fn warning(
         self,
         dsl: &Dsl,
         source: &str,
-        path: &Path,
         warn_list: Option<&str>,
-    ) -> anyhow::Result<ManifestWarning> {
+    ) -> anyhow::Result<PackageManifestWarning> {
         let field = dsl
             .field_locations
             .iter()
             .find(|field| self.keys.contains(&field.name.as_str()))
             .context("missing option key for package kind migration")?;
-        Ok(ManifestWarning {
-            code: DEPRECATED_SYNTAX,
-            path: path.to_owned(),
+        Ok(PackageManifestWarning::PackageKind {
             span: Some(field.key.clone()),
             message: self.message,
             warn_list: warn_list.unwrap_or_default().to_owned(),

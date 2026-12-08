@@ -197,20 +197,14 @@ pub enum FileTestKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moonutil::{manifest::parse_package, user_log::UserLog};
+    use moonutil::manifest::parse_package;
 
     #[test]
     fn native_filenames_match_llvm_in_selection_and_metadata() {
         use TargetBackend::{Js, LLVM, Native};
 
-        let pkg = parse_package(
-            "",
-            Path::new("moon.pkg"),
-            true,
-            &UserLog::new(log::LevelFilter::Error),
-            &moonutil::diagnostic::IgnoreDiagnostics,
-        )
-        .expect("empty package should parse");
+        let pkg = parse_package("", Path::new("moon.pkg"), &mut Vec::new())
+            .expect("empty package should parse");
 
         for (filename, expected_backends) in [
             ("lib.native.mbt", vec![Native, LLVM]),

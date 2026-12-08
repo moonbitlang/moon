@@ -16,18 +16,21 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! Package manifest decoding, compatibility rules, and author diagnostics.
+//! Package manifest decoding, compatibility rules, and domain warnings.
 //! The package module owns the data; this module owns how declarations become it.
 
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, bail};
 use serde::Deserialize;
 use serde_json_lenient::{Map, Value};
 
-use super::{ManifestFieldError, ManifestOptions, unknown_field_paths, warn_unknown_fields};
+use super::{ManifestFieldError, ManifestOptions, unknown_field_paths};
 use crate::{
-    diagnostic::DiagnosticReporter,
+    diagnostic::ManifestFix,
     module::MoonModRule,
     moon_pkg,
     package::{
@@ -37,7 +40,6 @@ use crate::{
     },
     supported_targets::resolve_supported_targets,
     target::TargetBackend,
-    user_log::UserLog,
 };
 
 mod checks;
@@ -47,81 +49,122 @@ mod migration;
 #[cfg(test)]
 mod tests;
 
+/// A warning found while decoding a package declaration.
+/// Callers decide which manifests' warnings to display and how to report them.
+#[derive(Debug)]
+pub enum PackageManifestWarning {
+    UnknownField {
+        path: PathBuf,
+        key: String,
+    },
+    RemovedAlertList {
+        path: PathBuf,
+    },
+    DeprecatedSupportedTargets,
+    DeprecatedTestImportAll {
+        manifest: &'static str,
+    },
+    DeprecatedImportAll {
+        package: String,
+    },
+    DuplicateImport {
+        package: String,
+        kind: &'static str,
+    },
+    DeprecatedExports {
+        backend: &'static str,
+    },
+    PackageKind {
+        message: String,
+        /// Legacy JSON declarations have no source location or automatic fix.
+        span: Option<moon_pkg::Span>,
+        warn_list: String,
+        fix: Option<ManifestFix>,
+    },
+}
+
+impl std::fmt::Display for PackageManifestWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownField { path, key } => write!(
+                f,
+                "Unknown configuration key `{key}` in `{}`.",
+                path.display()
+            ),
+            Self::RemovedAlertList { path } => write!(
+                f,
+                "`alert-list` in `{}` is no longer supported by Moon. Use `warnings` in `moon.pkg`, for example `warnings = \"-alert_foo\"` for `-foo`.",
+                path.display()
+            ),
+            Self::DeprecatedSupportedTargets => f.write_str(
+                "`options(\"supported-targets\": ...)` in `moon.pkg` is deprecated. Please use `supported_targets = ...` instead.",
+            ),
+            Self::DeprecatedTestImportAll { manifest } => write!(
+                f,
+                "`test-import-all` in {manifest} is deprecated; use explicit imports instead.",
+            ),
+            Self::DeprecatedImportAll { package } => write!(
+                f,
+                "Importing all symbols from `{package}` with `*` is deprecated. Use qualified names or explicit `using` declarations.",
+            ),
+            Self::DuplicateImport { package, kind } => write!(
+                f,
+                "Duplicate import of package `{package}` in `{kind}`.",
+            ),
+            Self::DeprecatedExports { backend } => write!(
+                f,
+                "`link.{backend}.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
+            ),
+            Self::PackageKind { message, .. } => f.write_str(message),
+        }
+    }
+}
+
 /// Parse a `moon.pkg` declaration without accessing the filesystem.
 ///
-/// `path` identifies the source in diagnostics; it need not exist.
-/// Located warnings from project-owned manifests go to `reporter`. Other
-/// author-facing messages use `user_log`, as for file loading.
+/// `path` identifies the source; it need not exist. Warnings are appended in
+/// declaration-processing order, including those found before a later error.
 pub fn parse_package(
     source: &str,
     path: &Path,
-    is_project_owned: bool,
-    user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<MoonPkg> {
-    Ok(parse_package_dsl(source, path, is_project_owned, user_log, reporter)?.0)
+    Ok(parse_package_dsl(source, path, warnings)?.0)
 }
 
-pub(super) fn read_package_from_json_with_supported_targets_decl(
+/// Decode a legacy `moon.pkg.json`, retaining warnings even if decoding fails.
+pub fn parse_package_json(
+    source: &str,
     path: &Path,
-    is_project_owned: bool,
-    user_log: &UserLog,
+    warnings: &mut Vec<PackageManifestWarning>,
+) -> anyhow::Result<MoonPkg> {
+    Ok(parse_package_json_with_supported_targets_decl(source, path, warnings)?.0)
+}
+
+pub(super) fn parse_package_json_with_supported_targets_decl(
+    source: &str,
+    path: &Path,
+    warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let contents = std::fs::read_to_string(path)?;
-    let mut j: MoonPkgJSON = serde_json_lenient::from_str(&contents)
+    let mut j: MoonPkgJSON = serde_json_lenient::from_str(source)
         .with_context(|| format!("Failed to parse {path:?}"))?;
-    let mut unknown = if is_project_owned {
-        warn_removed_alert_list(&mut j.extra, path, user_log);
-        j.consumed_unknown_fields()
-    } else {
-        Vec::new()
-    };
-    let package = convert_pkg_json_to_package_with_supported_targets_decl(
-        j,
-        path,
-        is_project_owned,
-        user_log,
-    )?;
-    if is_project_owned {
-        unknown.extend(package.0.unknown_fields());
-        warn_unknown_fields(&unknown, path, user_log);
-    }
+    collect_removed_alert_list(&mut j.extra, path, warnings);
+    let mut unknown = j.consumed_unknown_fields();
+    let package = convert_pkg_json_to_package_with_supported_targets_decl(j, path, warnings)?;
+    unknown.extend(package.0.unknown_fields());
+    collect_unknown_fields(unknown, path, warnings);
     Ok(package)
 }
 
-/// Reads a moon.pkg from the given path.
-pub(super) fn read_package_from_dsl_with_supported_targets_decl(
-    path: &Path,
-    is_project_owned: bool,
-    user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
-) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let source = match reporter.sources() {
-        Some(sources) => sources.read(path)?,
-        None => std::sync::Arc::new(std::fs::read_to_string(path)?),
-    };
-    parse_package_dsl(&source, path, is_project_owned, user_log, reporter)
-}
-
-fn parse_package_dsl(
+pub(super) fn parse_package_dsl(
     source: &str,
     path: &Path,
-    is_project_owned: bool,
-    user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
+    warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let declarations = moon_pkg::parse_syntax(source)?;
     checks::check_declarations(&declarations, path)?;
     let dsl = moon_pkg::Dsl::from_syntax(source, declarations)?;
-    convert_pkg_dsl_to_package_with_supported_targets_decl(
-        &dsl,
-        path,
-        is_project_owned,
-        user_log,
-        |migration, warn_list| {
-            reporter.report(migration.diagnostic(&dsl, source, path, warn_list)?)
-        },
-    )
+    convert_pkg_dsl_to_package_with_supported_targets_decl(&dsl, source, path, warnings)
 }
 
 impl BoolOrLink {
@@ -134,13 +177,31 @@ impl BoolOrLink {
 }
 
 /// Consume the removed key so its migration notice replaces the generic unknown-key warning.
-fn warn_removed_alert_list(fields: &mut Map<String, Value>, path: &Path, user_log: &UserLog) {
+fn collect_removed_alert_list(
+    fields: &mut Map<String, Value>,
+    path: &Path,
+    warnings: &mut Vec<PackageManifestWarning>,
+) {
     if fields.remove("alert-list").is_some() {
-        user_log.warn(format!(
-            "`alert-list` in `{}` is no longer supported by Moon. Use `warnings` in `moon.pkg`, for example `warnings = \"-alert_foo\"` for `-foo`.",
-            path.display()
-        ));
+        warnings.push(PackageManifestWarning::RemovedAlertList {
+            path: path.to_owned(),
+        });
     }
+}
+
+fn collect_unknown_fields(
+    fields: Vec<String>,
+    path: &Path,
+    warnings: &mut Vec<PackageManifestWarning>,
+) {
+    warnings.extend(
+        fields
+            .into_iter()
+            .map(|key| PackageManifestWarning::UnknownField {
+                path: path.to_owned(),
+                key,
+            }),
+    );
 }
 
 impl MoonPkgJSON {
@@ -183,7 +244,7 @@ impl PkgJSONImport {
 impl Link {
     // TODO(1.0): Remove backend exports fields and their lowering after the
     // deprecation window; exports then belong to source-level #export_name.
-    fn warn_deprecated_exports(&self, user_log: &UserLog) {
+    fn collect_deprecated_exports(&self, warnings: &mut Vec<PackageManifestWarning>) {
         for (backend, exports) in [
             (
                 "wasm",
@@ -200,9 +261,7 @@ impl Link {
             ),
         ] {
             if exports.is_some() {
-                user_log.warn(format!(
-                    "`link.{backend}.exports` is deprecated; use `#export_name` attributes in MoonBit source instead."
-                ));
+                warnings.push(PackageManifestWarning::DeprecatedExports { backend });
             }
         }
     }
@@ -268,7 +327,7 @@ impl MoonPkg {
 
 impl Import {
     // TODO: Remove import-all support after the deprecation window.
-    pub fn warn_deprecated_import_all(&self, user_log: &UserLog) {
+    pub fn deprecated_import_all_warning(&self) -> Option<PackageManifestWarning> {
         if let Self::Alias {
             path,
             alias,
@@ -277,9 +336,11 @@ impl Import {
         } = self
             && (*import_all || alias.as_deref() == Some("*"))
         {
-            user_log.warn(format!(
-                "Importing all symbols from `{}` with `*` is deprecated. Use qualified names or explicit `using` declarations.", path.text
-            ));
+            Some(PackageManifestWarning::DeprecatedImportAll {
+                package: path.text.clone(),
+            })
+        } else {
+            None
         }
     }
 }
@@ -293,10 +354,10 @@ struct PackageImports {
 }
 
 impl PackageImports {
-    fn warn(&self, user_log: &UserLog) {
-        warn_about_imports(&self.regular, "import", user_log);
-        warn_about_imports(&self.whitebox, "wbtest-import", user_log);
-        warn_about_imports(&self.blackbox, "test-import", user_log);
+    fn collect_warnings(&self, warnings: &mut Vec<PackageManifestWarning>) {
+        collect_import_warnings(&self.regular, "import", warnings);
+        collect_import_warnings(&self.whitebox, "wbtest-import", warnings);
+        collect_import_warnings(&self.blackbox, "test-import", warnings);
     }
 
     fn get_mut(&mut self, key: &str) -> Option<&mut Vec<Import>> {
@@ -309,18 +370,25 @@ impl PackageImports {
     }
 }
 
-fn warn_about_imports(imports: &[Import], kind: &str, user_log: &UserLog) {
+fn collect_import_warnings(
+    imports: &[Import],
+    kind: &'static str,
+    warnings: &mut Vec<PackageManifestWarning>,
+) {
     let mut seen = HashSet::new();
     let mut warned = HashSet::new();
     for import in imports {
-        import.warn_deprecated_import_all(user_log);
+        warnings.extend(import.deprecated_import_all_warning());
         let path = import.get_path();
         for &backend in TargetBackend::all() {
             if import.supports_backend(backend)
                 && !seen.insert((path, backend))
                 && warned.insert(path)
             {
-                user_log.warn(format!("Duplicate import of package `{path}` in `{kind}`."));
+                warnings.push(PackageManifestWarning::DuplicateImport {
+                    package: path.to_owned(),
+                    kind,
+                });
             }
         }
     }
@@ -330,8 +398,7 @@ fn warn_about_imports(imports: &[Import], kind: &str, user_log: &UserLog) {
 fn normalize_pkg_dsl(
     dsl: &moon_pkg::Dsl,
     path: &Path,
-    is_project_owned: bool,
-    user_log: &UserLog,
+    warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(Map<String, Value>, PackageImports)> {
     let mut map = serde_json_lenient::Map::new();
     let mut imports = PackageImports::default();
@@ -371,8 +438,8 @@ fn normalize_pkg_dsl(
         for (k, v) in options {
             if let Some(imports) = imports.get_mut(checks::setting_name(&k)) {
                 let value = Option::<PkgJSONImport>::deserialize(v)?;
-                if is_project_owned && let Some(value) = &value {
-                    warn_unknown_fields(&value.unknown_fields(&k), path, user_log);
+                if let Some(value) = &value {
+                    collect_unknown_fields(value.unknown_fields(&k), path, warnings);
                 }
                 *imports = pkg_json_imports_to_imports(value);
             } else {
@@ -380,8 +447,8 @@ fn normalize_pkg_dsl(
             }
         }
     }
-    if is_project_owned && map.contains_key("supported-targets") {
-        user_log.warn("`options(\"supported-targets\": ...)` in `moon.pkg` is deprecated. Please use `supported_targets = ...` instead.");
+    if map.contains_key("supported-targets") {
+        warnings.push(PackageManifestWarning::DeprecatedSupportedTargets);
     }
     if let Some(value) = map.remove("dev_build") {
         map.insert(String::from("pre_build"), value);
@@ -488,12 +555,11 @@ impl ManifestFieldError {
 
 fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     dsl: &moon_pkg::Dsl,
+    source: &str,
     path: &Path,
-    is_project_owned: bool,
-    user_log: &UserLog,
-    report: impl Fn(migration::Migration, Option<&str>) -> anyhow::Result<()>,
+    warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let (map, imports) = normalize_pkg_dsl(dsl, path, is_project_owned, user_log)?;
+    let (map, imports) = normalize_pkg_dsl(dsl, path, warnings)?;
     let mut options = ManifestOptions {
         fields: map,
         manifest: "moon.pkg",
@@ -524,30 +590,31 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let overrides = options.read("overrides", None)?;
     let max_concurrent_tests = options.read_package_field("max_concurrent_tests")?;
     let regex_backend = options.read_package_field("regex_backend")?;
-    if is_project_owned {
-        warn_removed_alert_list(&mut options.fields, path, user_log);
-        let mut unknown: Vec<_> = unknown_field_paths(&options.fields, "").collect();
-        if let Some(formatter) = &formatter {
-            unknown.extend(unknown_field_paths(&formatter.extra, "formatter"));
-        }
-        if let Some(pkgtype) = &pkgtype {
-            unknown.extend(unknown_field_paths(&pkgtype.extra, "pkgtype"));
-        }
-        warn_unknown_fields(&unknown, path, user_log);
-        if legacy_test_import_all.is_some() {
-            user_log
-                .warn("`test-import-all` in moon.pkg is deprecated; use explicit imports instead.");
-        }
-        imports.warn(user_log);
+    collect_removed_alert_list(&mut options.fields, path, warnings);
+    let mut unknown: Vec<_> = unknown_field_paths(&options.fields, "").collect();
+    if let Some(formatter) = &formatter {
+        unknown.extend(unknown_field_paths(&formatter.extra, "formatter"));
     }
+    if let Some(pkgtype) = &pkgtype {
+        unknown.extend(unknown_field_paths(&pkgtype.extra, "pkgtype"));
+    }
+    collect_unknown_fields(unknown, path, warnings);
+    if legacy_test_import_all.is_some() {
+        warnings.push(PackageManifestWarning::DeprecatedTestImportAll {
+            manifest: "moon.pkg",
+        });
+    }
+    imports.collect_warnings(warnings);
     let (is_main, force_link) = resolve_package_kind(
         pkgtype.as_ref(),
         is_main,
         link.as_ref(),
         &dsl.field_locations,
         path,
-        is_project_owned,
-        |migration| report(migration, warn_list.as_deref()),
+        |migration| {
+            warnings.push(migration.warning(dsl, source, warn_list.as_deref())?);
+            Ok(())
+        },
     )?;
     let (supported_targets, supported_targets_decl_kind) =
         resolve_supported_targets(supported_targets.as_ref())?;
@@ -577,11 +644,9 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         regex_backend,
         local_rules,
     };
-    if is_project_owned {
-        warn_unknown_fields(&package.unknown_fields(), path, user_log);
-        if let Some(link) = &package.link {
-            link.warn_deprecated_exports(user_log);
-        }
+    collect_unknown_fields(package.unknown_fields(), path, warnings);
+    if let Some(link) = &package.link {
+        link.collect_deprecated_exports(warnings);
     }
     Ok((package, supported_targets_decl_kind))
 }
@@ -589,22 +654,19 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
 fn convert_pkg_json_to_package_with_supported_targets_decl(
     j: MoonPkgJSON,
     path: &Path,
-    is_project_owned: bool,
-    user_log: &UserLog,
+    warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let imports = PackageImports {
         regular: pkg_json_imports_to_imports(j.import),
         whitebox: pkg_json_imports_to_imports(j.wbtest_import),
         blackbox: pkg_json_imports_to_imports(j.test_import),
     };
-    if is_project_owned {
-        if j.legacy_test_import_all.is_some() {
-            user_log.warn(
-                "`test-import-all` in moon.pkg.json is deprecated; use explicit imports instead.",
-            );
-        }
-        imports.warn(user_log);
+    if j.legacy_test_import_all.is_some() {
+        warnings.push(PackageManifestWarning::DeprecatedTestImportAll {
+            manifest: "moon.pkg.json",
+        });
     }
+    imports.collect_warnings(warnings);
 
     let (is_main, force_link) = resolve_package_kind(
         j.pkgtype.as_ref(),
@@ -612,9 +674,13 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         j.link.as_ref(),
         &[],
         path,
-        is_project_owned,
         |migration| {
-            user_log.warn(migration.message);
+            warnings.push(PackageManifestWarning::PackageKind {
+                message: migration.message,
+                span: None,
+                warn_list: j.warn_list.clone().unwrap_or_default(),
+                fix: None,
+            });
             Ok(())
         },
     )?;
@@ -646,8 +712,8 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         regex_backend: j.regex_backend,
         local_rules: j.rule,
     };
-    if is_project_owned && let Some(link) = &result.link {
-        link.warn_deprecated_exports(user_log);
+    if let Some(link) = &result.link {
+        link.collect_deprecated_exports(warnings);
     }
     Ok((result, supported_targets_decl_kind))
 }
@@ -660,16 +726,13 @@ fn resolve_package_kind(
     link: Option<&BoolOrLink>,
     fields: &[moon_pkg::FieldLocation],
     path: &Path,
-    is_project_owned: bool,
-    report: impl Fn(migration::Migration) -> anyhow::Result<()>,
+    mut collect_migration: impl FnMut(migration::Migration) -> anyhow::Result<()>,
 ) -> anyhow::Result<(bool, bool)> {
     let kind = pkgtype.map(|pkgtype| pkgtype.kind);
     let (is_main, main_migration) = is_main::resolve(kind, is_main, fields, path)?;
     let (force_link, link_migration) = deprecated_link::resolve(kind, is_main, link, fields, path)?;
-    if is_project_owned {
-        for migration in [main_migration, link_migration].into_iter().flatten() {
-            report(migration)?;
-        }
+    for migration in [main_migration, link_migration].into_iter().flatten() {
+        collect_migration(migration)?;
     }
     Ok((is_main, force_link))
 }

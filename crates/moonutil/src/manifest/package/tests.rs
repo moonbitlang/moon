@@ -24,28 +24,15 @@ use crate::{
     target::TargetBackend::{Js, LLVM, Native},
 };
 
-fn convert_test_pkg_dsl(
-    source: &str,
-    is_project_owned: bool,
-) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    parse_package_dsl(
-        source,
-        Path::new("moon.pkg"),
-        is_project_owned,
-        &UserLog::new(log::LevelFilter::Error),
-        &crate::diagnostic::IgnoreDiagnostics,
-    )
+fn convert_test_pkg_dsl(source: &str) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
+    parse_package_dsl(source, Path::new("moon.pkg"), &mut Vec::new())
 }
 
-fn convert_test_pkg_json(
-    json: MoonPkgJSON,
-    is_project_owned: bool,
-) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
+fn convert_test_pkg_json(json: MoonPkgJSON) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     convert_pkg_json_to_package_with_supported_targets_decl(
         json,
         Path::new("moon.pkg.json"),
-        is_project_owned,
-        &UserLog::new(log::LevelFilter::Error),
+        &mut Vec::new(),
     )
 }
 
@@ -71,44 +58,33 @@ fn assert_duplicate(error: anyhow::Error, field: &str, source: &str) {
 }
 
 fn assert_pkg_dsl_matches_json(source: &str, json: Value) {
-    for is_project_owned in [false, true] {
-        let (dsl_log, dsl_capture) = UserLog::captured(log::LevelFilter::Warn);
-        let (json_log, json_capture) = UserLog::captured(log::LevelFilter::Warn);
-        let (actual, actual_decl) = parse_package_dsl(
-            source,
-            Path::new("moon.pkg"),
-            is_project_owned,
-            &dsl_log,
-            &dsl_log,
-        )
-        .unwrap();
-        let (expected, expected_decl) = convert_pkg_json_to_package_with_supported_targets_decl(
-            serde_json_lenient::from_value(json.clone()).unwrap(),
-            Path::new("moon.pkg"),
-            is_project_owned,
-            &json_log,
-        )
-        .unwrap();
-        assert_eq!(
-            serde_json_lenient::to_value(actual).unwrap(),
-            serde_json_lenient::to_value(expected).unwrap(),
-            "{source}",
-        );
-        assert_eq!(actual_decl, expected_decl, "{source}");
-        assert_eq!(
-            dsl_capture
-                .take()
-                .into_iter()
-                .map(|w| w.message)
-                .collect::<Vec<_>>(),
-            json_capture
-                .take()
-                .into_iter()
-                .map(|w| w.message)
-                .collect::<Vec<_>>(),
-            "{source}",
-        );
-    }
+    let mut dsl_warnings = Vec::new();
+    let mut json_warnings = Vec::new();
+    let (actual, actual_decl) =
+        parse_package_dsl(source, Path::new("moon.pkg"), &mut dsl_warnings).unwrap();
+    let (expected, expected_decl) = convert_pkg_json_to_package_with_supported_targets_decl(
+        serde_json_lenient::from_value(json).unwrap(),
+        Path::new("moon.pkg"),
+        &mut json_warnings,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json_lenient::to_value(actual).unwrap(),
+        serde_json_lenient::to_value(expected).unwrap(),
+        "{source}",
+    );
+    assert_eq!(actual_decl, expected_decl, "{source}");
+    assert_eq!(
+        dsl_warnings
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        json_warnings
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        "{source}",
+    );
 }
 
 #[test]
@@ -203,7 +179,7 @@ fn experimental_package_configuration_rejects_invalid_values() {
         } else {
             format!("options(\"{key}\": {value})")
         };
-        assert!(convert_test_pkg_dsl(&source, false).is_err(), "{source}");
+        assert!(convert_test_pkg_dsl(&source).is_err(), "{source}");
         assert!(
             serde_json_lenient::from_str::<MoonPkgJSON>(&format!(r#"{{"{key}": {value}}}"#))
                 .is_err(),
@@ -242,10 +218,10 @@ fn convert_pkg_dsl_preserves_option_aliases_and_validation() {
             let json =
                 serde_json_lenient::from_str::<MoonPkgJSON>(&format!(r#"{{"{key}": {{}}}}"#));
             assert!(json.is_err(), "{key}");
-            assert!(convert_test_pkg_dsl(&source, false).is_err(), "{source}");
+            assert!(convert_test_pkg_dsl(&source).is_err(), "{source}");
         }
         let source = format!(r#"options("{key}": {value}, "{alias}": {value})"#);
-        let error = convert_test_pkg_dsl(&source, false).unwrap_err();
+        let error = convert_test_pkg_dsl(&source).unwrap_err();
         assert_duplicate(error, key, &source);
     }
 }
@@ -259,7 +235,7 @@ fn package_warning_list_preserves_empty_spelling_and_decoded_strings() {
         (r#"options = {"warn_list": ""}"#, Some("")),
         (r#"options("warn-list": "\u002b1")"#, Some("+1")),
     ] {
-        let (pkg, _) = convert_test_pkg_dsl(source, true).unwrap();
+        let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
         assert_eq!(pkg.warn_list.as_deref(), expected, "{source}");
     }
 }
@@ -267,7 +243,7 @@ fn package_warning_list_preserves_empty_spelling_and_decoded_strings() {
 #[test]
 fn warning_type_error_labels_the_written_value() {
     let source = "// options\r\noptions = {\"猫\": {\"warn_list\": true}, \"warn_list\": [1, 2]}";
-    let error = convert_test_pkg_dsl(source, false)
+    let error = convert_test_pkg_dsl(source)
         .unwrap_err()
         .downcast::<ManifestFieldError>()
         .unwrap();
@@ -338,7 +314,7 @@ fn convert_pkg_dsl_rejects_duplicate_options() {
             format!("{declaration}\noptions({option})"),
             format!("options({option})\n{declaration}"),
         ] {
-            let error = convert_test_pkg_dsl(&source, false).unwrap_err();
+            let error = convert_test_pkg_dsl(&source).unwrap_err();
             assert_duplicate(error, field, &source);
         }
     }
@@ -366,8 +342,8 @@ fn ignore_unknown_package_fields() {
         let json = format!(r#"{{"is-main": true, "{key}": {{"files": []}}}}"#);
         let source = format!(r#"options("is-main": true, "{key}": {{"files": []}})"#);
         for (pkg, _) in [
-            convert_test_pkg_json(serde_json_lenient::from_str(&json).unwrap(), false).unwrap(),
-            convert_test_pkg_dsl(&source, false).unwrap(),
+            convert_test_pkg_json(serde_json_lenient::from_str(&json).unwrap()).unwrap(),
+            convert_test_pkg_dsl(&source).unwrap(),
         ] {
             assert!(pkg.is_main);
             assert!(pkg.sub_package.is_none());
@@ -384,9 +360,8 @@ fn ignore_unknown_import_fields() {
                 let json = format!(r#"{{"{import_key}": {imports}}}"#);
                 let source = format!(r#"options("{import_key}": {imports})"#);
                 for (pkg, _) in [
-                    convert_test_pkg_json(serde_json_lenient::from_str(&json).unwrap(), false)
-                        .unwrap(),
-                    convert_test_pkg_dsl(&source, false).unwrap(),
+                    convert_test_pkg_json(serde_json_lenient::from_str(&json).unwrap()).unwrap(),
+                    convert_test_pkg_dsl(&source).unwrap(),
                 ] {
                     let imports = pkg
                         .imports
@@ -412,7 +387,7 @@ options(
   "wbtest-import": ["w/simple", { "alias": "w", "path": "w/aliased" }],
 )
 "#;
-    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
     let imports = pkg
         .imports
         .iter()
@@ -463,13 +438,13 @@ fn convert_pkg_imports_normalize_aliases() {
 #[test]
 fn convert_pkg_imports_preserve_aliases() {
     let source = r#"import { "example/lib/default", "example/lib/named" @named }"#;
-    let (dsl_pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
+    let (dsl_pkg, _) = convert_test_pkg_dsl(source).unwrap();
     for imports in [
         r#"["example/lib/default", {"path": "example/lib/named", "alias": "named"}]"#,
         r#"{"example/lib/default": null, "example/lib/named": "named"}"#,
     ] {
         let json = serde_json_lenient::from_str(&format!(r#"{{"import": {imports}}}"#)).unwrap();
-        let (json_pkg, _) = convert_test_pkg_json(json, false).unwrap();
+        let (json_pkg, _) = convert_test_pkg_json(json).unwrap();
         assert_eq!(
             serde_json_lenient::to_value(json_pkg.imports).unwrap(),
             serde_json_lenient::to_value(&dsl_pkg.imports).unwrap(),
@@ -483,7 +458,7 @@ const IMPORT_ALL_WARNING: &str = "Importing all symbols from `example/lib` with 
 fn convert_pkg_imports_preserve_import_all() {
     for (alias_syntax, alias) in [("", None), ("@named", Some("named"))] {
         let source = format!(r#"import {{ "example/lib" {alias_syntax} * }}"#);
-        let (dsl_pkg, _) = convert_test_pkg_dsl(&source, false).unwrap();
+        let (dsl_pkg, _) = convert_test_pkg_dsl(&source).unwrap();
         assert!(matches!(
             &dsl_pkg.imports[..],
             [Import::Alias { alias: actual_alias, import_all: true, .. }]
@@ -493,7 +468,7 @@ fn convert_pkg_imports_preserve_import_all() {
             "import": [{"path": "example/lib", "alias": alias, "import-all": true}],
         }))
         .unwrap();
-        let (json_pkg, _) = convert_test_pkg_json(json, false).unwrap();
+        let (json_pkg, _) = convert_test_pkg_json(json).unwrap();
         assert_eq!(
             serde_json_lenient::to_value(json_pkg.imports).unwrap(),
             serde_json_lenient::to_value(dsl_pkg.imports).unwrap(),
@@ -505,19 +480,18 @@ fn convert_pkg_imports_preserve_import_all() {
         r#"[{"path": "example/lib", "alias": "*"}]"#,
     ] {
         let json = serde_json_lenient::from_str(&format!(r#"{{"import": {source}}}"#)).unwrap();
-        let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
+        let mut warnings = Vec::new();
         let (pkg, _) = convert_pkg_json_to_package_with_supported_targets_decl(
             json,
             Path::new("moon.pkg.json"),
-            true,
-            &log,
+            &mut warnings,
         )
         .unwrap();
         assert!(matches!(
             &pkg.imports[..],
             [Import::Alias { alias: Some(alias), import_all: false, .. }] if alias == "*"
         ));
-        let messages: Vec<_> = capture.take().into_iter().map(|w| w.message).collect();
+        let messages: Vec<_> = warnings.iter().map(ToString::to_string).collect();
         assert_eq!(messages, [IMPORT_ALL_WARNING]);
     }
 }
@@ -536,7 +510,7 @@ import {{ {first} }} {suffix}
 import {{ "example/lib/second" }} {suffix}
 "#,
             );
-            let (pkg, _) = convert_test_pkg_dsl(&source, false).unwrap();
+            let (pkg, _) = convert_test_pkg_dsl(&source).unwrap();
             let imports = match key {
                 "import" => pkg.imports,
                 "test-import" => pkg.test_imports,
@@ -558,7 +532,7 @@ import {{ "example/lib/second" }} {suffix}
 fn convert_pkg_dsl_rejects_duplicate_import_option_spellings() {
     for kind in ["test", "wbtest"] {
         let source = format!(r#"options("{kind}-import": [], {kind}_import: [])"#);
-        let error = convert_test_pkg_dsl(&source, false).unwrap_err();
+        let error = convert_test_pkg_dsl(&source).unwrap_err();
         assert_duplicate(error, &format!("{kind}-import"), &source);
     }
 }
@@ -574,9 +548,9 @@ fn convert_pkg_imports_preserve_repeated_packages() {
             key: ["example/lib", {"path": "example/lib", "alias": "other"}],
         }))
         .unwrap();
-        let (json_pkg, _) = convert_test_pkg_json(json, false).unwrap();
+        let (json_pkg, _) = convert_test_pkg_json(json).unwrap();
         let source = format!(r#"import {{ "example/lib", "example/lib" @other }} {suffix}"#);
-        let (dsl_pkg, _) = convert_test_pkg_dsl(&source, false).unwrap();
+        let (dsl_pkg, _) = convert_test_pkg_dsl(&source).unwrap();
         for pkg in [json_pkg, dsl_pkg] {
             let imports = match key {
                 "import" => pkg.imports,
@@ -603,7 +577,7 @@ fn convert_pkg_json_imports_are_unconditional() {
         }"#,
     )
     .unwrap();
-    let (pkg, _) = convert_test_pkg_json(json, false).unwrap();
+    let (pkg, _) = convert_test_pkg_json(json).unwrap();
     // Unknown JSON fields retain their existing behavior: they are ignored.
     for &backend in TargetBackend::all() {
         assert!(pkg.imports[0].supports_backend(backend));
@@ -640,11 +614,11 @@ fn convert_pkg_dsl_rejects_import_blocks_with_legacy_options() {
             "wbtest-import",
         ),
     ] {
-        let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
-        let error = parse_package(source, Path::new("moon.pkg"), true, &log, &log).unwrap_err();
+        let mut warnings = Vec::new();
+        let error = parse_package(source, Path::new("moon.pkg"), &mut warnings).unwrap_err();
         assert_duplicate(error, field, source);
         // Reject ambiguous declarations before producing duplicate-item warnings.
-        assert!(capture.take().is_empty());
+        assert!(warnings.is_empty());
     }
 }
 
@@ -654,7 +628,7 @@ fn convert_pkg_dsl_options_preserve_import_aliases() {
   test_import: ["example/lib/test"],
   wbtest_import: ["example/lib/wbtest"],
 )"#;
-    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
     assert_eq!(pkg.test_imports.len(), 1);
     assert_eq!(pkg.test_imports[0].get_path(), "example/lib/test");
     assert_eq!(pkg.wbtest_imports.len(), 1);
@@ -674,7 +648,7 @@ import { "example/lib/test" } for "test"
 #cfg(all(target = "native", true))
 import { "example/lib/wbtest" } for "wbtest"
 "#;
-    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
     assert_eq!(
         pkg.imports.iter().map(Import::get_path).collect::<Vec<_>>(),
         [
@@ -724,50 +698,37 @@ fn repeated_import_warnings(kind: &str, deprecated: bool, duplicate: bool) -> Ve
 fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
     for key in ["import", "test-import", "wbtest-import"] {
         for alias in ["", "@named", "*", "@named *"] {
-            for is_project_owned in [false, true] {
-                let source = format!(
-                    "import {{ \"example/lib\" {alias}, \"example/lib\" {alias} }} {}",
-                    match key {
-                        "test-import" => "for \"test\"",
-                        "wbtest-import" => "for \"wbtest\"",
-                        _ => "",
-                    },
-                );
-                let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
-                let (pkg, _) = parse_package_dsl(
-                    &source,
-                    Path::new("moon.pkg"),
-                    is_project_owned,
-                    &user_log,
-                    &user_log,
-                )
-                .unwrap();
-                let imports = match key {
-                    "import" => pkg.imports,
-                    "test-import" => pkg.test_imports,
-                    _ => pkg.wbtest_imports,
-                };
-                assert_eq!(imports.len(), 2);
-                let messages: Vec<_> = capture.take().into_iter().map(|w| w.message).collect();
-                assert_eq!(
-                    messages,
-                    repeated_import_warnings(
-                        key,
-                        is_project_owned && alias.ends_with('*'),
-                        is_project_owned
-                    ),
-                );
-            }
+            let source = format!(
+                "import {{ \"example/lib\" {alias}, \"example/lib\" {alias} }} {}",
+                match key {
+                    "test-import" => "for \"test\"",
+                    "wbtest-import" => "for \"wbtest\"",
+                    _ => "",
+                },
+            );
+            let mut warnings = Vec::new();
+            let (pkg, _) =
+                parse_package_dsl(&source, Path::new("moon.pkg"), &mut warnings).unwrap();
+            let imports = match key {
+                "import" => pkg.imports,
+                "test-import" => pkg.test_imports,
+                _ => pkg.wbtest_imports,
+            };
+            assert_eq!(imports.len(), 2);
+            let messages: Vec<_> = warnings.iter().map(ToString::to_string).collect();
+            assert_eq!(
+                messages,
+                repeated_import_warnings(key, alias.ends_with('*'), true),
+            );
         }
         let json = serde_json_lenient::from_value(serde_json_lenient::json!({
             key: ["example/lib", {"path": "example/lib", "alias": ""}, {"path": "example/lib", "alias": "other"}],
         })).unwrap();
-        let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
+        let mut warnings = Vec::new();
         let (pkg, _) = convert_pkg_json_to_package_with_supported_targets_decl(
             json,
             Path::new("moon.pkg.json"),
-            true,
-            &user_log,
+            &mut warnings,
         )
         .unwrap();
         let imports = match key {
@@ -780,7 +741,7 @@ fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
         assert!(
             matches!(&imports[2], Import::Alias { alias: Some(alias), .. } if alias == "other")
         );
-        assert_eq!(capture.take().len(), 1);
+        assert_eq!(warnings.len(), 1);
     }
 }
 
@@ -801,7 +762,7 @@ options(test_import: ["example/test"], wbtest_import: ["example/wbtest"])"#,
 fn convert_pkg_imports_preserves_alias_precedence() {
     let source = r#"import { "example/lib" @a, "example/lib" @b }
 import { "example/lib" @a }"#;
-    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
     let aliases = pkg
         .imports
         .iter()
@@ -838,41 +799,29 @@ fn convert_pkg_dsl_duplicate_warnings_respect_import_conditions() {
             (r#"target = "native""#, r#"target = "native""#, true),
         ] {
             for alias in ["", "@named", "*", "@named *"] {
-                for is_project_owned in [false, true] {
-                    let source = format!(
-                        r#"
+                let source = format!(
+                    r#"
 #cfg({first})
 import {{ "example/lib" {alias} }} {suffix}
 #cfg({second})
 import {{ "example/lib" {alias} }} {suffix}
 "#,
-                    );
-                    let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
-                    let (pkg, _) = parse_package_dsl(
-                        &source,
-                        Path::new("moon.pkg"),
-                        is_project_owned,
-                        &user_log,
-                        &user_log,
-                    )
-                    .unwrap();
-                    let imports = match key {
-                        "import" => pkg.imports,
-                        "test-import" => pkg.test_imports,
-                        _ => pkg.wbtest_imports,
-                    };
-                    assert_eq!(imports.len(), 2);
-                    let messages: Vec<_> = capture.take().into_iter().map(|w| w.message).collect();
-                    assert_eq!(
-                        messages,
-                        repeated_import_warnings(
-                            key,
-                            is_project_owned && alias.ends_with('*'),
-                            is_project_owned && overlaps
-                        ),
-                        "{first}, {second}, {alias}, {key}",
-                    );
-                }
+                );
+                let mut warnings = Vec::new();
+                let (pkg, _) =
+                    parse_package_dsl(&source, Path::new("moon.pkg"), &mut warnings).unwrap();
+                let imports = match key {
+                    "import" => pkg.imports,
+                    "test-import" => pkg.test_imports,
+                    _ => pkg.wbtest_imports,
+                };
+                assert_eq!(imports.len(), 2);
+                let messages: Vec<_> = warnings.iter().map(ToString::to_string).collect();
+                assert_eq!(
+                    messages,
+                    repeated_import_warnings(key, alias.ends_with('*'), overlaps),
+                    "{first}, {second}, {alias}, {key}",
+                );
             }
         }
     }
@@ -892,7 +841,7 @@ import { "example/lib/false" }
 import "test" { "example/lib/native" * }
 import { "example/lib/unconditional" }
 "#;
-    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
     for &backend in TargetBackend::all() {
         assert!(pkg.imports[0].supports_backend(backend));
         assert!(!pkg.imports[1].supports_backend(backend));
@@ -919,7 +868,7 @@ options(
   link: { "wasm": { "heap-start-address": 2214592512 } },
 )
 "#;
-    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
 
     assert_eq!(
         pkg.link.unwrap().wasm.unwrap().heap_start_address,
@@ -930,7 +879,7 @@ options(
 #[test]
 fn convert_pkg_dsl_supports_leading_zero_integers() {
     let source = r#"options("max-concurrent-tests": 08)"#;
-    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
 
     assert_eq!(pkg.max_concurrent_tests, Some(8));
 }
@@ -942,13 +891,13 @@ options(
   link: { "wasm": { "heap-start-address": 4294967297 } },
 )
 "#;
-    assert!(convert_test_pkg_dsl(source, false).is_err());
+    assert!(convert_test_pkg_dsl(source).is_err());
 }
 
 #[test]
 fn convert_pkg_dsl_supports_supported_targets_shorthand() {
     let source = r#"supported_targets = "js""#;
-    let (pkg, decl_kind) = convert_test_pkg_dsl(source, true).unwrap();
+    let (pkg, decl_kind) = convert_test_pkg_dsl(source).unwrap();
 
     assert_eq!(
         pkg.supported_targets.iter().copied().collect::<Vec<_>>(),
@@ -964,7 +913,7 @@ options(
   "proof-enabled": true,
 )
 "#;
-    let (pkg, _) = convert_test_pkg_dsl(source, true).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
 
     assert!(pkg.proof_enabled);
 }
@@ -972,7 +921,7 @@ options(
 #[test]
 fn convert_pkg_dsl_rejects_removed_use_async_io() {
     let source = r#"formatter(ignore: ["猫"]); use_async_io = true"#;
-    let err = convert_test_pkg_dsl(source, false).unwrap_err();
+    let err = convert_test_pkg_dsl(source).unwrap_err();
     let field = err.downcast_ref::<ManifestFieldError>().unwrap();
     assert_eq!(field.error_code, 4192);
     assert_eq!(field.message, "Unexpected key 'use_async_io'");
@@ -989,7 +938,7 @@ fn convert_pkg_dsl_rejects_removed_use_async_io() {
 fn duplicate_package_declaration_points_back_to_the_original() {
     let source =
         "pkgtype(kind: \"library\")\r\noptions(\"猫\": true); pkgtype = {\"kind\": \"executable\"}";
-    let err = convert_test_pkg_dsl(source, true).unwrap_err();
+    let err = convert_test_pkg_dsl(source).unwrap_err();
     let field = err.downcast_ref::<ManifestFieldError>().unwrap();
     assert_eq!(field.error_code, 4192);
     assert_eq!(field.message, "Duplicate key 'pkgtype'");
@@ -1014,7 +963,7 @@ fn import_option_conflict_points_back_to_the_first_block() {
     let source = r#"import {}
 import {}
 options("import": [])"#;
-    let error = convert_test_pkg_dsl(source, false).unwrap_err();
+    let error = convert_test_pkg_dsl(source).unwrap_err();
     let error = error.downcast::<ManifestFieldError>().unwrap();
     let [option, first] = error.declarations.as_slice() else {
         panic!("expected the option and the first import block");
@@ -1029,7 +978,7 @@ fn convert_pkg_dsl_supports_dev_build_rule() {
 dev_build(rule: "rule1", input: "abc", output: "def")
 "#;
 
-    let (pkg, _) = convert_test_pkg_dsl(source, true).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
     let pre_build = pkg.pre_build.unwrap();
     let MoonPkgGenerate::Rule {
         rule,
@@ -1058,7 +1007,7 @@ rule(name: "rule1", command: "exe1 $input -o $output")
 dev_build(rule: "rule1", input: "abc", output: "def")
 "#;
 
-    let (pkg, _) = convert_test_pkg_dsl(source, true).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
     let rules = pkg.local_rules.as_ref().expect("expected local rules");
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].name, "rule1");
@@ -1072,7 +1021,7 @@ rule(name: "rule1", command: "exe1")
 rule(name: "rule1", command: "exe2")
 "#;
 
-    let err = convert_test_pkg_dsl(source, true).unwrap_err();
+    let err = convert_test_pkg_dsl(source).unwrap_err();
     assert!(
         err.to_string()
             .contains("Duplicate rule name `rule1` found in moon.pkg.")
@@ -1092,7 +1041,7 @@ dev_build(rule: "rule1", input: "abc", output: "def")
 options("{option}": [])
 "#
         );
-        let err = convert_test_pkg_dsl(&source, true).unwrap_err();
+        let err = convert_test_pkg_dsl(&source).unwrap_err();
         assert_duplicate(err, field, &source);
     }
 }
@@ -1107,7 +1056,7 @@ fn convert_pkg_json_supports_proof_enabled_hyphenated() {
 "#,
     )
     .unwrap();
-    let (pkg, _) = convert_test_pkg_json(json, true).unwrap();
+    let (pkg, _) = convert_test_pkg_json(json).unwrap();
 
     assert!(pkg.proof_enabled);
 }

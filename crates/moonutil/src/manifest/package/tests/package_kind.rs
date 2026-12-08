@@ -27,7 +27,7 @@ fn convert_pkgtype_derives_is_main_and_force_link() {
     ];
     for (kind, want_is_main, want_force_link) in cases {
         let source = format!(r#"pkgtype(kind: "{kind}")"#);
-        let (pkg, _) = convert_test_pkg_dsl(&source, false).unwrap();
+        let (pkg, _) = convert_test_pkg_dsl(&source).unwrap();
         assert_eq!(pkg.is_main, want_is_main, "is_main for kind {kind}");
         assert_eq!(
             pkg.force_link, want_force_link,
@@ -39,7 +39,7 @@ fn convert_pkgtype_derives_is_main_and_force_link() {
 #[test]
 fn convert_pkgtype_defaults_to_library_when_absent() {
     let source = "";
-    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
     assert!(!pkg.is_main);
     assert!(!pkg.force_link);
 }
@@ -63,16 +63,10 @@ fn convert_pkgtype_conflicts_with_is_main() {
             "  `pkgtype` at moon.pkg:1:9\n  `is_main` at moon.pkg:1:39",
         ),
     ] {
-        let error = parse_package(
-            source,
-            Path::new("moon.pkg"),
-            false,
-            &UserLog::new(log::LevelFilter::Error),
-            &UserLog::new(log::LevelFilter::Error),
-        )
-        .unwrap_err()
-        .downcast::<crate::manifest::ManifestFieldError>()
-        .unwrap();
+        let error = parse_package(source, Path::new("moon.pkg"), &mut Vec::new())
+            .unwrap_err()
+            .downcast::<crate::manifest::ManifestFieldError>()
+            .unwrap();
         assert_eq!(error.error_code, 4192);
         assert_eq!(error.path, Path::new("moon.pkg"));
         assert_eq!(
@@ -101,7 +95,7 @@ fn json_pkgtype_conflicts_with_is_main() {
     let manifest =
         serde_json_lenient::from_str(r#"{"pkgtype":{"kind":"executable"},"is-main":false}"#)
             .unwrap();
-    let error = convert_test_pkg_json(manifest, false)
+    let error = convert_test_pkg_json(manifest)
         .unwrap_err()
         .downcast::<crate::manifest::ManifestFieldError>()
         .unwrap();
@@ -128,7 +122,7 @@ fn convert_pkgtype_conflicts_with_link_bool() {
             "`pkgtype(kind: \"foreign_library\")` conflicts with `link: false`",
         ),
     ] {
-        let error = convert_test_pkg_dsl(source, false)
+        let error = convert_test_pkg_dsl(source)
             .unwrap_err()
             .downcast::<ManifestFieldError>()
             .unwrap();
@@ -149,7 +143,7 @@ fn convert_pkgtype_conflicts_with_link_bool() {
 fn json_pkgtype_conflicts_with_link_bool() {
     let manifest =
         serde_json_lenient::from_str(r#"{"pkgtype":{"kind":"library"},"link":true}"#).unwrap();
-    let error = convert_test_pkg_json(manifest, false)
+    let error = convert_test_pkg_json(manifest)
         .unwrap_err()
         .downcast::<ManifestFieldError>()
         .unwrap();
@@ -166,7 +160,7 @@ fn convert_pkgtype_accepts_redundant_consistent_flags() {
 pkgtype(kind: "executable")
 options("is-main": true)
 "#;
-    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
     assert!(pkg.is_main);
     assert!(!pkg.force_link);
 }
@@ -179,7 +173,7 @@ fn convert_pkgtype_foreign_library_allows_structured_link() {
 pkgtype(kind: "foreign_library")
 options("link": { "js": { "format": "esm" } })
 "#;
-    let (pkg, _) = convert_test_pkg_dsl(source, false).unwrap();
+    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
     assert!(!pkg.is_main);
     assert!(pkg.force_link);
     assert!(pkg.link.is_some());
