@@ -22,7 +22,11 @@
 //! [`crate::discover::discover_for_fmt`].
 
 use log::*;
-use std::{collections::HashSet, ffi::OsStr, path::Path};
+use std::{
+    collections::HashSet,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
 use moonutil::project::ProjectManifest;
 use moonutil::resolution::ModuleSourceKind;
@@ -30,7 +34,6 @@ use moonutil::toolchain::BINARIES;
 use moonutil::{
     constants::{MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON, MOON_WORK},
     manifest::{ManifestFormat, validate_module_dsl_deps},
-    user_log::UserLog,
 };
 
 use crate::{
@@ -40,6 +43,14 @@ use crate::{
     pkg_name::{PackageFQN, PackagePath},
     target_layout::{FormatLayout, TargetLayoutMode},
 };
+
+/// A legacy manifest selected for migration while planning formatting actions.
+/// These notices remain available if a later action cannot be planned.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FmtMigration {
+    Module { root: PathBuf },
+    Package { package: PackageFQN },
+}
 
 pub struct FmtConfig {
     /// Checks the formatting without writing to files
@@ -56,13 +67,14 @@ pub struct FmtConfig {
 ///
 /// If `selected_packages` is non-empty, only the specified packages will be formatted.
 /// Otherwise, all packages in the current module or workspace will be formatted.
+/// Migration notices are appended independently of success; the caller owns output.
 pub fn build_execution_plan_for_fmt(
     project: &FmtProject,
     cfg: &FmtConfig,
     target_dir: &Path,
     selected_packages: &[PackageId],
     project_manifest: &ProjectManifest,
-    user_log: &UserLog,
+    migrations: &mut Vec<FmtMigration>,
 ) -> anyhow::Result<ExecutionPlan> {
     info!(
         "Building format execution plan for {} root modules",
@@ -89,7 +101,7 @@ pub fn build_execution_plan_for_fmt(
 
     if selected_packages.is_none() {
         for module in &project.modules {
-            format_moon_mod_node(&mut execution, cfg, &layout, module, user_log)?;
+            format_moon_mod_node(&mut execution, cfg, &layout, module, migrations)?;
             has_module_manifest = true;
         }
     }
@@ -102,7 +114,7 @@ pub fn build_execution_plan_for_fmt(
             }
             let pkg = &project.packages[id];
             info!("Processing package {}", pkg.fqn);
-            build_for_package(&mut execution, cfg, &layout, pkg, user_log)?;
+            build_for_package(&mut execution, cfg, &layout, pkg, migrations)?;
             package_count += 1;
         }
     }
@@ -167,7 +179,7 @@ fn format_moon_mod_node(
     cfg: &FmtConfig,
     layout: &FormatLayout,
     input: &FmtModule,
-    user_log: &UserLog,
+    migrations: &mut Vec<FmtMigration>,
 ) -> anyhow::Result<()> {
     let module = &input.module;
     let ModuleSourceKind::Local(module_dir) = module.source().source() else {
@@ -185,12 +197,9 @@ fn format_moon_mod_node(
             format_moon_mod_dsl(execution, cfg, &moon_mod, &target_moon_mod, module_dir)?;
         }
         ManifestFormat::Legacy => {
-            user_log.warn(format!(
-                "Migrating to {} at module root '{}', deprecated {} is removed.",
-                MOON_MOD,
-                module_dir.display(),
-                MOON_MOD_JSON
-            ));
+            migrations.push(FmtMigration::Module {
+                root: module_dir.clone(),
+            });
             format_moon_mod_json_migrate(
                 execution,
                 cfg,
@@ -356,7 +365,7 @@ fn build_for_package(
     cfg: &FmtConfig,
     layout: &FormatLayout,
     pkg: &PackageInput,
-    user_log: &UserLog,
+    migrations: &mut Vec<FmtMigration>,
 ) -> anyhow::Result<()> {
     let ignore_set = &pkg.manifest.formatter.ignore;
     let prebuild_outputs = pkg
@@ -397,7 +406,7 @@ fn build_for_package(
     }
 
     // Always format moon.pkg when present; migration from moon.pkg.json is gated.
-    format_moon_pkg_node(execution, cfg, layout, pkg, user_log)?;
+    format_moon_pkg_node(execution, cfg, layout, pkg, migrations)?;
 
     Ok(())
 }
@@ -529,7 +538,7 @@ fn format_moon_pkg_node(
     cfg: &FmtConfig,
     layout: &FormatLayout,
     pkg: &PackageInput,
-    user_log: &UserLog,
+    migrations: &mut Vec<FmtMigration>,
 ) -> anyhow::Result<()> {
     let moon_pkg_dsl = pkg.root_path.join(MOON_PKG);
 
@@ -547,7 +556,7 @@ fn format_moon_pkg_node(
             &target_moon_pkg,
             &moon_pkg_dsl,
             pkg,
-            user_log,
+            migrations,
         ),
     }
 }
@@ -635,13 +644,11 @@ fn format_moon_pkg_json_migrate(
     target_moon_pkg: &std::path::Path,
     moon_pkg: &std::path::Path,
     pkg: &PackageInput,
-    user_log: &UserLog,
+    migrations: &mut Vec<FmtMigration>,
 ) -> anyhow::Result<()> {
-    // Warn the user about migration and prompt to remove the old config
-    user_log.warn(format!(
-        "Migrating to {} in package '{}', deprecated {} is removed.",
-        MOON_PKG, pkg.fqn, MOON_PKG_JSON
-    ));
+    migrations.push(FmtMigration::Package {
+        package: pkg.fqn.clone(),
+    });
 
     if cfg.check_only || cfg.warn_only {
         // In check/warn mode, use format-and-diff to compare
@@ -718,7 +725,7 @@ mod tests {
         for file in [MOON_MOD_JSON, MOON_PKG_JSON] {
             std::fs::copy(fixture.join("initial").join(file), root.join(file))?;
         }
-        let log = UserLog::new(log::LevelFilter::Off);
+        let mut migrations = Vec::new();
         let project = discover_for_fmt(&root, &ProjectManifest::None, None, &mut Vec::new())?;
         // Planning consumes discovery's selection even if another format has
         // appeared in the meantime. It must not select or parse a second time.
@@ -735,8 +742,23 @@ mod tests {
             &root.join("_build"),
             &[],
             &ProjectManifest::None,
-            &log,
+            &mut migrations,
         )?;
+        assert_eq!(
+            migrations,
+            [
+                FmtMigration::Module { root: root.clone() },
+                FmtMigration::Package {
+                    package: project
+                        .packages
+                        .values()
+                        .next()
+                        .expect("fixture has one package")
+                        .fqn
+                        .clone()
+                },
+            ]
+        );
         let mut inputs = plan
             .action_ids()
             .flat_map(|id| plan.action(id).inputs())

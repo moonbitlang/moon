@@ -18,22 +18,12 @@
 
 //! TCC-specific compiler flags.
 
-use colored::Colorize;
 use moonutil::compiler_flags::CC;
 
-use super::CCConfig;
-
-pub(super) fn add_cc_specific_flags(cc: &CC, buf: &mut Vec<String>, config: &CCConfig) {
-    if !cc.is_tcc() {
-        return;
-    }
-
-    if config.no_sys_header {
+pub(super) fn add_cc_specific_flags(cc: &CC, buf: &mut Vec<String>) {
+    // TCC may not understand platform system headers. All Moon-generated C
+    // compilation commands use the runtime's minimal header declarations.
+    if cc.is_tcc() {
         buf.push("-DMOONBIT_NATIVE_NO_SYS_HEADER".to_string());
-    } else {
-        eprintln!(
-            "{}: Use tcc without set MOONBIT_NATIVE_NO_SYS_HEADER.",
-            "Warning".yellow().bold(),
-        );
     }
 }

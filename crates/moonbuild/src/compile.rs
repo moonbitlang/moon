@@ -31,7 +31,7 @@ use anyhow::Context;
 use moonbuild_rupes_recta::{
     CompileConfig, ResolvedProject,
     build_lower::lower_build_plan,
-    build_plan::{self, ArtifactKey, BuildPlan, InputDirective},
+    build_plan::{self, ArtifactKey, BuildPlan, BuildPlanWarning, InputDirective},
     execution_plan::ExecutionPlan,
     model::BackendConfig,
     prebuild::PrebuildOutput,
@@ -64,15 +64,17 @@ pub(super) fn compile(
         requested_artifacts.len()
     );
 
+    let mut warnings = Vec::new();
     let plan = build_plan::build_plan(
         resolved_project,
         cx,
         requested_artifacts.iter().cloned(),
         input_directive,
         prebuild_config,
-        user_log,
-    )
-    .context("Failed to build a build plan for the modules")?;
+        &mut warnings,
+    );
+    report_build_plan_warnings(resolved_project, warnings, user_log);
+    let plan = plan.context("Failed to build a build plan for the modules")?;
 
     info!("Build plan created successfully");
     debug!("Build plan contains {} actions", plan.action_count());
@@ -109,6 +111,81 @@ pub(super) fn compile(
     })
 }
 
+fn report_build_plan_warnings(
+    project: &ResolvedProject,
+    warnings: Vec<BuildPlanWarning>,
+    user_log: &UserLog,
+) {
+    for warning in warnings {
+        let message = match warning {
+            BuildPlanWarning::NativeCompilerOverride {
+                package,
+                cc,
+                stub_cc,
+            } => {
+                let fields = [
+                    cc.then_some("`link.native.cc`"),
+                    stub_cc.then_some("`link.native.stub-cc`"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+                format!(
+                    "`MOON_CC` overrides {} configured by package `{}`.",
+                    fields.join(" and "),
+                    project.pkg_dirs.fqn(package)
+                )
+            }
+            BuildPlanWarning::MissingSupportedTargets {
+                package,
+                dependency,
+            } => format!(
+                "Package `{}` does not declare `supported_targets`, but depends on `{}` which declares it. Consider declaring `supported_targets` explicitly",
+                project.pkg_dirs.fqn(package),
+                project.pkg_dirs.fqn(dependency)
+            ),
+            BuildPlanWarning::ExecutableBlackboxInputs {
+                package,
+                test_files,
+                markdown_files,
+            } => {
+                let package = project.pkg_dirs.get_package(package);
+                let inputs = [
+                    test_files.then_some("`_test.mbt` files"),
+                    markdown_files.then_some("`.mbt.md` files"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+                format!(
+                    "Main package `{}` uses blackbox-only test inputs ({}) in package directory \"{}\". \
+                     Main packages will stop generating blackbox tests in a future release. \
+                     Move public behavior into a non-main package and keep the main package as an entrypoint.",
+                    package.fqn,
+                    inputs.join(", "),
+                    package.root_path.display()
+                )
+            }
+            BuildPlanWarning::PrebuildOutputOutsidePackage { package, output } => format!(
+                "Prebuild output '{}' is not in the package directory of package {}. \
+                 Such behavior is not supported. \
+                 The build system will not add it to the list of MoonBit files to compile. \
+                 If you really intend to generate files for another package, \
+                 please move the prebuild command to that package instead.",
+                output,
+                project.pkg_dirs.fqn(package)
+            ),
+            BuildPlanWarning::PrebuildOutputManifest { package, output } => format!(
+                "Prebuild output '{}' of package {} looks like a package manifest file. \
+                 Overwriting package manifests is not supported and may lead to unexpected behavior.",
+                output,
+                project.pkg_dirs.fqn(package)
+            ),
+        };
+        user_log.warn(message);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use moonbuild_rupes_recta::{
@@ -126,6 +203,120 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn failed_planning_retains_and_reports_prebuild_warnings() {
+        use moonbuild_rupes_recta::build_plan::BuildPlanConstructError;
+
+        // The outputs are suspicious before rule lookup fails. Both notices
+        // must survive that failure, and output filtering must not change it.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("moon.mod"), "name = \"test/warnings\"\n").unwrap();
+        std::fs::write(
+            dir.path().join("moon.pkg"),
+            "dev_build(rule: \"missing\", input: [], output: [\"../generated.mbt\", \"moon.pkg\"])\n",
+        )
+        .unwrap();
+        let (_, manifest) = read_module_manifest(dir.path(), false).unwrap();
+        let source = ModuleSource::from_local_module(&manifest, dir.path()).unwrap();
+        let (modules, module_id) = ModuleDependencyGraph::only_one_module(source, manifest);
+        let mut dirs = DirSyncResult::default();
+        dirs.insert(module_id, dir.path().to_owned());
+        let resolved = discover_synced_project(
+            &DiscoveryConfig::default(),
+            (modules, dirs),
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap()
+        .resolve_packages(&[TargetBackend::Js])
+        .into_result()
+        .unwrap();
+        let package = resolved
+            .pkg_dirs
+            .get_package_id_by_name("test/warnings")
+            .unwrap();
+        let configuration =
+            moonbuild_rupes_recta::BuildConfiguration::new(TargetBackend::Js, OptLevel::Debug);
+        let config = CompileConfig::new(
+            configuration,
+            BackendConfig::Js,
+            moonbuild_rupes_recta::RunMode::Check,
+            ArtifactPathResolver::new(
+                TargetLayout::new(
+                    dir.path().join("_build"),
+                    TargetLayoutMode::Workspace,
+                    configuration,
+                    moonbuild_rupes_recta::RunMode::Check,
+                ),
+                None,
+            ),
+        );
+        let artifacts = [ArtifactKey::CheckMi {
+            package,
+            target_kind: TargetKind::Source,
+        }];
+        let mut warnings = Vec::new();
+        let result = build_plan::build_plan(
+            &resolved,
+            &config,
+            artifacts.iter().cloned(),
+            &InputDirective::default(),
+            None,
+            &mut warnings,
+        );
+        assert!(matches!(
+            result,
+            Err(BuildPlanConstructError::InvalidPrebuildRule { .. })
+        ));
+        assert_eq!(
+            warnings,
+            [
+                BuildPlanWarning::PrebuildOutputOutsidePackage {
+                    package,
+                    output: "../generated.mbt".into()
+                },
+                BuildPlanWarning::PrebuildOutputManifest {
+                    package,
+                    output: "moon.pkg".into()
+                },
+            ]
+        );
+
+        for level in [log::LevelFilter::Warn, log::LevelFilter::Error] {
+            let (user_log, capture) = UserLog::captured(level);
+            let error = compile(
+                &config,
+                &resolved,
+                &artifacts,
+                &InputDirective::default(),
+                None,
+                &user_log,
+            )
+            .err()
+            .expect("unknown rule must fail regardless of log level");
+            assert!(matches!(
+                error.downcast_ref::<BuildPlanConstructError>(),
+                Some(BuildPlanConstructError::InvalidPrebuildRule { .. })
+            ));
+            let messages: Vec<_> = capture
+                .take()
+                .into_iter()
+                .map(|entry| entry.message)
+                .collect();
+            if level == log::LevelFilter::Error {
+                assert!(messages.is_empty());
+            } else {
+                assert_eq!(
+                    messages,
+                    [
+                        "Prebuild output '../generated.mbt' is not in the package directory of package test/warnings. Such behavior is not supported. The build system will not add it to the list of MoonBit files to compile. If you really intend to generate files for another package, please move the prebuild command to that package instead.",
+                        "Prebuild output 'moon.pkg' of package test/warnings looks like a package manifest file. Overwriting package manifests is not supported and may lead to unexpected behavior.",
+                    ]
+                );
+            }
+        }
+    }
 
     #[test]
     fn compile_observes_headers_only_for_c_compilation() {

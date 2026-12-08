@@ -28,7 +28,7 @@ use moonbuild_rupes_recta::{
     CompileConfig, ResolvedProject, RunMode,
     build_plan::{ArtifactKey, InputDirective},
     intent::UserIntent,
-    model::BackendConfig,
+    model::{BackendConfig, TargetKind},
 };
 use moonutil::user_log::UserLog;
 use std::{
@@ -57,14 +57,26 @@ impl BuildRequest {
         backend: &BackendConfig,
     ) -> Vec<ArtifactKey> {
         let mut artifacts = Vec::new();
+        let mut skipped_tests = Vec::new();
         for intent in &self.intents {
             intent.append_artifacts(
                 resolved_project,
                 &mut artifacts,
-                user_log,
+                &mut skipped_tests,
                 &self.directive,
                 backend,
             );
+        }
+        for target in skipped_tests {
+            let test_kind = match target.kind {
+                TargetKind::WhiteboxTest => "whitebox",
+                TargetKind::BlackboxTest => "blackbox",
+                _ => unreachable!("intent expansion only skips whitebox/blackbox tests"),
+            };
+            user_log.info(format!(
+                "Skipping {test_kind} tests for package `{}` on backend `{}`: its active dependency graph does not support this backend",
+                resolved_project.pkg_dirs.fqn(target.package), backend.target_backend(),
+            ));
         }
         artifacts
     }

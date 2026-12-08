@@ -58,7 +58,7 @@ use crate::{
 };
 
 use super::{
-    BuildCStubsInfo, BuildPlanConstructError, BuildRuntimeInfo, BuildTargetInfo,
+    BuildCStubsInfo, BuildPlanConstructError, BuildPlanWarning, BuildRuntimeInfo, BuildTargetInfo,
     ForeignLibraryInfo, LinkCoreInfo, MakeExecutableInfo, PackageNativeConfig, PackagePrebuildKey,
     WasmLinkInfo,
     artifact::{ArtifactKey, package_file_key, runtime_source_key},
@@ -196,7 +196,7 @@ impl<'a> BuildPlanConstructor<'a> {
             .collect()
     }
 
-    pub(super) fn warn_moon_cc_overrides(&self) {
+    pub(super) fn warn_moon_cc_overrides(&mut self) {
         if !self.config.configuration().backend.is_native() {
             return;
         }
@@ -225,19 +225,13 @@ impl<'a> BuildPlanConstructor<'a> {
                     .is_some_and(|info| {
                         info.effective_native_toolchain.source() == ToolchainSource::EnvOverride
                     });
-            let fields = [
-                cc_overridden.then_some("`link.native.cc`"),
-                stub_cc_overridden.then_some("`link.native.stub-cc`"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-            if !fields.is_empty() {
-                self.user_log.warn(format!(
-                    "`MOON_CC` overrides {} configured by package `{}`.",
-                    fields.join(" and "),
-                    pkg.fqn
-                ));
+            if cc_overridden || stub_cc_overridden {
+                self.warnings
+                    .push(BuildPlanWarning::NativeCompilerOverride {
+                        package,
+                        cc: cc_overridden,
+                        stub_cc: stub_cc_overridden,
+                    });
             }
         }
     }
@@ -294,16 +288,19 @@ impl<'a> BuildPlanConstructor<'a> {
             let custom_actions = custom_rules
                 .iter()
                 .enumerate()
-                .filter(|(index, _)| {
+                .filter_map(|(index, command)| {
                     let key = PackagePrebuildKey {
                         package: pkg_id,
-                        declaration_index: *index as u32,
+                        declaration_index: index as u32,
                     };
-                    !self.res.package_prebuild.contains_key(&key)
-                })
-                .map(|(index, command)| {
-                    self.resolve_custom_prebuild(pkg_id, command)
-                        .map(|info| (index as u32, info))
+                    if self.res.package_prebuild.contains_key(&key) {
+                        None
+                    } else {
+                        Some(
+                            self.resolve_custom_prebuild(pkg_id, command)
+                                .map(|info| (index as u32, info)),
+                        )
+                    }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             for (index, info) in custom_actions {
@@ -335,10 +332,11 @@ impl<'a> BuildPlanConstructor<'a> {
                 .warned_missing_supported_targets
                 .insert(importer_target.package)
         {
-            self.user_log.warn(format!(
-                "Package `{}` does not declare `supported_targets`, but depends on `{}` which declares it. Consider declaring `supported_targets` explicitly",
-                importer_pkg.fqn, dependency_pkg.fqn
-            ));
+            self.warnings
+                .push(BuildPlanWarning::MissingSupportedTargets {
+                    package: importer_target.package,
+                    dependency: dep.package,
+                });
         }
 
         if !self.rel.unsupported_targets.contains(&dep) {
@@ -892,16 +890,15 @@ impl<'a> BuildPlanConstructor<'a> {
 
     pub(super) fn warn_if_main_package_uses_blackbox_inputs(
         &mut self,
-        pkg: &DiscoveredPackage,
+        package: PackageId,
         regular_files: &[PathBuf],
     ) {
+        let pkg = self.input.pkg_dirs.get_package(package);
         if !pkg.raw.is_main {
             return;
         }
 
-        let mut blackbox_inputs = Vec::new();
-
-        if regular_files.iter().any(|path| {
+        let test_files = regular_files.iter().any(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| {
@@ -911,32 +908,22 @@ impl<'a> BuildPlanConstructor<'a> {
                             cond_comp::FileTestKind::Blackbox
                         )
                 })
-        }) {
-            blackbox_inputs.push("`_test.mbt` files");
-        }
-
-        if regular_files.iter().any(|path| {
+        });
+        let markdown_files = regular_files.iter().any(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| {
                     package_source_file_kind(name) == Some(PackageSourceFileKind::MbtMd)
                 })
-        }) {
-            blackbox_inputs.push("`.mbt.md` files");
+        });
+        if test_files || markdown_files {
+            self.warnings
+                .push(BuildPlanWarning::ExecutableBlackboxInputs {
+                    package,
+                    test_files,
+                    markdown_files,
+                });
         }
-
-        if blackbox_inputs.is_empty() {
-            return;
-        }
-
-        self.user_log.warn(format!(
-            "Main package `{}` uses blackbox-only test inputs ({}) in package directory \"{}\". \
-             Main packages will stop generating blackbox tests in a future release. \
-             Move public behavior into a non-main package and keep the main package as an entrypoint.",
-            pkg.fqn,
-            blackbox_inputs.join(", "),
-            pkg.root_path.display(),
-        ));
     }
 
     /// Check if a given target needs to check `.mi` against another target.
@@ -1969,7 +1956,7 @@ impl<'a> BuildPlanConstructor<'a> {
     }
 
     fn resolve_custom_prebuild(
-        &self,
+        &mut self,
         package: PackageId,
         prebuild_cmd: &MoonPkgGenerate,
     ) -> Result<PrebuildInfo, BuildPlanConstructError> {
@@ -1999,23 +1986,19 @@ impl<'a> BuildPlanConstructor<'a> {
             if (filename.ends_with(".mbt") || filename.ends_with(".mbt.md"))
                 && output.parent() != Some(pkg.root_path.as_path())
             {
-                self.user_log.warn(format!(
-                    "Prebuild output '{}' is not in the package directory of package {}. \
-                     Such behavior is not supported. \
-                     The build system will not add it to the list of MoonBit files to compile. \
-                     If you really intend to generate files for another package, \
-                     please move the prebuild command to that package instead.",
-                    declared, pkg.fqn
-                ));
+                self.warnings
+                    .push(BuildPlanWarning::PrebuildOutputOutsidePackage {
+                        package,
+                        output: declared.clone(),
+                    });
             }
             // If the file looks like a package manifest
             if is_moon_mod(filename) || is_moon_pkg(filename) {
-                self.user_log.warn(format!(
-                    "Prebuild output '{}' of package {} looks like a package manifest file. \
-                     Overwriting package manifests is not supported and may lead to unexpected behavior.",
-                    declared,
-                    pkg.fqn
-                ));
+                self.warnings
+                    .push(BuildPlanWarning::PrebuildOutputManifest {
+                        package,
+                        output: declared.clone(),
+                    });
             }
         }
 

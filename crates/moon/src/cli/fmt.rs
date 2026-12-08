@@ -22,7 +22,7 @@ use std::{collections::HashSet, path::PathBuf};
 
 use anyhow::Context;
 use moonbuild_rupes_recta::fmt::{
-    FmtConfig, build_execution_plan_for_fmt, build_execution_plan_for_fmt_file,
+    FmtConfig, FmtMigration, build_execution_plan_for_fmt, build_execution_plan_for_fmt_file,
 };
 use moonutil::{
     command_output::CommandOutput, diagnostic::DiagnosticReporter, path_normalizer::PathNormalizer,
@@ -149,14 +149,27 @@ pub(super) fn run_fmt_with_reporter(
             .collect::<Vec<_>>();
 
         if package_paths.is_empty() || !selected_packages.is_empty() {
+            let mut migrations = Vec::new();
             let execution_plan = build_execution_plan_for_fmt(
                 &resolved,
                 &fmt_config,
                 &dirs.target_dir,
                 &selected_packages,
                 &dirs.project_manifest,
-                user_log,
-            )?;
+                &mut migrations,
+            );
+            for migration in migrations {
+                user_log.warn(match migration {
+                    FmtMigration::Module { root } => format!(
+                        "Migrating to moon.mod at module root '{}', deprecated moon.mod.json is removed.",
+                        root.display()
+                    ),
+                    FmtMigration::Package { package } => format!(
+                        "Migrating to moon.pkg in package '{package}', deprecated moon.pkg.json is removed."
+                    ),
+                });
+            }
+            let execution_plan = execution_plan?;
             plans.push((dirs, BuildInput::new(execution_plan, None), None));
         }
     }

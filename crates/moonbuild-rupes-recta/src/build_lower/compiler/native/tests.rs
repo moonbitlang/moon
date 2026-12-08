@@ -140,7 +140,6 @@ fn executable_cc_config() -> CCConfig {
         debug_info: false,
         link_moonbitrun: false,
         link_libbacktrace: false,
-        no_sys_header: false,
         output_ty: OutputType::Executable,
         opt_level: OptLevel::Speed,
         allow_stacktrace: false,
@@ -608,8 +607,7 @@ fn tcc_compile_driver_keeps_configured_toolchain_lib_path() {
         include_path: "include".to_string(),
         lib_path: "custom-lib".to_string(),
     };
-    let mut config = executable_cc_config();
-    config.no_sys_header = true;
+    let config = executable_cc_config();
 
     let command = make_cc_command(
         &Toolchain::from_path_probe(fake_cc(CCKind::Tcc, None)),
@@ -626,6 +624,11 @@ fn tcc_compile_driver_keeps_configured_toolchain_lib_path() {
     .to_vec();
 
     assert!(command.iter().any(|flag| flag == "-Lcustom-lib"));
+    assert!(
+        command
+            .iter()
+            .any(|flag| flag == "-DMOONBIT_NATIVE_NO_SYS_HEADER")
+    );
 }
 
 #[test]
