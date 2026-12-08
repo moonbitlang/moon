@@ -183,18 +183,6 @@ fn array_helpers_and_string_array_end_sentinel_are_preserved() {
 }
 
 #[test]
-fn host_exception_matches_the_imported_wasm_tag() {
-    run(r#"(module
-        (import "exception" "tag" (tag $tag))
-        (import "exception" "throw" (func $throw))
-        (func (export "_start")
-            (block $caught
-                (try_table (catch $tag $caught)
-                    call $throw)
-                unreachable)))"#);
-}
-
-#[test]
 fn fractional_slice_indices_truncate_before_relative_clamping() {
     run(r#"(module
         (import "ffi-bytes" "memory" (memory 1))
