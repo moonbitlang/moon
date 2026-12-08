@@ -46,7 +46,6 @@ fn engine_backend_classifies_uncaught_wasm_failures_as_guest_failures() {
         (
             "wasm-exception.wasm",
             r#"(module
-                (import "exception" "tag" (tag $tag))
                 (import "exception" "throw" (func $throw))
                 (func (export "_start") call $throw))"#,
             moonrun::RunOptions::default(),
@@ -80,6 +79,26 @@ fn engine_backend_classifies_uncaught_wasm_failures_as_guest_failures() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn host_exception_matches_the_imported_wasm_tag() {
+    let (engine, module) = compile(
+        "catch-host-exception.wasm",
+        r#"(module
+            (import "exception" "throw" (func $throw))
+            (import "exception" "tag" (tag $tag))
+            (func (export "_start")
+                (block $caught
+                    (try_table (catch $tag $caught)
+                        call $throw)
+                    unreachable)))"#,
+    );
+
+    assert_eq!(
+        engine.run(&module, moonrun::RunOptions::default()).unwrap(),
+        moonrun::RunOutcome::Completed
+    );
 }
 
 #[test]
