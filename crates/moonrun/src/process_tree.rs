@@ -313,10 +313,7 @@ impl Engine {
         let required_stack = guest_stack_budget
             .checked_add(2 * 1024 * 1024)
             .ok_or(ProcessError::InvalidStackSize)?;
-        let (low, high) = crate::native_stack::bounds()?;
-        let native_stack_size = high
-            .checked_sub(low)
-            .ok_or_else(|| std::io::Error::other("invalid native thread stack bounds"))?;
+        let native_stack_size = crate::native_stack::size_for_child()?;
         let thread_stack_size = required_stack.max(native_stack_size);
         Ok((guest_stack_budget, thread_stack_size))
     }
