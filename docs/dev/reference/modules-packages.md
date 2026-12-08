@@ -475,9 +475,11 @@ Rupes Recta represents discovered modules and packages as `DiscoveredProject`,
 which contains the `ModuleDependencyGraph`, module directories, and the package-level
 `DiscoverResult`. Package-selection helpers use this data without needing a
 solved package graph. `DiscoveredProject::resolve_packages` validates imports for
-the requested backends and adds one `PackageRelations` per backend to produce
-`ResolvedProject`, using the coverage
-setting captured during discovery. `ResolvedProject` pairs those validated
+the requested backends using the coverage setting captured during discovery.
+It returns a `PackageResolution` that owns the declarations, deduplicated domain
+warnings, and the success or failure of the attempt. Warnings retain their
+declaration context on failure. Its `into_result` produces a `ResolvedProject`
+only when all requested backends succeeded. `ResolvedProject` pairs those validated
 package relationships with the declarations and selected module dependencies
 used to resolve them.
 
@@ -492,9 +494,11 @@ for dependency and script preparation. `moonbuild::prepare::sync_and_discover_pr
 synchronizes module dependencies and delegates package discovery to RR;
 `discover_single_file_project` synchronizes and discovers a script's synthesized
 project. Both return `DiscoveredProject` without resolving package imports.
-RR also exposes `discover_synced_project` and `prepare_synced_project` for callers
-that already have synchronized modules; the latter additionally resolves package
-relationships for an explicit backend set.
+RR exposes `discover_synced_project` for callers that already have synchronized
+modules. Package resolution performs no user-facing output;
+`moonbuild::prepare::report_package_resolution` converts its warnings into
+diagnostics or User Logs before returning the resolution result. CLI diagnostic
+handling then applies the command's continuation policy to that attempt.
 Commands using the discovery helpers run discover, select, resolve, and plan in
 that order: they select packages and Target Backends from the
 `DiscoveredProject`, call `resolve_packages` once with those backends, and plan
@@ -595,7 +599,7 @@ omission allows none, and a string list allows exact fully qualified package nam
 Import aliases and package prefixes do not match. The allowance is local to the
 importer and does not propagate through the graph. Legacy JSON uses the same key
 at the top level. The package solver collects these warnings as domain data.
-Project resolution deduplicates them across backends and converts them to
+Project resolution deduplicates them across backends. `moonbuild` converts them to
 `UserLog` messages, so `--quiet` suppresses their display and they do not fail
 package resolution.
 

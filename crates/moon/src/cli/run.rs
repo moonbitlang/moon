@@ -555,8 +555,10 @@ pub(super) fn plan_run_rr_from_discovered(
     let configuration = cmd
         .build_flags
         .configuration(target_backend, RunMode::Run)?;
-    let resolution = discovered.resolve_packages(&[configuration.backend], user_log, reporter);
-    let resolved_project = reporter.finish(resolution.map_err(Into::into))?;
+    let resolved_project = reporter.finish_resolution(
+        discovered.resolve_packages(&[configuration.backend]),
+        user_log,
+    )?;
     let compile_config = cmd.build_flags.compile_config(
         cli,
         configuration,
@@ -721,8 +723,10 @@ fn build_single_file_executable(
     let configuration = cmd
         .build_flags
         .configuration(selected_target_backend, RunMode::Run)?;
-    let resolution = discovered.resolve_packages(&[configuration.backend], user_log, &diagnostics);
-    let resolved = diagnostics.finish(resolution.map_err(Into::into))?;
+    let resolved = diagnostics.finish_resolution(
+        discovered.resolve_packages(&[configuration.backend]),
+        user_log,
+    )?;
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
     let compile_config = cmd.build_flags.compile_config(

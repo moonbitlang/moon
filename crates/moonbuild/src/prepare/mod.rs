@@ -16,19 +16,24 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! Dependency and script preparation before package discovery and resolution.
+//! Dependency preparation, package discovery, and package-resolution diagnostics.
 
 mod single_file;
 pub use single_file::discover_single_file_project;
 
 use anyhow::Context;
-use moonbuild_rupes_recta::{DiscoveredProject, DiscoveryConfig, resolve::ProjectResolutionError};
+use moonbuild_rupes_recta::{
+    DiscoveredProject, DiscoveryConfig, ResolvedProject,
+    model::TargetKind,
+    pkg_solve::PackageWarning,
+    resolve::{PackageResolution, ProjectResolutionError},
+};
 use mooncake::pkg::sync::{SyncOptions, auto_sync};
 use moonutil::{
     cache::CacheRoot,
-    diagnostic::DiagnosticReporter,
+    diagnostic::{DiagnosticReporter, ManifestWarning, UNUSED_PACKAGE},
     project::PackageDirs,
-    resolution::{DirSyncResult, ModuleDependencyGraph},
+    resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSourceKind},
     user_log::UserLog,
 };
 use tracing::{debug, info, instrument};
@@ -135,4 +140,91 @@ pub fn sync_and_discover_project(
         user_log,
         reporter,
     )?)
+}
+
+/// Deliver package-resolution diagnostics using the caller's
+/// output interfaces. Deliver warnings even when resolution failed; warning
+/// promotion and whether to continue belong to the caller's command policy.
+pub fn report_package_resolution(
+    resolution: PackageResolution,
+    user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
+) -> anyhow::Result<ResolvedProject> {
+    for warning in resolution.warnings() {
+        report_package_warning(resolution.discovered(), warning, user_log, reporter)?;
+    }
+    Ok(resolution.into_result()?)
+}
+
+fn report_package_warning(
+    project: &DiscoveredProject,
+    warning: &PackageWarning,
+    user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
+) -> anyhow::Result<()> {
+    match warning {
+        PackageWarning::ImplicitBlackboxAlias {
+            importer,
+            dependency,
+            span,
+        } => {
+            let package = project.pkg_dirs.get_package(*importer);
+            let dependency = project.pkg_dirs.get_package(*dependency);
+            let module = project.pkg_dirs.module_info(package.module);
+            reporter.report(ManifestWarning {
+                code: UNUSED_PACKAGE,
+                path: match project.module_graph.module_source(package.module).source() {
+                    ModuleSourceKind::SingleFile(path) => path.clone(),
+                    _ => package.config_path(),
+                },
+                span: span.clone(),
+                message: format!(
+                    "Blackbox tests implicitly import `{}` as `@{}`. Give `{}` a different alias.",
+                    package.fqn,
+                    package.fqn.short_alias_owned(),
+                    dependency.fqn
+                ),
+                warn_list: format!(
+                    "{}{}",
+                    module.warn_list.as_deref().unwrap_or_default(),
+                    package.raw.warn_list.as_deref().unwrap_or_default()
+                ),
+                fix: None,
+            })?;
+        }
+        // These warnings have no compiler diagnostic code or deny-warn policy.
+        PackageWarning::ExecutableDependency {
+            importer,
+            dependency,
+            import_kind,
+        } => {
+            let importer = project.pkg_dirs.get_package(*importer);
+            let dependency = project.pkg_dirs.get_package(*dependency);
+            let import_field = match import_kind {
+                TargetKind::Source => "import",
+                TargetKind::WhiteboxTest => "wbtest-import",
+                TargetKind::BlackboxTest => "test-import",
+                _ => unreachable!("only package import fields should reach this warning"),
+            };
+            user_log.warn(format!(
+                "Package `{}` depends on executable package `{}` via `{}` in package directory \"{}\". \
+This dependency will become an error in a future release. \
+Move reusable APIs into a library package and keep executable packages as entrypoints.",
+                importer.fqn, dependency.fqn, import_field, importer.root_path.display(),
+            ));
+        }
+        PackageWarning::ExperimentalDependency {
+            importer,
+            dependency,
+        } => {
+            let importer = project.pkg_dirs.get_package(*importer);
+            let dependency = &project.pkg_dirs.get_package(*dependency).fqn;
+            user_log.warn(format!(
+                "Package `{}` depends on experimental package `{dependency}`. \
+Set `options(\"allow-experimental-packages\": [\"{dependency}\"])` in the importing package's moon.pkg to acknowledge this dependency.",
+                importer.fqn,
+            ));
+        }
+    }
+    Ok(())
 }

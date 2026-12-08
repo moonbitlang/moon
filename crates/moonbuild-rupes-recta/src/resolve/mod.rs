@@ -24,16 +24,15 @@
 
 use crate::{
     discover::{DiscoverError, DiscoverResult, SingleFileSourceKind, discover_for_build},
-    model::TargetKind,
     pkg_solve::{self, PackageRelations, PackageWarning},
     special_cases::self_coverage,
 };
 use log::{debug, info};
 use moonutil::{
-    diagnostic::{DiagnosticReporter, ManifestWarning, UNUSED_PACKAGE},
+    diagnostic::DiagnosticReporter,
     manifest::MoonMod,
     package::Import,
-    resolution::{DirSyncResult, ModuleDependencyGraph, ModuleId, ModuleSourceKind},
+    resolution::{DirSyncResult, ModuleDependencyGraph, ModuleId},
     target::TargetBackend,
     user_log::UserLog,
 };
@@ -76,147 +75,105 @@ impl Deref for ResolvedProject {
     }
 }
 
+/// The outcome of one package-resolution attempt, including nonfatal problems.
+/// Owns the declarations referenced by warning package IDs even when resolution
+/// fails. Only a successful attempt can become a `ResolvedProject`.
+#[derive(Debug)]
+#[must_use]
+pub struct PackageResolution {
+    discovered: DiscoveredProject,
+    warnings: Vec<PackageWarning>,
+    relations: Result<BTreeMap<TargetBackend, PackageRelations>, ProjectResolutionError>,
+}
+
+impl PackageResolution {
+    pub fn discovered(&self) -> &DiscoveredProject {
+        &self.discovered
+    }
+
+    pub fn warnings(&self) -> &[PackageWarning] {
+        &self.warnings
+    }
+
+    /// Consume the attempt after inspecting its warnings. This performs no output.
+    pub fn into_result(self) -> Result<ResolvedProject, ProjectResolutionError> {
+        Ok(ResolvedProject {
+            discovered: self.discovered,
+            package_relations: self.relations?,
+        })
+    }
+}
+
 impl DiscoveredProject {
-    /// Resolve exactly the requested backends, returning any error immediately.
-    /// No `ResolvedProject` is constructed until every requested graph is valid.
+    /// Resolve the requested backends in order, skipping duplicates and stopping
+    /// at the first error. Performs no user-facing output. Warnings and their
+    /// declaration context remain available even if validation fails.
     #[instrument(skip_all)]
-    pub fn resolve_packages(
-        self,
-        backends: &[TargetBackend],
-        user_log: &UserLog,
-        reporter: &dyn DiagnosticReporter,
-    ) -> Result<ResolvedProject, ProjectResolutionError> {
-        let mut package_relations = BTreeMap::new();
-        // A written import can be active on several backends. Report its warning once,
+    pub fn resolve_packages(self, backends: &[TargetBackend]) -> PackageResolution {
+        // A written import can be active on several backends. Keep its warning once,
         // while preserving separate occurrences in different conditional imports.
         let mut implicit_aliases = HashSet::new();
         let mut executable_dependencies = HashSet::new();
         let mut experimental_dependencies = HashSet::new();
-        for &backend in backends {
-            if package_relations.contains_key(&backend) {
-                continue;
-            }
-            let mut warnings = Vec::new();
-            let result = pkg_solve::resolve_packages(
-                &self.module_graph,
-                &self.pkg_dirs,
-                self.enable_coverage,
-                backend,
-                &mut warnings,
-            );
-            // Drain warnings even if a later package in this backend failed.
-            for warning in warnings {
-                let first = match &warning {
-                    PackageWarning::ImplicitBlackboxAlias {
-                        importer,
-                        dependency,
-                        span,
-                    } => implicit_aliases.insert((
-                        *importer,
-                        *dependency,
-                        span.as_ref().map(|span| span.bytes.clone()),
-                    )),
-                    PackageWarning::ExecutableDependency {
-                        importer,
-                        dependency,
-                        import_kind,
-                    } => executable_dependencies.insert((*importer, *dependency, *import_kind)),
-                    PackageWarning::ExperimentalDependency {
-                        importer,
-                        dependency,
-                    } => experimental_dependencies.insert((*importer, *dependency)),
-                };
-                if first {
-                    self.report_warning(warning, user_log, reporter)
-                        .map_err(ProjectResolutionError::ReportWarning)?;
+        let mut warnings = Vec::new();
+        let relations = backends
+            .iter()
+            .try_fold(BTreeMap::new(), |mut relations, &backend| {
+                if relations.contains_key(&backend) {
+                    return Ok(relations);
                 }
-            }
-            let relations =
-                result.map_err(|e| ProjectResolutionError::PackageResolutionError(Box::new(e)))?;
-            info!("Package dependency resolution completed successfully");
-            debug!(
-                "Package dependency graph has {} nodes",
-                relations.dep_graph.node_count()
-            );
-            package_relations.insert(backend, relations);
-        }
-        Ok(ResolvedProject {
+                let mut backend_warnings = Vec::new();
+                let result = pkg_solve::resolve_packages(
+                    &self.module_graph,
+                    &self.pkg_dirs,
+                    self.enable_coverage,
+                    backend,
+                    &mut backend_warnings,
+                );
+                // Preserve warnings from a failing backend before returning its error.
+                warnings.extend(
+                    backend_warnings
+                        .into_iter()
+                        .filter(|warning| match warning {
+                            PackageWarning::ImplicitBlackboxAlias {
+                                importer,
+                                dependency,
+                                span,
+                            } => implicit_aliases.insert((
+                                *importer,
+                                *dependency,
+                                span.as_ref().map(|span| span.bytes.clone()),
+                            )),
+                            PackageWarning::ExecutableDependency {
+                                importer,
+                                dependency,
+                                import_kind,
+                            } => executable_dependencies.insert((
+                                *importer,
+                                *dependency,
+                                *import_kind,
+                            )),
+                            PackageWarning::ExperimentalDependency {
+                                importer,
+                                dependency,
+                            } => experimental_dependencies.insert((*importer, *dependency)),
+                        }),
+                );
+                let packages = result
+                    .map_err(|e| ProjectResolutionError::PackageResolutionError(Box::new(e)))?;
+                info!("Package dependency resolution completed successfully");
+                debug!(
+                    "Package dependency graph has {} nodes",
+                    packages.dep_graph.node_count()
+                );
+                relations.insert(backend, packages);
+                Ok(relations)
+            });
+        PackageResolution {
             discovered: self,
-            package_relations,
-        })
-    }
-
-    // TODO: Move output conversion to the caller once project resolution exposes
-    // its domain warnings independently, including warnings collected before failure.
-    fn report_warning(
-        &self,
-        warning: PackageWarning,
-        user_log: &UserLog,
-        reporter: &dyn DiagnosticReporter,
-    ) -> anyhow::Result<()> {
-        match warning {
-            PackageWarning::ImplicitBlackboxAlias {
-                importer,
-                dependency,
-                span,
-            } => {
-                let package = self.pkg_dirs.get_package(importer);
-                let dependency = self.pkg_dirs.get_package(dependency);
-                let module = self.pkg_dirs.module_info(package.module);
-                reporter.report(ManifestWarning {
-                    code: UNUSED_PACKAGE,
-                    path: match self.module_graph.module_source(package.module).source() {
-                        ModuleSourceKind::SingleFile(path) => path.clone(),
-                        _ => package.config_path(),
-                    },
-                    span,
-                    message: format!(
-                        "Blackbox tests implicitly import `{}` as `@{}`. Give `{}` a different alias.",
-                        package.fqn, package.fqn.short_alias_owned(), dependency.fqn
-                    ),
-                    warn_list: format!(
-                        "{}{}",
-                        module.warn_list.as_deref().unwrap_or_default(),
-                        package.raw.warn_list.as_deref().unwrap_or_default()
-                    ),
-                    fix: None,
-                })?;
-            }
-            // These warnings have no compiler diagnostic code or deny-warn policy.
-            PackageWarning::ExecutableDependency {
-                importer,
-                dependency,
-                import_kind,
-            } => {
-                let importer = self.pkg_dirs.get_package(importer);
-                let dependency = self.pkg_dirs.get_package(dependency);
-                let import_field = match import_kind {
-                    TargetKind::Source => "import",
-                    TargetKind::WhiteboxTest => "wbtest-import",
-                    TargetKind::BlackboxTest => "test-import",
-                    _ => unreachable!("only package import fields should reach this warning"),
-                };
-                user_log.warn(format!(
-                    "Package `{}` depends on executable package `{}` via `{}` in package directory \"{}\". \
-This dependency will become an error in a future release. \
-Move reusable APIs into a library package and keep executable packages as entrypoints.",
-                    importer.fqn, dependency.fqn, import_field, importer.root_path.display(),
-                ));
-            }
-            PackageWarning::ExperimentalDependency {
-                importer,
-                dependency,
-            } => {
-                let importer = self.pkg_dirs.get_package(importer);
-                let dependency = &self.pkg_dirs.get_package(dependency).fqn;
-                user_log.warn(format!(
-                    "Package `{}` depends on experimental package `{dependency}`. \
-Set `options(\"allow-experimental-packages\": [\"{dependency}\"])` in the importing package's moon.pkg to acknowledge this dependency.",
-                    importer.fqn,
-                ));
-            }
+            warnings,
+            relations,
         }
-        Ok(())
     }
 
     /// Returns the input/root modules of the project.
@@ -243,27 +200,11 @@ pub struct DiscoveryConfig {
 /// Failures from package discovery or package relationship resolution.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectResolutionError {
-    #[error("Failed to report package warning")]
-    ReportWarning(#[source] anyhow::Error),
-
     #[error("Failed when discovering packages")]
     DiscoverError(#[from] DiscoverError),
 
     #[error("Failed to solve package relationship")]
     PackageResolutionError(#[source] Box<pkg_solve::PackageResolutionError>),
-}
-
-/// Resolve package relationships for the requested backends from synced dependencies.
-#[instrument(skip_all)]
-pub fn prepare_synced_project(
-    cfg: &DiscoveryConfig,
-    synced_dependencies: (ModuleDependencyGraph, DirSyncResult),
-    backends: &[TargetBackend],
-    user_log: &UserLog,
-    reporter: &dyn DiagnosticReporter,
-) -> Result<ResolvedProject, ProjectResolutionError> {
-    discover_synced_project(cfg, synced_dependencies, user_log, reporter)?
-        .resolve_packages(backends, user_log, reporter)
 }
 
 /// Discover packages from already synced dependencies without solving imports.

@@ -148,8 +148,10 @@ pub(super) fn run_doc_rr(
         .preferred_target
         .unwrap_or_default();
     let configuration = build_flags.configuration(target_backend, RunMode::Check)?;
-    let resolution = discovered.resolve_packages(&[configuration.backend], user_log, &diagnostics);
-    let resolved_project = diagnostics.finish(resolution.map_err(Into::into))?;
+    let resolved_project = diagnostics.finish_resolution(
+        discovered.resolve_packages(&[configuration.backend]),
+        user_log,
+    )?;
 
     let mut compile_config = build_flags.compile_config(
         &cli,

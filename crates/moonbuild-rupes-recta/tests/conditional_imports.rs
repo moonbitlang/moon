@@ -26,6 +26,7 @@ use moonbuild_rupes_recta::{
     discover_synced_project,
     metadata::{CheckCommandMap, gen_metadata_json},
     model::{BackendConfig, BuildTarget, TargetKind},
+    pkg_solve::PackageWarning,
     resolve::ProjectResolutionError,
     target_layout::{ArtifactPathResolver, TargetLayout, TargetLayoutMode},
 };
@@ -41,11 +42,8 @@ use moonutil::{
 fn resolve(packages: &[(&str, &str)]) -> (tempfile::TempDir, ResolvedProject) {
     let (dir, discovered) = discover(packages);
     let resolved = discovered
-        .resolve_packages(
-            TargetBackend::all(),
-            &UserLog::new(log::LevelFilter::Error),
-            &IgnoreDiagnostics,
-        )
+        .resolve_packages(TargetBackend::all())
+        .into_result()
         .unwrap();
     (dir, resolved)
 }
@@ -118,7 +116,8 @@ fn test_drivers_select_async_runtime_from_active_imports() {
         &IgnoreDiagnostics,
     )
     .unwrap()
-    .resolve_packages(&[Js, TargetBackend::WasmGC], &log, &IgnoreDiagnostics)
+    .resolve_packages(&[Js, TargetBackend::WasmGC])
+    .into_result()
     .unwrap();
     let target_dir = tempfile::tempdir().unwrap();
     for backend in [BackendConfig::Js, BackendConfig::WasmGc { use_wat: false }] {
@@ -499,41 +498,92 @@ import { "example/conditional/other/app" @app } for "test"
         .pkg_dirs
         .get_package_id_by_name("example/conditional/app")
         .unwrap();
-    // Preserve discovery's path spelling, including Windows verbatim prefixes.
-    let app_root = discovered.pkg_dirs.get_package(app).root_path.clone();
-    let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
-    let warning = std::sync::OnceLock::new();
-    let error = discovered
-        .resolve_packages(&[Js], &log, &|diagnostic| {
-            warning.set(diagnostic).unwrap();
-            Ok(())
-        })
-        .unwrap_err();
-    let ProjectResolutionError::PackageResolutionError(error) = error else {
+    let resolution = discovered.resolve_packages(&[Js]);
+    let [
+        PackageWarning::ImplicitBlackboxAlias {
+            importer,
+            dependency,
+            span: Some(span),
+        },
+        PackageWarning::ExecutableDependency {
+            importer: executable_importer,
+            dependency: executable_dependency,
+            import_kind: TargetKind::Source,
+        },
+        PackageWarning::ExperimentalDependency {
+            importer: experimental_importer,
+            dependency: experimental_dependency,
+        },
+    ] = resolution.warnings()
+    else {
+        panic!("unexpected warnings: {:?}", resolution.warnings());
+    };
+    assert_eq!(*importer, app);
+    assert_eq!(&source[span.bytes.clone()], "@app");
+    let packages = &resolution.discovered().pkg_dirs;
+    assert!(
+        packages
+            .get_package(*importer)
+            .config_path()
+            .ends_with("app/moon.pkg")
+    );
+    assert_eq!(
+        packages.fqn(*dependency).to_string(),
+        "example/conditional/other/app"
+    );
+    assert_eq!(executable_importer, importer);
+    assert_eq!(experimental_importer, importer);
+    assert_eq!(
+        packages.fqn(*executable_dependency).to_string(),
+        "example/conditional/b"
+    );
+    assert_eq!(experimental_dependency, executable_dependency);
+    let ProjectResolutionError::PackageResolutionError(error) =
+        resolution.into_result().unwrap_err()
+    else {
         panic!("expected the conflicting @x imports");
     };
     assert!(error.to_string().contains("same alias 'x'"));
-    let warning = warning.into_inner().unwrap();
-    assert_eq!(warning.code, 29);
-    assert!(warning.path.ends_with("app/moon.pkg"));
-    assert_eq!(&source[warning.span.unwrap().bytes], "@app");
-    // Both unnumbered warnings are delivered even though graph validation failed.
-    let messages = capture.take();
-    assert_eq!(messages.len(), 2);
+}
+
+#[test]
+fn warnings_from_an_earlier_backend_survive_a_later_failure() {
+    let source = r#"#cfg(target = "native")
+import { "example/conditional/other/app" @app } for "test"
+#cfg(target = "js")
+import { "example/conditional/missing" }
+"#;
+    let (dir, discovered) = discover(&[("app", source), ("other/app", "")]);
+    // The returned attempt must retain declarations, without consulting files
+    // or losing the first backend's warning when a later backend fails.
+    dir.close().unwrap();
+    let resolution = discovered.resolve_packages(&[Native, Native, Js]);
+    let [
+        PackageWarning::ImplicitBlackboxAlias {
+            importer,
+            dependency,
+            span: Some(span),
+        },
+    ] = resolution.warnings()
+    else {
+        panic!("unexpected warnings: {:?}", resolution.warnings());
+    };
+    let packages = &resolution.discovered().pkg_dirs;
     assert_eq!(
-        messages[0].message,
-        format!(
-            "Package `example/conditional/app` depends on executable package `example/conditional/b` via `import` in package directory \"{}\". \
-This dependency will become an error in a future release. \
-Move reusable APIs into a library package and keep executable packages as entrypoints.",
-            app_root.display(),
-        )
+        packages.fqn(*importer).to_string(),
+        "example/conditional/app"
     );
     assert_eq!(
-        messages[1].message,
-        "Package `example/conditional/app` depends on experimental package `example/conditional/b`. \
-Set `options(\"allow-experimental-packages\": [\"example/conditional/b\"])` in the importing package's moon.pkg to acknowledge this dependency."
+        packages.fqn(*dependency).to_string(),
+        "example/conditional/other/app"
     );
+    assert_eq!(&source[span.bytes.clone()], "@app");
+    assert!(matches!(
+        resolution.into_result(),
+        Err(ProjectResolutionError::PackageResolutionError(error))
+            if matches!(*error, moonbuild_rupes_recta::pkg_solve::PackageResolutionError::ImportNotFound { ref import, .. }
+                if import == "example/conditional/missing")
+    ));
 }
 
 #[test]
@@ -547,10 +597,10 @@ import { "example/conditional/missing" }
 import { "example/conditional/never" }
 "#,
     )]);
-    let log = UserLog::new(log::LevelFilter::Error);
     let resolved = discovered
         .clone()
-        .resolve_packages(&[Native, Native], &log, &IgnoreDiagnostics)
+        .resolve_packages(&[Native, Native])
+        .into_result()
         .unwrap();
     assert_eq!(
         resolved
@@ -566,7 +616,8 @@ import { "example/conditional/never" }
     for backends in [&[Js][..], &[Native, Js], &[Js, Native]] {
         let error = discovered
             .clone()
-            .resolve_packages(backends, &log, &IgnoreDiagnostics)
+            .resolve_packages(backends)
+            .into_result()
             .unwrap_err();
         assert!(
             matches!(error, ProjectResolutionError::PackageResolutionError(source)
@@ -602,7 +653,6 @@ fn disjoint_conditional_import_cycles_are_valid() {
 
 #[test]
 fn overlapping_conditional_imports_still_report_errors() {
-    let log = UserLog::new(log::LevelFilter::Error);
     for (app, other) in [
         (
             r#"#cfg(target = "native") import { "example/conditional/other" @same, "example/conditional/third" @same }"#,
@@ -617,14 +667,11 @@ fn overlapping_conditional_imports_still_report_errors() {
         assert!(
             discovered
                 .clone()
-                .resolve_packages(&[Native], &log, &IgnoreDiagnostics)
+                .resolve_packages(&[Native])
+                .into_result()
                 .is_err()
         );
-        assert!(
-            discovered
-                .resolve_packages(&[Js], &log, &IgnoreDiagnostics)
-                .is_ok()
-        );
+        assert!(discovered.resolve_packages(&[Js]).into_result().is_ok());
     }
 }
 
@@ -645,11 +692,8 @@ options("overrides": ["example/conditional/implementation"])
         ),
     ]);
     let resolved = discovered
-        .resolve_packages(
-            &[Native, Js],
-            &UserLog::new(log::LevelFilter::Error),
-            &IgnoreDiagnostics,
-        )
+        .resolve_packages(&[Native, Js])
+        .into_result()
         .unwrap();
     let app = target(&resolved, "app", TargetKind::Source);
     let contract = target(&resolved, "contract", TargetKind::Source);

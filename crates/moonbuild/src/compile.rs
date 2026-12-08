@@ -112,9 +112,8 @@ pub(super) fn compile(
 #[cfg(test)]
 mod tests {
     use moonbuild_rupes_recta::{
-        DiscoveryConfig, RunMode,
+        DiscoveryConfig, RunMode, discover_synced_project,
         model::TargetKind,
-        prepare_synced_project,
         target_layout::{ArtifactPathResolver, TargetLayout, TargetLayoutMode},
     };
     use moonutil::{
@@ -147,13 +146,15 @@ mod tests {
         let mut dirs = DirSyncResult::default();
         dirs.insert(module_id, dir.path().to_owned());
         let user_log = UserLog::new(user_log_level(false, true));
-        let resolved = prepare_synced_project(
+        let resolved = discover_synced_project(
             &DiscoveryConfig::default(),
             (modules, dirs),
-            &[TargetBackend::Native],
             &user_log,
             &moonutil::diagnostic::IgnoreDiagnostics,
         )
+        .unwrap()
+        .resolve_packages(&[TargetBackend::Native])
+        .into_result()
         .unwrap();
         let package = resolved
             .pkg_dirs

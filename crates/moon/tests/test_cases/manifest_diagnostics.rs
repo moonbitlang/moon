@@ -153,7 +153,7 @@ fn denied_package_warning_does_not_hide_a_resolution_error() {
             "import { \"test/diagnostics/b\" @x, \"test/diagnostics/c\" @x }\nimport { \"test/diagnostics/other/app\" @app } for \"test\"\n",
         ),
         ("other/app", ""),
-        ("b", ""),
+        ("b", "pkgtype(kind: \"executable\")\nexperimental = true\n"),
         ("c", ""),
     ] {
         let root = dir.join(package);
@@ -196,6 +196,18 @@ fn denied_package_warning_does_not_hide_a_resolution_error() {
         codes.sort_unstable();
         assert_eq!(codes, [29, 4192]);
     }
+
+    // Unnumbered package warnings are also delivered before the resolution error.
+    // Their display remains controlled by the User Log, independently of --deny-warn.
+    moon_cmd(&dir)
+        .args(["build", "--output-json", "--target", "js", "--deny-warn"])
+        .assert()
+        .code(1)
+        .stderr_eq(snapbox::str![[r#"
+Warning: Package `test/diagnostics/app` depends on executable package `test/diagnostics/b` via `import` in package directory "[..]/app". This dependency will become an error in a future release. Move reusable APIs into a library package and keep executable packages as entrypoints.
+Warning: Package `test/diagnostics/app` depends on experimental package `test/diagnostics/b`. Set `options("allow-experimental-packages": ["test/diagnostics/b"])` in the importing package's moon.pkg to acknowledge this dependency.
+
+"#]]);
 
     // Tree's aggregate JSON has no diagnostic array: both messages must survive
     // in its error field even when resolution itself fails.

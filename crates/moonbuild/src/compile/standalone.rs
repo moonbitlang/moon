@@ -103,8 +103,11 @@ pub fn build_standalone_wasm(
         },
     )?;
     let configuration = BuildConfiguration::new(TargetBackend::Wasm, OptLevel::Debug);
-    let resolved =
-        discovered.resolve_packages(&[configuration.backend], &user_log, &IgnoreDiagnostics)?;
+    let resolved = crate::prepare::report_package_resolution(
+        discovered.resolve_packages(&[configuration.backend]),
+        &user_log,
+        &IgnoreDiagnostics,
+    )?;
     let session = BuildSession::new(&dirs.target_dir, false, &user_log)?;
     let mut config = prepare_config(
         &resolved,
