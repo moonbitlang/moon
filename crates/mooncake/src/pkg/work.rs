@@ -27,7 +27,7 @@ use moonutil::{
     constants::{MOON_MOD, MOON_MOD_JSON, MOON_WORK},
     dependency::SourceDependencyInfo,
     manifest::{
-        MoonMod, convert_module_to_mod_json, read_module_manifest, warn_module_manifest,
+        MoonMod, convert_module_to_mod_json, module_manifest_warnings, read_module_manifest,
         write_module_json_to_file,
     },
     module_name::ModuleName,
@@ -168,7 +168,9 @@ fn resolve_workspace_member(path: &Path, user_log: &UserLog) -> anyhow::Result<P
             MOON_MOD_JSON
         )
     })?;
-    warn_module_manifest(&member_dir, format, &module, user_log);
+    for warning in module_manifest_warnings(&member_dir, format, &module) {
+        user_log.warn(warning.to_string());
+    }
     Ok(member_dir)
 }
 
@@ -206,7 +208,9 @@ fn workspace_roots(
 
     for member_dir in member_dirs {
         let (format, module) = read_module_manifest(member_dir, false)?;
-        warn_module_manifest(member_dir, format, &module, user_log);
+        for warning in module_manifest_warnings(member_dir, format, &module) {
+            user_log.warn(warning.to_string());
+        }
         let module = Arc::new(module);
         let source = ModuleSource::from_local_module(&module, member_dir)?;
         roots.insert(ResolvedModule::new(source, module));
@@ -301,4 +305,52 @@ fn sync_source_dependency(
 
     dep.set_version(version);
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_readers_report_notices_before_a_later_member_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member");
+        std::fs::create_dir(&member).unwrap();
+        std::fs::write(
+            member.join(MOON_MOD),
+            "name = \"test/member\"\noptions(\"--moonbit-unstable-prebuild\": \"build.js\")\n",
+        )
+        .unwrap();
+        let members = [member, root.path().join("missing")];
+
+        for level in [log::LevelFilter::Warn, log::LevelFilter::Error] {
+            let (user_log, capture) = UserLog::captured(level);
+            // Init/use and sync have separate loading paths. Both report the
+            // first member's notice even though the next member cannot be read.
+            for error in [
+                init_workspace(root.path(), &members, true, &user_log).unwrap_err(),
+                workspace_roots(&members, &user_log).unwrap_err(),
+            ] {
+                assert!(format!("{error:#}").contains("missing"), "{error:#}");
+            }
+            let entries = capture.take();
+            let expected = if level == log::LevelFilter::Warn {
+                2
+            } else {
+                0
+            };
+            assert_eq!(entries.len(), expected);
+            for entry in entries {
+                assert!(matches!(
+                    entry.level,
+                    moonutil::user_log::UserLogEntryLevel::Warning
+                ));
+                assert_eq!(
+                    entry.message,
+                    "Legacy stdin JSON for prebuild script `build.js` in module `test/member` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead."
+                );
+            }
+            assert!(!root.path().join(MOON_WORK).exists());
+        }
+    }
 }

@@ -86,6 +86,7 @@ pub(super) fn prepare(
             false,
             verbose,
             Some(&output.manifest_sources),
+            user_log,
         )?)
     } else {
         None

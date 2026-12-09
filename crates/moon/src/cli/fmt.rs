@@ -26,6 +26,7 @@ use moonbuild_rupes_recta::fmt::{
 };
 use moonutil::{
     command_output::CommandOutput, diagnostic::DiagnosticReporter, path_normalizer::PathNormalizer,
+    project::PackageDirs,
 };
 
 use super::selection::select_fmt_packages;
@@ -65,28 +66,59 @@ pub(super) fn run_fmt(
     cmd: FmtSubcommand,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
-    run_fmt_with_reporter(
+    run_fmt_impl(
         cli,
-        cmd,
+        FmtConfig {
+            check_only: cmd.check,
+            warn_only: cmd.warn,
+            extra_args: cmd.args,
+        },
+        &cmd.path,
         output,
         &ManifestDiagnostics::rendered(output, None),
+        FmtInvocation::Command,
     )
 }
 
-pub(super) fn run_fmt_with_reporter(
+/// Check owns project selection and manifest diagnostics. Its preliminary
+/// formatting pass only reports formatter results, using the same output owner.
+pub(super) fn check_formatting(
     cli: &UniversalFlags,
-    cmd: FmtSubcommand,
+    paths: &[PathBuf],
+    dirs: &PackageDirs,
     output: &CommandOutput,
     reporter: &ManifestDiagnostics<'_>,
 ) -> anyhow::Result<i32> {
+    run_fmt_impl(
+        cli,
+        FmtConfig {
+            check_only: false,
+            warn_only: true,
+            extra_args: Vec::new(),
+        },
+        paths,
+        output,
+        reporter,
+        FmtInvocation::Check(dirs),
+    )
+}
+
+enum FmtInvocation<'a> {
+    Command,
+    Check(&'a PackageDirs),
+}
+
+fn run_fmt_impl(
+    cli: &UniversalFlags,
+    fmt_config: FmtConfig,
+    paths: &[PathBuf],
+    output: &CommandOutput,
+    reporter: &ManifestDiagnostics<'_>,
+    invocation: FmtInvocation<'_>,
+) -> anyhow::Result<i32> {
     let user_log = output.user_log();
-    let fmt_config = FmtConfig {
-        check_only: cmd.check,
-        warn_only: cmd.warn,
-        extra_args: cmd.args.clone(),
-    };
-    let (scripts, package_paths): (Vec<_>, Vec<_>) = cmd
-        .path
+    let report_notices = matches!(invocation, FmtInvocation::Command);
+    let (scripts, package_paths): (Vec<_>, Vec<_>) = paths
         .iter()
         .partition(|path| path.extension().is_some_and(|ext| ext == "mbtx"));
     let script_dry_run_root = (cli.dry_run && !scripts.is_empty())
@@ -120,18 +152,26 @@ pub(super) fn run_fmt_with_reporter(
             )
         });
         plans.push((
-            script.package_dirs,
+            script.package_dirs.source_dir,
+            script.package_dirs.target_dir,
             BuildInput::new(execution_plan, None),
             normalizer,
         ));
     }
 
-    if cmd.path.is_empty() || !package_paths.is_empty() {
-        let dirs = cli
-            .source_tgt_dir
-            .query(cli.workspace_env.clone())?
-            .select(user_log)?
-            .package_dirs()?;
+    if paths.is_empty() || !package_paths.is_empty() {
+        let selected_dirs;
+        let dirs = match invocation {
+            FmtInvocation::Command => {
+                selected_dirs = cli
+                    .source_tgt_dir
+                    .query(cli.workspace_env.clone())?
+                    .select(user_log)?
+                    .package_dirs()?;
+                &selected_dirs
+            }
+            FmtInvocation::Check(dirs) => dirs,
+        };
         let mut warnings = Vec::new();
         let discovery = moonbuild_rupes_recta::discover::discover_for_fmt(
             &dirs.source_dir,
@@ -140,13 +180,25 @@ pub(super) fn run_fmt_with_reporter(
             &mut warnings,
         )
         .context("Failed to discover project for formatting");
-        let discovery = moonbuild::prepare::report_discovery_warnings(warnings, user_log, reporter)
-            .and(discovery);
-        let resolved = reporter.finish(discovery)?;
-        let selected_packages = select_fmt_packages(&resolved, &package_paths, user_log)?
-            .into_iter()
-            .map(|(_, pkg_id)| pkg_id)
-            .collect::<Vec<_>>();
+        let resolved = if report_notices {
+            let discovery =
+                moonbuild::prepare::report_discovery_warnings(warnings, user_log, reporter)
+                    .and(discovery);
+            reporter.finish(discovery)?
+        } else {
+            discovery?
+        };
+        let selected_packages = select_fmt_packages(&resolved, &package_paths, |path| {
+            if report_notices {
+                user_log.info(format!(
+                    "skipping path `{}` because it is not a package in the current work context.",
+                    path.display()
+                ));
+            }
+        })?
+        .into_iter()
+        .map(|(_, pkg_id)| pkg_id)
+        .collect::<Vec<_>>();
 
         if package_paths.is_empty() || !selected_packages.is_empty() {
             let mut migrations = Vec::new();
@@ -158,47 +210,55 @@ pub(super) fn run_fmt_with_reporter(
                 &dirs.project_manifest,
                 &mut migrations,
             );
-            for migration in migrations {
-                user_log.warn(match migration {
-                    FmtMigration::Module { root } => format!(
-                        "Migrating to moon.mod at module root '{}', deprecated moon.mod.json is removed.",
-                        root.display()
-                    ),
-                    FmtMigration::Package { package } => format!(
-                        "Migrating to moon.pkg in package '{package}', deprecated moon.pkg.json is removed."
-                    ),
-                });
+            if report_notices {
+                for migration in migrations {
+                    let message = match migration {
+                        FmtMigration::Module { root } => format!(
+                            "Migrating to moon.mod at module root '{}', deprecated moon.mod.json is removed.",
+                            root.display()
+                        ),
+                        FmtMigration::Package { package } => format!(
+                            "Migrating to moon.pkg in package '{package}', deprecated moon.pkg.json is removed."
+                        ),
+                    };
+                    user_log.warn(message);
+                }
             }
             let execution_plan = execution_plan?;
-            plans.push((dirs, BuildInput::new(execution_plan, None), None));
+            plans.push((
+                dirs.source_dir.clone(),
+                dirs.target_dir.clone(),
+                BuildInput::new(execution_plan, None),
+                None,
+            ));
         }
     }
 
-    for (dirs, build_input, normalizer) in plans {
+    for (source_dir, target_dir, build_input, normalizer) in plans {
         if cli.dry_run {
             output.write_result(|writer| {
                 if let Some(normalizer) = &normalizer {
                     crate::dry_run::write_dry_run_with_normalizer(
                         writer,
                         &build_input,
-                        &dirs.source_dir,
+                        &source_dir,
                         normalizer,
                     )
                 } else {
-                    crate::dry_run::write_dry_run(writer, &build_input, &dirs.source_dir)
+                    crate::dry_run::write_dry_run(writer, &build_input, &source_dir)
                 }
             })?;
             continue;
         }
-        std::fs::create_dir_all(&dirs.target_dir)?;
-        let session = moonbuild::compile::BuildSession::new(&dirs.target_dir, false, user_log)?;
+        std::fs::create_dir_all(&target_dir)?;
+        let session = moonbuild::compile::BuildSession::new(&target_dir, false, user_log)?;
         let res = session.execute(
             &BuildConfig::default(),
             build_input,
             &[],
             moonbuild::compile::MetadataOutput::Compiler,
         )?;
-        res.print_info(cli.quiet, "formatting")?;
+        res.print_info(cli.quiet || !report_notices, "formatting")?;
     }
     Ok(0)
 }
