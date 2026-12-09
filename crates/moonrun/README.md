@@ -20,22 +20,15 @@ from the workspace root.
 | Implementation | Command |
 | --- | --- |
 | Upstream V8 (default) | `cargo build --locked -p moonrun` |
-| Trimmed V8 | `cargo build --locked --config .cargo/v8-trimmed.toml -p moonrun` |
+| Trimmed V8 152 preview | Set `RUSTY_V8_ARCHIVE` as described below, then run `cargo build --locked --target-dir target/v8-trimmed-152 -p moonrun` |
 | Wasmtime | `cargo build --locked -p moonrun --no-default-features --features wasmtime` |
 
-Both V8 builds use the same rusty_v8 adapter. The opt-in Cargo configuration
-selects the trimmed archive and Rust bindings from the [Moonrun V8 release](https://github.com/moonbitlang/v8-custom-builds/releases/tag/v137.3.0).
-It supports Linux GNU x86_64 and arm64, macOS arm64, and Windows x86_64 MSVC.
-The trimmed binary is built under `target/v8-trimmed/`, so both V8 builds
-can coexist in one checkout. If you override `CARGO_TARGET_DIR` or `--target-dir`,
-give each distribution its own directory. rusty_v8 stages both libraries under the same name.
-Pass the same `--config` option to `cargo test` to test that build.
-Trimmed V8 takes the place of the retired `wee8` feature.
-
-For an offline trimmed build, download the target's compressed archive and
-matching `src_binding_release_<target>.rs`, verify both against the release's
-`SHA256SUMS`, and set `RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH` to
-their absolute paths when running the trimmed build command.
+Both V8 builds use the same rusty_v8 adapter. For the 152 preview, download
+your target's artifact from a successful [v152 build](https://github.com/moonbitlang/v8-custom-builds/actions/workflows/build.yml?query=branch%3Av152).
+Verify the compressed library against the artifact's `SHA256SUMS` and set
+`RUSTY_V8_ARCHIVE` to its absolute path. The build uses the target bindings
+included in the pinned `v8` crate. Use the same environment and target
+directory for `cargo test` so it exercises the same library.
 
 Enabling both engine features selects V8. Both engines use the same Moonrun
 Host Domains for async operations, filesystem and environment access, SQLite,

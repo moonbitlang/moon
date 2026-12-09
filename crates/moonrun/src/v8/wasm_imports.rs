@@ -28,9 +28,9 @@ use crate::wasm_imports::{
 };
 use std::{any::Any, convert::Infallible, rc::Rc};
 
-pub(super) struct Registry<'a, 's, T> {
+pub(super) struct Registry<'a, 's, 'i, T> {
     pub(super) object: v8::Local<'s, v8::Object>,
-    pub(super) scope: &'a mut v8::HandleScope<'s>,
+    pub(super) scope: &'a mut v8::PinScope<'s, 'i>,
     pub(super) data: Rc<T>,
     pub(super) memory: Rc<V8MemoryBinding>,
     pub(super) termination: crate::run_termination::TerminationRequest,
@@ -48,7 +48,7 @@ struct Binding<T, F> {
     name: &'static str,
 }
 
-impl<T: 'static> ImportRegistry<T> for Registry<'_, '_, T> {
+impl<T: 'static> ImportRegistry<T> for Registry<'_, '_, '_, T> {
     type Error = Infallible;
 
     fn func_wrap<P: WasmParams, R: WasmResult, F: HostFunction<T, P, R>>(
@@ -89,14 +89,14 @@ impl<T: 'static> ImportRegistry<T> for Registry<'_, '_, T> {
     }
 }
 
-pub(super) struct Context<'a, 's, T> {
-    pub(super) scope: &'a mut v8::HandleScope<'s>,
+pub(super) struct Context<'a, 's, 'i, T> {
+    pub(super) scope: &'a mut v8::PinScope<'s, 'i>,
     pub(super) values: &'a super::values::State,
     data: &'a T,
     memory: &'a V8MemoryBinding,
     termination: &'a crate::run_termination::TerminationRequest,
 }
-impl<'s, T> CallContext<'s, T> for Context<'_, 's, T> {
+impl<'s, T> CallContext<'s, T> for Context<'_, 's, '_, T> {
     fn with_data(&self, operation: &mut dyn FnMut(&T)) {
         operation(self.data);
     }
@@ -114,7 +114,7 @@ impl<'s, T> CallContext<'s, T> for Context<'_, 's, T> {
     }
 }
 fn invoke<'s, T, P: WasmParams, R: WasmResult, F: HostFunction<T, P, R>>(
-    scope: &mut v8::HandleScope<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut ret: v8::ReturnValue,
 ) {

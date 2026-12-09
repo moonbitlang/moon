@@ -45,7 +45,7 @@ fn run_context<'s>(args: &v8::FunctionCallbackArguments<'s>) -> &'s context::V8R
 }
 
 fn print_char(
-    scope: &mut v8::HandleScope,
+    scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut ret: v8::ReturnValue,
 ) {
@@ -71,7 +71,7 @@ fn print_char(
 }
 
 fn console_log(
-    scope: &mut v8::HandleScope,
+    scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut _ret: v8::ReturnValue,
 ) {
@@ -90,7 +90,7 @@ fn console_log(
 /// after instantiation. Callers do not need to know which imports are Rust
 /// callbacks or V8-native values.
 pub(super) fn install<'s>(
-    scope: &mut v8::HandleScope<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
     wasm_file_name: &str,
     args: &[String],
     runtime: crate::runtime::Runtime,

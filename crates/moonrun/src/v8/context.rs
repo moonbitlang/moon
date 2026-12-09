@@ -42,7 +42,7 @@ pub(crate) enum ValueImportError {
 /// A callback can allocate V8 values while executing Rust. External termination
 /// must wait until those conversions and any Guest Memory borrows have ended.
 pub(super) fn enter_host_call(
-    scope: &mut v8::HandleScope,
+    scope: &mut v8::PinScope,
 ) -> Result<Option<crate::run_termination::InterruptSuspension>, ()> {
     let Some(request) = scope.get_slot::<TerminationRequest>().cloned() else {
         return Ok(None);
@@ -61,10 +61,10 @@ pub(super) fn enter_host_call(
 /// Complete one synchronous V8 callback. The operation returns ordinary Rust
 /// results; only this adapter translates an operation error into a JS exception.
 pub(crate) fn value_import<'s>(
-    scope: &mut v8::HandleScope<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
     mut ret: v8::ReturnValue,
     operation: impl FnOnce(
-        &mut v8::HandleScope<'s>,
+        &mut v8::PinScope<'s, '_>,
     ) -> Result<v8::Local<'s, v8::Value>, ValueImportError>,
 ) {
     let Ok(_termination) = enter_host_call(scope) else {
@@ -89,7 +89,7 @@ pub(crate) fn value_import<'s>(
 }
 
 pub(crate) fn wasm_constructor<'s>(
-    scope: &mut v8::HandleScope<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
     name: &str,
 ) -> anyhow::Result<v8::Local<'s, v8::Function>> {
     use super::builder::ScopeExt;
@@ -131,7 +131,7 @@ impl V8MemoryBinding {
 
     pub(crate) fn bind(
         &self,
-        scope: &mut v8::HandleScope,
+        scope: &mut v8::PinScope,
         memory: v8::Local<v8::WasmMemoryObject>,
     ) -> Result<(), V8ImportError> {
         self.memory
@@ -143,7 +143,7 @@ impl V8MemoryBinding {
     /// proceed when no binding is available. No V8 call may occur in `f`.
     pub(crate) fn with_memory_access<T>(
         &self,
-        scope: &mut v8::HandleScope,
+        scope: &mut v8::PinScope,
         f: impl FnOnce(Result<&mut [u8], V8ImportError>) -> T,
     ) -> T {
         let memory_object = match self.memory_object(scope) {
@@ -163,7 +163,7 @@ impl V8MemoryBinding {
 
     fn memory_object<'s>(
         &self,
-        scope: &mut v8::HandleScope<'s>,
+        scope: &mut v8::PinScope<'s, '_>,
     ) -> Result<v8::Local<'s, v8::WasmMemoryObject>, V8ImportError> {
         self.memory
             .get()
@@ -230,7 +230,7 @@ pub(crate) fn decode_wasm_u64(value: v8::Local<v8::Value>) -> Option<u64> {
 
 pub(crate) fn register_func<'s, T>(
     obj: v8::Local<'s, v8::Object>,
-    scope: &mut v8::HandleScope<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
     name: &str,
     callback: impl v8::MapFnTo<v8::FunctionCallback>,
     context: *const T,
@@ -251,7 +251,7 @@ mod tests {
     fn wasm_u64_decoder_preserves_all_i64_bit_patterns() {
         crate::v8::initialize(&crate::engine::EngineConfig::default()).unwrap();
         let isolate = &mut v8::Isolate::new(Default::default());
-        let scope = &mut v8::HandleScope::new(isolate);
+        v8::scope!(let scope, isolate);
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
 

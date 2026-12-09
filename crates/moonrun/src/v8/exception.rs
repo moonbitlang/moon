@@ -23,7 +23,7 @@ use super::builder::ObjectExt;
 use super::context::{callback_context, wasm_constructor};
 use anyhow::Context;
 use std::any::Any;
-use v8::{FunctionCallbackArguments, HandleScope, Local};
+use v8::{FunctionCallbackArguments, Local, PinScope};
 
 struct ExceptionImports {
     constructor: v8::Global<v8::Function>,
@@ -31,7 +31,7 @@ struct ExceptionImports {
 }
 
 fn throw<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     args: FunctionCallbackArguments<'s>,
     _ret: v8::ReturnValue,
 ) {
@@ -56,7 +56,7 @@ fn throw<'s>(
 }
 
 pub(super) fn install<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     imports: Local<'s, v8::Object>,
     retained: &mut Vec<Box<dyn Any>>,
 ) -> anyhow::Result<()> {

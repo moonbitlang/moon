@@ -130,7 +130,7 @@ globset = "0.4"
 time = { version = "0.3.47", features = ["formatting"] }
 vergen = { version = "8.0.0", features = ["build", "git", "gitcl"] }
 # Both V8 distributions must publish matching archives before this version advances.
-v8 = "=137.3.0"
+v8 = "=152.2.0"
 wasmtime = { version = "48.0.7", default-features = false, features = [
     "anyhow",
     "runtime",

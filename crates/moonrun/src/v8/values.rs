@@ -33,7 +33,7 @@ use anyhow::Context;
 use std::cell::{Cell, RefCell};
 #[cfg(test)]
 use v8::FunctionCallbackArguments;
-use v8::{HandleScope, Local, Value};
+use v8::{Local, PinScope, Value};
 // The type object retains an allocation template. Each instance retains that
 // type as its unforgeable brand, so an abandoned callback does not invalidate
 // an instance still reachable from Wasm. Payload and position are direct fields.
@@ -46,7 +46,7 @@ const HANDLE_FIELDS: usize = 3;
 struct HandleType<'s>(Local<'s, v8::Object>);
 
 impl<'s> HandleType<'s> {
-    fn new(scope: &mut HandleScope<'s>) -> anyhow::Result<Self> {
+    fn new(scope: &mut PinScope<'s, '_>) -> anyhow::Result<Self> {
         let instance = v8::ObjectTemplate::new(scope);
         instance.set_internal_field_count(HANDLE_FIELDS);
         let template = v8::ObjectTemplate::new(scope);
@@ -63,7 +63,7 @@ struct Handle<'s>(Local<'s, v8::Object>);
 
 impl<'s> Handle<'s> {
     fn new(
-        scope: &mut HandleScope<'s>,
+        scope: &mut PinScope<'s, '_>,
         kind: Local<'s, Value>,
         payload: Local<'s, Value>,
     ) -> Result<Self, ValueImportError> {
@@ -83,7 +83,7 @@ impl<'s> Handle<'s> {
     }
 
     fn from_value(
-        scope: &mut HandleScope<'s>,
+        scope: &mut PinScope<'s, '_>,
         value: Local<'s, Value>,
         kind: Local<'s, Value>,
     ) -> Result<Self, ValueImportError> {
@@ -99,7 +99,7 @@ impl<'s> Handle<'s> {
         Ok(Self(object))
     }
 
-    fn payload(&self, scope: &mut HandleScope<'s>) -> Local<'s, Value> {
+    fn payload(&self, scope: &mut PinScope<'s, '_>) -> Local<'s, Value> {
         Local::try_from(
             self.0
                 .get_internal_field(scope, HANDLE_PAYLOAD)
@@ -110,7 +110,7 @@ impl<'s> Handle<'s> {
 
     // The private field stores an integer as a V8 Number. Supported string and
     // array sizes are exactly representable, so this conversion is lossless.
-    fn position(&self, scope: &mut HandleScope<'s>) -> usize {
+    fn position(&self, scope: &mut PinScope<'s, '_>) -> usize {
         Local::<v8::Number>::try_from(
             self.0
                 .get_internal_field(scope, HANDLE_POSITION)
@@ -120,7 +120,7 @@ impl<'s> Handle<'s> {
         .value() as usize
     }
 
-    fn set_position(&self, scope: &mut HandleScope<'s>, position: usize) {
+    fn set_position(&self, scope: &mut PinScope<'s, '_>, position: usize) {
         let position = v8::Number::new(scope, position as f64);
         self.0.set_internal_field(HANDLE_POSITION, position.into());
     }
@@ -136,7 +136,7 @@ struct Builder<'s> {
 
 impl<'s> Builder<'s> {
     fn from_value(
-        scope: &mut HandleScope<'s>,
+        scope: &mut PinScope<'s, '_>,
         value: Local<'s, Value>,
         kind: Local<'s, Value>,
     ) -> Result<Self, ValueImportError> {
@@ -153,7 +153,7 @@ impl<'s> Builder<'s> {
 
     fn append(
         &mut self,
-        scope: &mut HandleScope<'s>,
+        scope: &mut PinScope<'s, '_>,
         bytes: &[u8],
     ) -> Result<(), ValueImportError> {
         let used = self
@@ -202,7 +202,7 @@ struct Reader<'s> {
 
 impl<'s> Reader<'s> {
     fn from_value(
-        scope: &mut HandleScope<'s>,
+        scope: &mut PinScope<'s, '_>,
         value: Local<'s, Value>,
         kind: Local<'s, Value>,
     ) -> Result<Self, ValueImportError> {
@@ -216,7 +216,7 @@ impl<'s> Reader<'s> {
         })
     }
 
-    fn read_code_unit(&mut self, scope: &mut HandleScope<'s>) -> Result<i32, ValueImportError> {
+    fn read_code_unit(&mut self, scope: &mut PinScope<'s, '_>) -> Result<i32, ValueImportError> {
         let string =
             Local::<v8::String>::try_from(self.source).map_err(|_| Type("Expected a string"))?;
         if self.position >= string.length() {
@@ -236,7 +236,7 @@ impl<'s> Reader<'s> {
 
     fn read_element(
         &mut self,
-        scope: &mut HandleScope<'s>,
+        scope: &mut PinScope<'s, '_>,
         end: Local<'s, Value>,
     ) -> Result<Local<'s, Value>, ValueImportError> {
         // Re-read the live source on each call, preserving mutations after the
@@ -270,7 +270,7 @@ pub(super) struct State {
     finalizers: RefCell<Vec<v8::Weak<v8::Object>>>,
 }
 impl State {
-    pub(super) fn new(scope: &mut HandleScope) -> anyhow::Result<Self> {
+    pub(super) fn new(scope: &mut PinScope) -> anyhow::Result<Self> {
         let mut brand = || {
             let kind = HandleType::new(scope)?;
             Ok::<_, anyhow::Error>(v8::Global::new(scope, kind.0))
@@ -287,7 +287,7 @@ impl State {
     }
     fn opaque<'s, T: 'static>(
         &self,
-        scope: &mut HandleScope<'s>,
+        scope: &mut PinScope<'s, '_>,
         kind: Local<'s, Value>,
         payload: T,
     ) -> ImportResult<Ref<'s>> {
@@ -303,13 +303,13 @@ impl State {
         Ok(Some(ExternRef::V8(handle.0.into())))
     }
 }
-fn local<'s>(scope: &mut HandleScope<'s>, value: &Ref<'s>) -> Local<'s, Value> {
+fn local<'s>(scope: &mut PinScope<'s, '_>, value: &Ref<'s>) -> Local<'s, Value> {
     match value {
         Some(ExternRef::V8(value)) => *value,
         None => v8::null(scope).into(),
     }
 }
-impl<'s, T> Values<'s> for super::wasm_imports::Context<'_, 's, T> {
+impl<'s, T> Values<'s> for super::wasm_imports::Context<'_, 's, '_, T> {
     fn string(&mut self, value: &Ref<'s>) -> ImportResult<String> {
         let value = local(self.scope, value);
         Ok(value.to_rust_string_lossy(self.scope))
@@ -486,13 +486,13 @@ mod tests {
         }
         crate::v8::initialize(&crate::EngineConfig::default()).unwrap();
         let isolate = &mut v8::Isolate::new(Default::default());
-        let scope = &mut HandleScope::new(isolate);
+        v8::scope!(let scope, isolate);
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
         let state = State::new(scope).unwrap();
         let drops = std::rc::Rc::new(Cell::new(0));
         {
-            let scope = &mut HandleScope::new(scope);
+            v8::scope!(let scope, scope);
             let kind = Local::new(scope, &state.instant);
             state
                 .opaque(scope, kind.into(), DropCount(std::rc::Rc::clone(&drops)))
@@ -520,7 +520,7 @@ mod tests {
     fn builders_and_readers_survive_gc_when_only_wasm_retains_them() {
         crate::v8::initialize(&crate::EngineConfig::default()).unwrap();
         let isolate = &mut v8::Isolate::new(Default::default());
-        let scope = &mut HandleScope::new(isolate);
+        v8::scope!(let scope, isolate);
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
         let imports = v8::Object::new(scope);
@@ -540,7 +540,7 @@ mod tests {
         test.set_func(
             scope,
             "collect",
-            |scope: &mut HandleScope, _: FunctionCallbackArguments, _: v8::ReturnValue| {
+            |scope: &mut PinScope, _: FunctionCallbackArguments, _: v8::ReturnValue| {
                 scope.low_memory_notification();
             },
         );

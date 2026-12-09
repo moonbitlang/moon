@@ -24,10 +24,10 @@ use super::context::{ValueImportError, value_import, wasm_constructor};
 use ValueImportError::{Range, Type, V8};
 use anyhow::Context;
 use std::cell::Cell;
-use v8::{FunctionCallbackArguments, HandleScope, Local, Value};
+use v8::{FunctionCallbackArguments, Local, PinScope, Value};
 
 pub(crate) fn new_bytes<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     bytes: Vec<u8>,
 ) -> Result<Local<'s, Value>, ValueImportError> {
     let length = bytes.len();
@@ -54,10 +54,7 @@ struct ByteView {
 }
 
 impl ByteView {
-    fn new(
-        scope: &mut HandleScope,
-        array: Local<v8::Uint8Array>,
-    ) -> Result<Self, ValueImportError> {
+    fn new(scope: &mut PinScope, array: Local<v8::Uint8Array>) -> Result<Self, ValueImportError> {
         let buffer = array.buffer(scope).ok_or(V8)?;
         if buffer.was_detached() {
             return Err(Type("Cannot operate on a detached ArrayBuffer"));
@@ -98,7 +95,7 @@ fn relative_index(index: f64, length: usize) -> usize {
 }
 
 fn bytes_from_memory<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     args: FunctionCallbackArguments<'s>,
     ret: v8::ReturnValue,
 ) {
@@ -117,7 +114,7 @@ fn bytes_from_memory<'s>(
 }
 
 fn bytes_new<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     args: FunctionCallbackArguments<'s>,
     ret: v8::ReturnValue,
 ) {
@@ -135,7 +132,7 @@ fn bytes_new<'s>(
 }
 
 fn bytes_get<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     args: FunctionCallbackArguments<'s>,
     ret: v8::ReturnValue,
 ) {
@@ -146,7 +143,7 @@ fn bytes_get<'s>(
 }
 
 fn bytes_set<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     args: FunctionCallbackArguments<'s>,
     ret: v8::ReturnValue,
 ) {
@@ -159,7 +156,7 @@ fn bytes_set<'s>(
 }
 
 fn bytes_copy<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     args: FunctionCallbackArguments<'s>,
     ret: v8::ReturnValue,
 ) {
@@ -198,7 +195,7 @@ fn bytes_copy<'s>(
 }
 
 fn bytes_fill<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     args: FunctionCallbackArguments<'s>,
     ret: v8::ReturnValue,
 ) {
@@ -218,7 +215,7 @@ fn bytes_fill<'s>(
 }
 
 fn bytes_length<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     args: FunctionCallbackArguments<'s>,
     ret: v8::ReturnValue,
 ) {
@@ -229,7 +226,7 @@ fn bytes_length<'s>(
 }
 
 fn bytes_equals<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     args: FunctionCallbackArguments<'s>,
     ret: v8::ReturnValue,
 ) {
@@ -251,7 +248,7 @@ fn bytes_equals<'s>(
 }
 
 fn bytes_as_string<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     args: FunctionCallbackArguments<'s>,
     ret: v8::ReturnValue,
 ) {
@@ -276,7 +273,7 @@ fn bytes_as_string<'s>(
 }
 
 pub(super) fn install<'s>(
-    scope: &mut HandleScope<'s>,
+    scope: &mut PinScope<'s, '_>,
     bytes: Local<'s, v8::Object>,
 ) -> anyhow::Result<()> {
     let memory_constructor = wasm_constructor(scope, "Memory")?;
@@ -311,7 +308,7 @@ mod tests {
     fn byte_copy_respects_view_offsets_and_empty_buffers() {
         crate::v8::initialize(&crate::EngineConfig::default()).unwrap();
         let isolate = &mut v8::Isolate::new(Default::default());
-        let scope = &mut HandleScope::new(isolate);
+        v8::scope!(let scope, isolate);
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
         let copy = v8::Function::new(scope, bytes_copy).unwrap();

@@ -24,7 +24,7 @@ use std::{any::Any, rc::Rc};
 
 pub(super) fn init_env<'s>(
     obj: v8::Local<'s, v8::Object>,
-    scope: &mut v8::HandleScope<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
     wasm_file_name: &str,
     args: &[String],
     run_context: &V8RunContext,

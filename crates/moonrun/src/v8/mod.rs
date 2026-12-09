@@ -56,7 +56,7 @@ enum CallOutcome<'s> {
 }
 
 fn classify_exception<'s>(
-    scope: &mut v8::HandleScope<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
     exception: v8::Local<'s, v8::Value>,
     classifier: ExceptionClassifier<'s, '_>,
 ) -> anyhow::Result<BackendCallOutcome> {
@@ -80,7 +80,7 @@ fn classify_exception<'s>(
 }
 
 fn format_exception(
-    scope: &mut v8::HandleScope,
+    scope: &mut v8::PinScope,
     exception: v8::Local<v8::Value>,
     classifier: ExceptionClassifier<'_, '_>,
 ) -> anyhow::Result<String> {
@@ -153,12 +153,12 @@ fn parse_stack_line(line: &str) -> DiagnosticLine {
 }
 
 fn invoke<'s>(
-    scope: &mut v8::HandleScope<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
     termination_request: &TerminationRequest,
     classifier: ExceptionClassifier<'s, '_>,
-    call: impl FnOnce(&mut v8::HandleScope<'s>) -> Option<v8::Local<'s, v8::Value>>,
+    call: impl FnOnce(&mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>>,
 ) -> anyhow::Result<CallOutcome<'s>> {
-    let scope = &mut v8::TryCatch::new(scope);
+    v8::tc_scope!(let scope, scope);
     let handle = scope.thread_safe_handle();
     let interrupt = termination_request.bind_interrupt(move || {
         handle.terminate_execution();
@@ -186,7 +186,7 @@ fn invoke<'s>(
 }
 
 fn call_export<'s>(
-    scope: &mut v8::HandleScope<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
     function: v8::Local<'s, v8::Function>,
     arguments: &[v8::Local<'s, v8::Value>],
     termination_request: &TerminationRequest,
@@ -203,7 +203,7 @@ fn call_export<'s>(
 }
 
 fn exported_function<'s>(
-    scope: &mut v8::HandleScope<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
     exports: v8::Local<'s, v8::Object>,
     name: &str,
 ) -> anyhow::Result<Option<v8::Local<'s, v8::Function>>> {
@@ -307,10 +307,10 @@ pub(crate) fn compile(config: &EngineConfig, bytes: &[u8]) -> anyhow::Result<Com
     initialize(config)?;
 
     let isolate = &mut v8::Isolate::new(Default::default());
-    let scope = &mut v8::HandleScope::new(isolate);
+    v8::scope!(let scope, isolate);
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
-    let scope = &mut v8::TryCatch::new(scope);
+    v8::tc_scope!(let scope, scope);
 
     // rusty_v8 does not expose V8's compile-time-import options through
     // WasmModuleObject::compile. Invoke the JavaScript constructor through the
@@ -382,7 +382,7 @@ pub(crate) fn run(
     if termination.is_connected() {
         isolate.set_slot(termination.clone());
     }
-    let scope = &mut v8::HandleScope::new(isolate);
+    v8::scope!(let scope, isolate);
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
 

@@ -61,7 +61,7 @@ impl std::fmt::Display for AdapterError {
 
 pub(super) fn init_env<'s>(
     obj: v8::Local<'s, v8::Object>,
-    scope: &mut v8::HandleScope<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
     memory_sanitizer: &MemorySanitizer,
     dtors: &mut Vec<Box<dyn Any>>,
 ) {
@@ -89,7 +89,7 @@ pub(super) fn init_env<'s>(
 
 fn register_func<'s>(
     obj: v8::Local<'s, v8::Object>,
-    scope: &mut v8::HandleScope<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
     name: &str,
     callback: impl v8::MapFnTo<v8::FunctionCallback>,
     context_ptr: *const V8MemorySanitizerContext,
@@ -103,7 +103,7 @@ fn register_func<'s>(
 }
 
 fn register_object_alloc(
-    scope: &mut v8::HandleScope,
+    scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut ret: v8::ReturnValue,
 ) {
@@ -125,7 +125,7 @@ fn register_object_alloc(
 }
 
 fn register_object_free(
-    scope: &mut v8::HandleScope,
+    scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut ret: v8::ReturnValue,
 ) {
@@ -142,7 +142,7 @@ fn register_object_free(
 }
 
 fn object_is_valid(
-    scope: &mut v8::HandleScope,
+    scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut ret: v8::ReturnValue,
 ) {
@@ -165,7 +165,7 @@ fn callback_context<'s>(args: &v8::FunctionCallbackArguments<'s>) -> &'s V8Memor
     unsafe { &*(ptr as *const V8MemorySanitizerContext) }
 }
 
-fn capture_stack(scope: &mut v8::HandleScope) -> SanitizerStack {
+fn capture_stack(scope: &mut v8::PinScope) -> SanitizerStack {
     let Some(stack) = v8::StackTrace::current_stack_trace(scope, 32) else {
         return SanitizerStack::default();
     };
@@ -178,10 +178,7 @@ fn capture_stack(scope: &mut v8::HandleScope) -> SanitizerStack {
     SanitizerStack::new(frames)
 }
 
-fn stack_frame(
-    scope: &mut v8::HandleScope,
-    frame: v8::Local<v8::StackFrame>,
-) -> SanitizerStackFrame {
+fn stack_frame(scope: &mut v8::PinScope, frame: v8::Local<v8::StackFrame>) -> SanitizerStackFrame {
     let raw_function = frame
         .get_function_name(scope)
         .map(|name| name.to_rust_string_lossy(scope))
@@ -191,7 +188,7 @@ fn stack_frame(
 }
 
 fn read_u32_arg(
-    scope: &mut v8::HandleScope,
+    scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
     index: i32,
 ) -> Result<u32, AdapterError> {
@@ -200,7 +197,7 @@ fn read_u32_arg(
         .ok_or(AdapterError::BadArgument)
 }
 
-fn throw_import_error(scope: &mut v8::HandleScope, import_name: &str, error: AdapterError) {
+fn throw_import_error(scope: &mut v8::PinScope, import_name: &str, error: AdapterError) {
     let message = format!("{MEMORY_SANITIZER_MODULE}.{import_name} failed: {error}");
     let message = v8::String::new(scope, &message).unwrap_or_else(|| v8::String::empty(scope));
     let exception = v8::Exception::error(scope, message);
