@@ -1708,11 +1708,11 @@ fn print_test_artifacts(
             filter,
             include_skipped,
             bench,
-            crate::run::PanicTestSupport::for_test_run(build_meta.target_backend()),
+            crate::run::PanicTestSupport::SynchronousTests,
         )?
         .runnable;
         for invocation in invocations {
-            // JS build-only output carries the same argument used by `moon test`.
+            // Build-only lists the full selection for each JS artifact.
             if matches!(build_meta.target_backend(), TargetBackend::Js) {
                 artifacts_path.push(invocation.executable);
                 test_filter_args.push(invocation.args.to_cli_args());

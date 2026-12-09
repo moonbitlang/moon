@@ -75,8 +75,11 @@ needs the generated driver, which a separate action renders from the same JSON.
    every invocation into one invocation per selected case, so no benchmark shares a
    process with another. Cases that share a process share a runtime that the earlier
    ones have already warmed, grown and specialized, which makes a reported time depend
-   on how many cases ran before it — around 10% on wasm-gc. `moon test` keeps one
-   invocation per test binary.
+   on how many cases ran before it — around 10% on wasm-gc. For `moon test`,
+   ordinary cases share one invocation per test binary. Once all ordinary
+   invocations on a backend finish, each synchronous panic test runs in its own
+   process under the same job limit. An early exit can then be attributed to a
+   single case and leaves its siblings runnable.
 5. Every invocation is launched through `run_one_test_executable`, which therefore
    starts a bench executable once per case. The runner:
    - Builds a backend-specific command (see below) and optionally prints it when
@@ -216,16 +219,14 @@ The transport payload is intentionally minimal:
   Moon recognizes it by the matching marked start. An untagged result
   without that start cannot establish that a synchronous case panicked.
 
-On JS, Wasm and WasmGC, a synchronous test whose name starts with `panic`
-passes only on a `panic` outcome. Examples include `None.unwrap()`,
-out-of-bounds `FixedArray` indexing, and a synchronous JS throw or Wasm trap
-from FFI. A normal return, `raise`, a failed assertion, or an `inspect`
-mismatch fails the panic test. A Node process exit or an explicit Wasm guest
-exit ends the invocation. On every backend Moon checks that all selected cases
-have terminal results, even when the executable exits with status zero.
-A failure during module initialization
-or finalization produces no per-case panic outcome. Ordinary
-tests report backend failures with their diagnostics.
+A synchronous test whose name starts with `panic` passes when the driver or
+runtime reports a panic, such as a Wasm trap or a synchronous JS throw from FFI.
+It also passes when its isolated process exits after reporting the matching
+`start` and before reporting a result. This includes `@env.exit(0)` and
+nonzero exits on every backend. A normal return, `raise`, a failed assertion,
+or an `inspect` mismatch fails the panic test. A failure during module
+initialization or finalization produces no per-case panic outcome. Ordinary
+cases still owe a result even when the executable exits with status zero.
 
 Moon records a selected async test whose name starts with `panic`
 as `unsupported` before launching the driver on any backend. The async
@@ -333,11 +334,12 @@ drivers additionally expand ranges into individual test entries, as before.
 ### Native and LLVM
 
 - The compiled executable is run directly.
-- Moon counts selected tests whose names start with `panic` as `unsupported`
-  before launching any test executable.
+- The generated test entry point calls `moonbit_rt_set_panic_mode(1)`
+  before running any cases. Runtime panics then terminate with `exit(1)`,
+  avoiding OS crash reporting. Use `--verbose` to see stderr from an expected
+  process termination.
 - Direct callers of the executable select cases by file and index. A panic
-  can terminate that process. Native profiling and benchmarks omit panic cases
-  because their process exits are not graded by the test runner.
+  can terminate that process. Native profiling omits panic cases.
 - The generated driver accepts the common compact selection format. The previous
   `/`-separated `filename:start-end` format remains valid as its single-range case.
 
@@ -378,17 +380,18 @@ Filtering is handled by `TestFilter` (`runtest/filter.rs`). It stores allowed
 
 ### Benchmarks and skips
 
-- `moon bench` reuses the same filtering plumbing but passes `bench = true`, so only
-  benchmark entries (`with_bench_args_tests`) are collected. It also changes the process
-  model: every selected case is run in a process of its own (step 4 above) rather than
-  one process per test binary.
+- `moon bench` selects benchmark entries (`with_bench_args_tests`). A benchmark
+  must return to report its measurements, so a selected benchmark whose name
+  starts with `panic` counts as `unsupported` on every backend. Build-only output
+  also omits these cases. Each runnable benchmark gets its own process.
 - After package, file, and name filtering, matching tests marked `#skip`
   count toward both `skipped` and the total. The CLI counts them during
   selection, so they produce no driver events. Snapshot promotion preserves
   the skip count from the original selection.
-- `--include-skipped` or an explicit index selects the marked test. Moon then
-  checks backend support and counts the outcome once. A marked native panic
-  test counts as `skipped` by default and `unsupported` when explicitly selected.
+- In `moon test`, `--include-skipped` or an explicit index selects a marked
+  test. A marked synchronous panic test then runs in isolation. In `moon bench`,
+  explicitly selecting a marked panic benchmark by index counts it as
+  `unsupported`.
 - The summary omits each of `skipped` and `unsupported` when its count is zero.
 
 By understanding the stages above you can reason about how a specific CLI invocation
