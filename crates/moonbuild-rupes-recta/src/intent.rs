@@ -29,7 +29,8 @@ use crate::{
     cond_comp::get_file_target_backend,
     discover::DiscoveredPackage,
     model::{BackendConfig, BuildTarget, PackageId, TargetKind},
-    resolve::ResolvedProject,
+    pkg_solve::PackageRelations,
+    resolve::{ResolvedProject, UnresolvedBackend},
 };
 
 /// A concise set of user actions that expand into requested artifact groups.
@@ -92,8 +93,9 @@ impl UserIntent {
         skipped_tests: &mut Vec<BuildTarget>,
         directive: &InputDirective,
         backend: &BackendConfig,
-    ) {
+    ) -> Result<(), UnresolvedBackend> {
         let target_backend = backend.target_backend();
+        let relations = resolved.relations_for(target_backend)?;
         match self {
             UserIntent::Build(pkg) => {
                 let pkg_info = resolved.pkg_dirs.get_package(pkg);
@@ -135,7 +137,7 @@ impl UserIntent {
                     // make whitebox/blackbox unrealizable even when the source
                     // target is still valid for the selected backend.
                     let source_supports_backend =
-                        target_supports_backend(resolved, source_target, target_backend);
+                        target_supports_backend(resolved, relations, source_target, target_backend);
 
                     // - Always check Source.
                     // - If this package is not a virtual implementation, we can
@@ -157,6 +159,7 @@ impl UserIntent {
                             let whitebox_target = pkg.build_target(TargetKind::WhiteboxTest);
                             if !should_skip_test_target(
                                 resolved,
+                                relations,
                                 source_supports_backend,
                                 whitebox_target,
                                 target_backend,
@@ -171,6 +174,7 @@ impl UserIntent {
                         let blackbox_target = pkg.build_target(TargetKind::BlackboxTest);
                         if !should_skip_test_target(
                             resolved,
+                            relations,
                             source_supports_backend,
                             blackbox_target,
                             target_backend,
@@ -205,6 +209,7 @@ impl UserIntent {
                     // backend-incompatible.
                     let source_supports_backend = target_supports_backend(
                         resolved,
+                        relations,
                         pkg.build_target(TargetKind::Source),
                         target_backend,
                     );
@@ -221,6 +226,7 @@ impl UserIntent {
                         if matches!(k, TargetKind::WhiteboxTest | TargetKind::BlackboxTest)
                             && should_skip_test_target(
                                 resolved,
+                                relations,
                                 source_supports_backend,
                                 t,
                                 target_backend,
@@ -282,6 +288,7 @@ impl UserIntent {
                 // else: skip virtual packages to mirror `moon info` behavior
             }
         }
+        Ok(())
     }
 }
 
@@ -322,12 +329,15 @@ fn has_whitebox_decl(
 
 fn should_skip_test_target(
     resolved: &ResolvedProject,
+    relations: &PackageRelations,
     source_supports_backend: bool,
     target: BuildTarget,
     target_backend: TargetBackend,
     skipped_tests: &mut Vec<BuildTarget>,
 ) -> bool {
-    if !source_supports_backend || target_supports_backend(resolved, target, target_backend) {
+    if !source_supports_backend
+        || target_supports_backend(resolved, relations, target, target_backend)
+    {
         return false;
     }
 
@@ -342,6 +352,7 @@ fn should_skip_test_target(
 
 fn target_supports_backend(
     resolved: &ResolvedProject,
+    relations: &PackageRelations,
     target: BuildTarget,
     target_backend: TargetBackend,
 ) -> bool {
@@ -352,7 +363,5 @@ fn target_supports_backend(
         .get_package(target.package)
         .effective_supported_targets
         .contains(&target_backend)
-        && !resolved.package_relations[&target_backend]
-            .unsupported_targets
-            .contains(&target)
+        && !relations.unsupported_targets.contains(&target)
 }

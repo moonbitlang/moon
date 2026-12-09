@@ -67,6 +67,25 @@ pub struct ResolvedProject {
     pub package_relations: BTreeMap<TargetBackend, PackageRelations>,
 }
 
+/// A caller requested a backend that was not included in package resolution.
+#[derive(Debug, thiserror::Error)]
+#[error("Package relationships for backend '{backend}' have not been resolved")]
+pub struct UnresolvedBackend {
+    pub backend: TargetBackend,
+}
+
+impl ResolvedProject {
+    /// Select already resolved relationships without resolving additional backends.
+    pub fn relations_for(
+        &self,
+        backend: TargetBackend,
+    ) -> Result<&PackageRelations, UnresolvedBackend> {
+        self.package_relations
+            .get(&backend)
+            .ok_or(UnresolvedBackend { backend })
+    }
+}
+
 /// A resolved project provides read-only access to its modules and packages.
 impl Deref for ResolvedProject {
     type Target = DiscoveredProject;

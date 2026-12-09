@@ -70,6 +70,133 @@ fn discover(packages: &[(&str, &str)]) -> (tempfile::TempDir, DiscoveredProject)
 }
 
 #[test]
+fn empty_module_can_plan_documentation_and_bundle() {
+    use moonbuild_rupes_recta::intent::UserIntent;
+
+    let (dir, resolved) = resolve(&[]);
+    let module = resolved.local_modules()[0];
+    let configuration = BuildConfiguration::new(Js, OptLevel::Debug);
+    let config = CompileConfig::new(
+        configuration,
+        BackendConfig::Js,
+        RunMode::Check,
+        ArtifactPathResolver::new(
+            TargetLayout::from_resolved_project(
+                dir.path().join("_build"),
+                &resolved,
+                configuration,
+                RunMode::Check,
+            ),
+            None,
+        ),
+    );
+    let plan = build_plan(
+        &resolved,
+        &config,
+        [ArtifactKey::DocsDir { module }].into_iter(),
+        &InputDirective::default(),
+        None,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let execution = lower_build_plan(&resolved, &plan, &config, &[]).unwrap();
+    assert_eq!(
+        execution.action_ids().count(),
+        1,
+        "only documentation, no package checks"
+    );
+
+    let mut artifacts = Vec::new();
+    UserIntent::Bundle(module)
+        .append_artifacts(
+            &resolved,
+            &mut artifacts,
+            &mut Vec::new(),
+            &InputDirective::default(),
+            config.backend(),
+        )
+        .unwrap();
+    assert!(
+        artifacts.is_empty(),
+        "an existing empty module has nothing to bundle"
+    );
+}
+
+#[test]
+fn rr_entry_points_reject_an_unresolved_backend_and_can_retry() {
+    use moonbuild_rupes_recta::{
+        all_pkgs::gen_all_pkgs_json, build_plan::BuildPlan, intent::UserIntent,
+    };
+
+    let (dir, discovered) = discover(&[("app", "")]);
+    let resolved = discovered.resolve_packages(&[Js]).into_result().unwrap();
+    let package = target(&resolved, "app", TargetKind::Source).package;
+    for backend in [BackendConfig::WasmGc { use_wat: false }, BackendConfig::Js] {
+        let configuration = BuildConfiguration::new(backend.target_backend(), OptLevel::Debug);
+        let config = CompileConfig::new(
+            configuration,
+            backend,
+            RunMode::Check,
+            ArtifactPathResolver::new(
+                TargetLayout::from_resolved_project(
+                    dir.path().join("_build"),
+                    &resolved,
+                    configuration,
+                    RunMode::Check,
+                ),
+                None,
+            ),
+        );
+        let plan = build_plan(
+            &resolved,
+            &config,
+            std::iter::empty(),
+            &InputDirective::default(),
+            None,
+            &mut Vec::new(),
+        );
+        let lowering = lower_build_plan(&resolved, &BuildPlan::default(), &config, &[]);
+        let mut artifacts = Vec::new();
+        let intent = UserIntent::Check(package).append_artifacts(
+            &resolved,
+            &mut artifacts,
+            &mut Vec::new(),
+            &InputDirective::default(),
+            config.backend(),
+        );
+        let metadata = gen_metadata_json(
+            &resolved,
+            dir.path(),
+            config.artifact_paths(),
+            configuration,
+            &CheckCommandMap::new(),
+        );
+        let all_pkgs = gen_all_pkgs_json(&resolved, config.artifact_paths(), configuration.backend);
+        let expected = (configuration.backend != Js)
+            .then_some("Package relationships for backend 'wasm-gc' have not been resolved");
+        for (stage, error) in [
+            ("planning", plan.err().map(|error| error.to_string())),
+            ("lowering", lowering.err().map(|error| error.to_string())),
+            ("intent", intent.err().map(|error| error.to_string())),
+            ("metadata", metadata.err().map(|error| error.to_string())),
+            ("all_pkgs", all_pkgs.err().map(|error| error.to_string())),
+        ] {
+            assert_eq!(
+                error.as_deref(),
+                expected,
+                "{stage}: a rejected request must allow a valid retry"
+            );
+        }
+        if expected.is_some() {
+            assert!(
+                artifacts.is_empty(),
+                "reject the backend before appending partial artifacts"
+            );
+        }
+    }
+}
+
+#[test]
 fn resolved_project_already_contains_each_backends_graph() {
     let (_dir, resolved) = resolve(&[
         (
@@ -311,7 +438,8 @@ import { "example/conditional/helper" } for "test"
             config.artifact_paths(),
             config.configuration(),
             &CheckCommandMap::new(),
-        );
+        )
+        .unwrap();
         let metadata = serde_json::to_value(metadata).unwrap();
         let app_metadata = metadata["packages"]
             .as_array()
@@ -457,13 +585,15 @@ import { "example/conditional/js" @blackbox } for "test"
             .is_none()
     );
     let mut artifacts = Vec::new();
-    moonbuild_rupes_recta::intent::UserIntent::Check(whitebox.package).append_artifacts(
-        &resolved,
-        &mut artifacts,
-        &mut Vec::new(),
-        &InputDirective::default(),
-        &moonbuild_rupes_recta::model::BackendConfig::Js,
-    );
+    moonbuild_rupes_recta::intent::UserIntent::Check(whitebox.package)
+        .append_artifacts(
+            &resolved,
+            &mut artifacts,
+            &mut Vec::new(),
+            &InputDirective::default(),
+            &moonbuild_rupes_recta::model::BackendConfig::Js,
+        )
+        .unwrap();
     assert!(artifacts.contains(&ArtifactKey::CheckMi {
         package: whitebox.package,
         target_kind: TargetKind::WhiteboxTest,
@@ -492,13 +622,15 @@ import { "example/conditional/js" } for "test"
     for backend in [BackendConfig::Js, BackendConfig::WasmGc { use_wat: false }] {
         let mut artifacts = Vec::new();
         let mut skipped_tests = Vec::new();
-        moonbuild_rupes_recta::intent::UserIntent::Check(package).append_artifacts(
-            &resolved,
-            &mut artifacts,
-            &mut skipped_tests,
-            &InputDirective::default(),
-            &backend,
-        );
+        moonbuild_rupes_recta::intent::UserIntent::Check(package)
+            .append_artifacts(
+                &resolved,
+                &mut artifacts,
+                &mut skipped_tests,
+                &InputDirective::default(),
+                &backend,
+            )
+            .unwrap();
         let expected = if backend.target_backend() == Js {
             Vec::new()
         } else {

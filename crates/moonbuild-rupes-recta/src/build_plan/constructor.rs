@@ -97,10 +97,10 @@ impl<'a> BuildPlanConstructor<'a> {
         input_directive: &'a InputDirective,
         prebuild_config: Option<&'a PrebuildOutput>,
         warnings: &'a mut Vec<BuildPlanWarning>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, BuildPlanConstructError> {
+        Ok(Self {
             input: resolved,
-            rel: &resolved.package_relations[&config.configuration().backend],
+            rel: resolved.relations_for(config.configuration().backend)?,
             config,
             input_directive,
             prebuild_config,
@@ -115,7 +115,7 @@ impl<'a> BuildPlanConstructor<'a> {
             native_toolchains: HashMap::new(),
             #[cfg(debug_assertions)]
             need_node_sources: HashMap::new(),
-        }
+        })
     }
 
     pub(super) fn finish(self) -> BuildPlan {

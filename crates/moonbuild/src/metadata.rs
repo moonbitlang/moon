@@ -60,7 +60,7 @@ pub(super) fn generate_metadata(
         &build_meta.artifact_paths,
         build_meta.configuration(),
         check_commands,
-    );
+    )?;
     let meta = serde_json::to_string_pretty(&metadata).context("Failed to serialize metadata")?;
     write_metadata_if_changed(&scoped_metadata_file, &meta)
 }
@@ -188,7 +188,7 @@ pub(super) fn generate_all_pkgs_json(build_meta: &BuildMeta) -> anyhow::Result<(
         &build_meta.resolved_project,
         &build_meta.artifact_paths,
         build_meta.target_backend(),
-    );
+    )?;
     let orig_all_pkgs = std::fs::read_to_string(&all_pkgs_path);
     let all_pkgs_str =
         serde_json::to_string_pretty(&all_pkgs_json).context("Failed to serialize metadata")?;

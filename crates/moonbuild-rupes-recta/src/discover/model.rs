@@ -304,13 +304,20 @@ pub struct DiscoverResult {
 impl DiscoverResult {
     pub(super) fn set_module_info(&mut self, module: ModuleId, info: Arc<MoonMod>) {
         self.module_infos.insert(module, info);
+        // A discovered module may have no packages. Keep that distinct from
+        // an unknown module so module-level operations can consume an empty set.
+        self.module_map
+            .entry(module)
+            .expect("discovered module ID belongs to the current module graph")
+            .or_default();
     }
 
+    #[track_caller]
     pub fn module_info(&self, module: ModuleId) -> &MoonMod {
-        self.module_infos
-            .get(module)
-            .expect("module info should be discovered before use")
-            .as_ref()
+        let Some(info) = self.module_infos.get(module) else {
+            panic!("module {module:?} has no declaration in this discovered project");
+        };
+        info.as_ref()
     }
 
     /// Add a discovered package to the result.
@@ -343,15 +350,22 @@ impl DiscoverResult {
         Ok(id)
     }
 
-    /// Get a package by its ID. This operation is infallible because PackageId
-    /// is only created by this struct.
+    /// Get a package by an ID belonging to this discovered project.
+    #[track_caller]
     pub fn get_package(&self, id: PackageId) -> &DiscoveredPackage {
-        &self.packages[id]
+        let Some(package) = self.packages.get(id) else {
+            panic!("package {id:?} does not belong to this discovered project");
+        };
+        package
     }
 
-    /// Get a mutable handle to a package by its ID.
+    /// Get a mutable package by an ID belonging to this discovered project.
+    #[track_caller]
     pub fn get_package_mut(&mut self, id: PackageId) -> &mut DiscoveredPackage {
-        &mut self.packages[id]
+        let Some(package) = self.packages.get_mut(id) else {
+            panic!("package {id:?} does not belong to this discovered project");
+        };
+        package
     }
 
     /// Get the package ID for a given module and package path.
@@ -418,6 +432,17 @@ impl DiscoverResult {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DiscoverError {
+    #[error("No source directory was supplied for module '{module}'")]
+    MissingModuleDirectory { module: ModuleSource },
+
+    #[error("Invalid package directory {path:?} in module '{module}'")]
+    InvalidPackageDirectory {
+        module: ModuleSource,
+        path: PathBuf,
+        #[source]
+        inner: anyhow::Error,
+    },
+
     #[error("Unable to scan package directories: {0}")]
     CantScanPackages(#[from] ignore::Error),
 
