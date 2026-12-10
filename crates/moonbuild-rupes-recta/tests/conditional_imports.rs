@@ -159,7 +159,7 @@ import { "example/conditional/other/internal/app" @app } for "test"
             panic!("expected one error for the written import: {errors:?}");
         };
         assert_eq!(location.as_ref(), &original);
-        assert_eq!(location.file, path);
+        assert_eq!(dunce::simplified(&location.file), dunce::simplified(&path));
         let span = location.span.as_ref().unwrap();
         assert_eq!(span.loc.start.line, line);
         assert_eq!(
