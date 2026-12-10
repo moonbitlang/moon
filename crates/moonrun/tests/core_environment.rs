@@ -571,27 +571,38 @@ fn cwd_keeps_the_existing_read_permission_check() {
 
 #[test]
 fn compiler_produced_guest_uses_bulk_environment_abi() {
+    let mut last = std::time::Instant::now();
+    let mut samples = Vec::new();
+    let mut mark = |stage: &str| {
+        let now = std::time::Instant::now();
+        samples.push((stage.to_owned(), (now - last).as_secs_f64()));
+        last = now;
+    };
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let directory = moon_test_util::test_dir::TestDir::from_case_root(
         manifest.join("tests/test_cases"),
         "test_core_environment.in",
         false,
     );
+    mark("copy_fixture");
     let moon = escargot::CargoBuild::new()
         .manifest_path(manifest.join("../moon/Cargo.toml"))
         .bin("moon")
         .current_release()
         .run()
         .expect("build moon");
+    mark("cargo_moon");
     let cwd = directory.join("工作目录");
     std::fs::create_dir(&cwd).unwrap();
     let cwd = dunce::canonicalize(cwd).unwrap();
+    mark("prepare_cwd");
     for (profile, flag) in [("debug", "--debug"), ("release", "--release")] {
         snapbox::cmd::Command::new(moon.path())
             .current_dir(&directory)
             .args(["build", "--target", "wasm", flag])
             .assert()
             .success();
+        mark(&format!("{profile}_build"));
         snapbox::cmd::Command::new(env!("CARGO_BIN_EXE_moonrun"))
             .current_dir(&cwd)
             .env("MOONRUN_EXPECTED_CWD", &cwd)
@@ -604,5 +615,15 @@ fn compiler_produced_guest_uses_bulk_environment_abi() {
             .success()
             .stdout_eq("bulk environment ok\n")
             .stderr_eq("");
+        mark(&format!("{profile}_run"));
+    }
+    drop(directory);
+    mark("cleanup");
+    let report = std::path::PathBuf::from(std::env::var_os("MOON_ABI_REPORT").unwrap());
+    std::fs::write(report.with_extension("exe-path"), std::env::current_exe().unwrap().to_str().unwrap()).unwrap();
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open(report).unwrap();
+    for (stage, seconds) in samples {
+        writeln!(file, "{stage} {seconds:.4}").unwrap();
     }
 }

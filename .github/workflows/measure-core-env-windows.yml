@@ -1,0 +1,105 @@
+name: Measure Windows moonrun ABI test phases
+on:
+  push:
+    branches: [codex/measure-core-env-windows-20261210]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 0
+jobs:
+  nightly-test:
+    strategy:
+      matrix:
+        os: [windows-latest]
+    runs-on: windows-latest
+    env:
+      MOON_ABI_REPORT: ${{ github.workspace }}/abi-phases.txt
+    steps:
+      - name: Configure git
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      - uses: ./.github/actions/setup-debug-cache
+
+      - uses: ./.github/actions/setup-rusty-v8
+
+      - name: install MoonBit(Unix)
+        if: ${{ matrix.os != 'windows-latest' }}
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s nightly
+          echo "$HOME/.moon/bin" >> $GITHUB_PATH
+          echo "$GITHUB_WORKSPACE/target/debug" >> $GITHUB_PATH
+
+      - name: install MoonBit(Windows)
+        if: ${{ matrix.os == 'windows-latest' }}
+        run: |
+          $env:MOONBIT_INSTALL_VERSION="nightly"
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser; irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
+          "$env:USERPROFILE\.moon\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "$env:GITHUB_WORKSPACE\target\debug" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Build
+        run: cargo build
+
+      - name: Clippy (Windows)
+        if: ${{ matrix.os == 'windows-latest' }}
+        run: |
+          cargo clippy --workspace --exclude moonrun --all-targets --all-features -- -D warnings
+          cargo clippy -p moonrun --all-targets -- -D warnings
+
+      - name: Set built binary to PATH (Unix)
+        if: ${{ matrix.os != 'windows-latest' }}
+        run: echo "$GITHUB_WORKSPACE/target/debug" >> $GITHUB_PATH
+      - name: Set built binary to PATH (Windows)
+        if: ${{ matrix.os == 'windows-latest' }}
+        run: Add-Content $env:GITHUB_PATH "$env:GITHUB_WORKSPACE\target\debug"
+
+      - name: Versions
+        run: cargo run --bin moon -- version --all
+      # --all excludes LLVM, but the LLVM check regression needs its stdlib.
+      # Prepare it explicitly instead of relying on platform-specific installers.
+      - name: Bundle core (Unix)
+        if: ${{ matrix.os != 'windows-latest' }}
+        run: cargo run --bin moon -- -C ~/.moon/lib/core bundle --all --target llvm
+      - name: Bundle core (Windows)
+        if: ${{ matrix.os == 'windows-latest' }}
+        run: cargo run --bin moon -- -C "$env:USERPROFILE\.moon\lib\core" bundle --all --target llvm
+
+      - name: moon update
+        run: |
+          cargo run --bin moon -- update
+
+      - name: Build xtask
+        run: cargo build -p xtask
+
+      - name: Install perf (Linux)
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "linux-tools-$(uname -r)"
+          sudo sysctl -w kernel.perf_event_paranoid=1
+
+      - name: Measure in the usual workspace test order
+        run: cargo test --no-fail-fast
+
+
+      - name: Repeat twice with fresh test directories
+        if: always()
+        shell: pwsh
+        run: |
+          $pathFile = [IO.Path]::ChangeExtension($env:MOON_ABI_REPORT, 'exe-path')
+          $testExe = (Get-Content -Raw $pathFile).Trim()
+          1..2 | ForEach-Object {
+            & $testExe --exact compiler_produced_guest_uses_bulk_environment_abi
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Report phase timings
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Content $env:MOON_ABI_REPORT
+          Get-Content $env:MOON_ABI_REPORT | ForEach-Object { "    $_" } >> $env:GITHUB_STEP_SUMMARY
