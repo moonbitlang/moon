@@ -694,7 +694,8 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         options.read_located_package_field("native_stub", "an array of file paths", path, dsl)?;
     let virtual_pkg = options.read_package_object("virtual_pkg", path, dsl)?;
     let implement = options.read("implement", None)?;
-    let overrides = options.read("overrides", None)?;
+    let overrides =
+        options.read_located_package_field("overrides", "an array of package names", path, dsl)?;
     let max_concurrent_tests = options.read_located_package_field(
         "max_concurrent_tests",
         "an unsigned 32-bit integer",

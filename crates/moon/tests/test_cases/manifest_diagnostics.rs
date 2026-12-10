@@ -646,6 +646,16 @@ fn invalid_package_values_are_check_json_diagnostics() {
             "1:22-1:39",
         ),
         (
+            r#"options(overrides: "example/impl")"#,
+            "`overrides` must be an array of package names",
+            "1:20-1:34",
+        ),
+        (
+            r#"options(overrides: ["example/impl", 42])"#,
+            "`overrides` must be an array of package names",
+            "1:20-1:40",
+        ),
+        (
             r#"experimental = "yes""#,
             "`experimental` must be a boolean",
             "1:16-1:21",
