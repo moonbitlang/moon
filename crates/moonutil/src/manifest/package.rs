@@ -687,10 +687,20 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         options.read_located_package_field("test-import-all", "a boolean", path, dsl)?;
     let proof_enabled =
         options.read_located_package_field("proof_enabled", "a boolean", path, dsl)?;
-    let targets = options.read("targets", None)?;
+    let targets = options.read_package_object("targets", path, dsl)?;
     let pre_build = options.read_package_field("pre_build")?;
     let local_rules: Option<Vec<MoonModRule>> = options.read("rule", None)?;
-    let supported_targets = options.read_package_field("supported_targets")?;
+    let supported_targets_spelling = options.package_field_spelling("supported_targets");
+    let supported_targets = options
+        .read(supported_targets_spelling, None)
+        .map_err(|_| {
+            ManifestFieldError::invalid_type(
+                path,
+                dsl,
+                supported_targets_spelling,
+                "a backend expression string or an array of backend names",
+            )
+        })?;
     let native_stub =
         options.read_located_package_field("native_stub", "an array of file paths", path, dsl)?;
     let virtual_pkg = options.read_package_object("virtual_pkg", path, dsl)?;
@@ -703,7 +713,15 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         path,
         dsl,
     )?;
-    let regex_backend = options.read_package_field("regex_backend")?;
+    let spelling = options.package_field_spelling("regex_backend");
+    let regex_backend = options.read(spelling, None).map_err(|error| {
+        ManifestFieldError::at_package_field(
+            path,
+            dsl,
+            spelling,
+            format!("invalid `{spelling}`: {}", error.root_cause()),
+        )
+    })?;
     collect_removed_alert_list(&mut options.fields, path, warnings);
     let mut unknown: Vec<_> = unknown_field_paths(&options.fields, "").collect();
     if let Some(formatter) = &formatter {
@@ -731,7 +749,14 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         },
     )?;
     let (supported_targets, supported_targets_decl_kind) =
-        resolve_supported_targets(supported_targets.as_ref())?;
+        resolve_supported_targets(supported_targets.as_ref()).map_err(|error| {
+            ManifestFieldError::at_package_field(
+                path,
+                dsl,
+                supported_targets_spelling,
+                error.to_string(),
+            )
+        })?;
     validate_local_rules(local_rules.as_deref().unwrap_or_default())?;
 
     let package = MoonPkg {
