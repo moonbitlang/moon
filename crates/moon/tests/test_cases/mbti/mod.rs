@@ -9,7 +9,7 @@ fn test_mbti() {
     let _ = get_stdout(&dir, ["info"]);
     let lib_mi_out = &std::fs::read_to_string(dir.join("lib").join(MBTI_GENERATED)).unwrap();
     expect![[r#"
-        // Generated using `moon info`, DON'T EDIT IT
+        // Generated file, DON'T EDIT IT
         package "username/hello/lib"
 
         import {
@@ -33,7 +33,7 @@ fn test_mbti() {
 
     let main_mi_out = &std::fs::read_to_string(dir.join("main").join(MBTI_GENERATED)).unwrap();
     expect![[r#"
-        // Generated using `moon info`, DON'T EDIT IT
+        // Generated file, DON'T EDIT IT
         package "username/hello/main"
 
         // Values

@@ -17,7 +17,7 @@ Feature: Generating package interfaces
       """
     And the file "<interface path>" is exactly:
       """
-      // Generated using `moon info`, DON'T EDIT IT
+      // Generated file, DON'T EDIT IT
       package "username/hello/lib"
 
       // Values
@@ -50,7 +50,7 @@ Feature: Generating package interfaces
       """
     And the file "lib/pkg.generated.mbti" is exactly:
       """
-      // Generated using `moon info`, DON'T EDIT IT
+      // Generated file, DON'T EDIT IT
       package "moonbitlang/hhh/lib"
 
       // Values
