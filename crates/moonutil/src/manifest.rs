@@ -17,11 +17,13 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     fmt,
     fs::File,
     io::BufWriter,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 use anyhow::{Context, bail};
@@ -32,7 +34,6 @@ use serde_json_lenient::{Map, Value};
 use crate::{
     constants::{MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON},
     dependency::SourceDependencyInfo,
-    diagnostic::ManifestSources,
     module::ModuleValidationError,
     moon_pkg,
     target::TargetBackend,
@@ -45,12 +46,30 @@ pub use package::{PackageManifestWarning, parse_package, parse_package_json};
 pub use crate::module::{MoonMod, MoonModJSON, MoonModRule, convert_module_to_mod_json};
 pub use crate::package::{MoonPkg, MoonPkgJSON, SupportedTargetsDeclKind};
 
+/// Read cache for one discovery attempt. Parsed declarations, warnings and errors
+/// retain their own shared text; dropping this cache does not invalidate them.
+#[derive(Debug, Default)]
+pub struct ManifestSources(Mutex<HashMap<PathBuf, Arc<String>>>);
+
+impl ManifestSources {
+    /// Aliased module roots in a parallel scan must parse the same buffer.
+    pub fn read(&self, path: &Path) -> std::io::Result<Arc<String>> {
+        if let Some(text) = self.0.lock().unwrap().get(path).cloned() {
+            return Ok(text);
+        }
+        let text = Arc::new(std::fs::read_to_string(path)?);
+        let mut files = self.0.lock().unwrap();
+        Ok(Arc::clone(files.entry(path.into()).or_insert(text)))
+    }
+}
+
 /// A manifest field validation error with the declarations involved in the check.
 #[derive(Debug, Clone, thiserror::Error)]
 pub struct ManifestFieldError {
     pub error_code: u32,
     pub message: String,
     pub path: PathBuf,
+    pub source_text: Option<Arc<String>>,
     /// The primary key or value followed by related source locations, when available.
     pub declarations: Vec<(ManifestFieldLabel, crate::source::Span)>,
 }
@@ -716,7 +735,7 @@ pub fn read_package_desc_file_from_path_with_supported_targets_decl(
                 Some(sources) => sources.read(path)?,
                 None => std::sync::Arc::new(std::fs::read_to_string(path)?),
             };
-            package::parse_package_dsl(&source, path, warnings)
+            package::parse_package_dsl(source, path, warnings)
         }
         Some(filename) if filename == OsStr::new(MOON_PKG_JSON) => {
             if !allow_legacy {

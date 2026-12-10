@@ -31,7 +31,6 @@ use crate::{
 };
 use log::{debug, info};
 use moonutil::{
-    diagnostic::ManifestSources,
     manifest::MoonMod,
     package::Import,
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleId},
@@ -162,7 +161,9 @@ impl DiscoveredProject {
                             } => implicit_aliases.insert((
                                 *importer,
                                 *dependency,
-                                declaration.as_ref().map(|source| source.location.clone()),
+                                declaration.as_ref().map(|source| {
+                                    (source.location.file.clone(), source.location.span.clone())
+                                }),
                             )),
                             PackageWarning::ExecutableDependency {
                                 importer,
@@ -222,13 +223,12 @@ pub struct DiscoveryConfig {
 pub fn discover_synced_project(
     cfg: &DiscoveryConfig,
     synced_dependencies: (ModuleDependencyGraph, DirSyncResult),
-    sources: Option<&ManifestSources>,
     warnings: &mut Vec<DiscoveryWarning>,
 ) -> Result<DiscoveredProject, DiscoverError> {
     let (module_graph, dir_sync_result) = synced_dependencies;
 
     let mut discover_result =
-        discover_for_build(&module_graph, &dir_sync_result, cfg.jobs, sources, warnings)?;
+        discover_for_build(&module_graph, &dir_sync_result, cfg.jobs, warnings)?;
     if cfg.enable_coverage {
         self_coverage::augment_builtin_sources(&module_graph, &mut discover_result);
     }
@@ -260,13 +260,12 @@ pub fn discover_single_file_project(
     run_mode: bool,
     imports: Vec<Import>,
     warn_list: Option<String>,
-    sources: Option<&ManifestSources>,
     warnings: &mut Vec<DiscoveryWarning>,
 ) -> Result<DiscoveredProject, DiscoverError> {
     let (module_graph, dir_sync_result) = synced_dependencies;
     // Discover all packages in resolved modules
     let mut discover_result =
-        discover_for_build(&module_graph, &dir_sync_result, cfg.jobs, sources, warnings)?;
+        discover_for_build(&module_graph, &dir_sync_result, cfg.jobs, warnings)?;
     // Synthesize the single-file package with only its declared imports.
     crate::discover::synth::build_synth_single_file_package(
         source_file,

@@ -25,8 +25,7 @@ use moonbuild_rupes_recta::fmt::{
     FmtConfig, FmtMigration, build_execution_plan_for_fmt, build_execution_plan_for_fmt_file,
 };
 use moonutil::{
-    command_output::CommandOutput, diagnostic::DiagnosticReporter, path_normalizer::PathNormalizer,
-    project::PackageDirs,
+    command_output::CommandOutput, path_normalizer::PathNormalizer, project::PackageDirs,
 };
 
 use super::selection::select_fmt_packages;
@@ -176,7 +175,6 @@ fn run_fmt_impl(
         let discovery = moonbuild_rupes_recta::discover::discover_for_fmt(
             &dirs.source_dir,
             &dirs.project_manifest,
-            reporter.sources(),
             &mut warnings,
         )
         .context("Failed to discover project for formatting");

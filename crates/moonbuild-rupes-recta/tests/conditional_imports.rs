@@ -64,8 +64,7 @@ fn discover(packages: &[(&str, &str)]) -> (tempfile::TempDir, DiscoveredProject)
     module_dirs.insert(mid, dir.path().to_owned());
     let config = DiscoveryConfig::default();
     let discovered =
-        discover_synced_project(&config, (module_graph, module_dirs), None, &mut Vec::new())
-            .unwrap();
+        discover_synced_project(&config, (module_graph, module_dirs), &mut Vec::new()).unwrap();
     (dir, discovered)
 }
 
@@ -274,16 +273,12 @@ fn test_drivers_select_async_runtime_from_active_imports() {
     let mut module_dirs = DirSyncResult::new();
     module_dirs.insert(mid, root);
     let preparation = DiscoveryConfig::default();
-    let resolved = discover_synced_project(
-        &preparation,
-        (module_graph, module_dirs),
-        None,
-        &mut Vec::new(),
-    )
-    .unwrap()
-    .resolve_packages(&[Js, TargetBackend::WasmGC])
-    .into_result()
-    .unwrap();
+    let resolved =
+        discover_synced_project(&preparation, (module_graph, module_dirs), &mut Vec::new())
+            .unwrap()
+            .resolve_packages(&[Js, TargetBackend::WasmGC])
+            .into_result()
+            .unwrap();
     let target_dir = tempfile::tempdir().unwrap();
     for backend in [BackendConfig::Js, BackendConfig::WasmGc { use_wat: false }] {
         let config = {

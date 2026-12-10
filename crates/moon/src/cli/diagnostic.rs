@@ -27,8 +27,8 @@ use moonbuild_rupes_recta::{
 use moonutil::{
     command_output::CommandOutput,
     diagnostic::{
-        DEPRECATED_SYNTAX, DiagnosticReporter, INVALID_MOON_PKG_CONFIG, ManifestSources,
-        ManifestWarning, UNUSED_PACKAGE,
+        DEPRECATED_SYNTAX, DiagnosticReporter, INVALID_MOON_PKG_CONFIG, ManifestWarning,
+        UNUSED_PACKAGE,
     },
     manifest::{ManifestFieldError, ManifestFieldLabel},
     user_log::UserLog,
@@ -69,7 +69,7 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
 }
 
 fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<ManifestFieldError> {
-    let (path, declarations) = match error {
+    let (location, declarations) = match error {
         PackageResolutionError::ImportNotFound {
             import,
             location: Some(location),
@@ -79,7 +79,7 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
             // single-file discovery error; preserve its existing channel meanwhile.
             let span = location.span.as_ref()?;
             (
-                &location.file,
+                location.as_ref(),
                 vec![(ManifestFieldLabel::ImportPath(import.clone()), span.clone())],
             )
         }
@@ -98,7 +98,7 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
                     )
                 })
                 .collect();
-            (&location.file, labels)
+            (location.as_ref(), labels)
         }
         PackageResolutionError::ConflictingImportAlias {
             alias,
@@ -125,14 +125,15 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
                     })
                 })
                 .collect::<Option<Vec<_>>>()?;
-            (&later.location.file, labels)
+            (&later.location, labels)
         }
         _ => return None,
     };
     Some(ManifestFieldError {
         error_code: INVALID_MOON_PKG_CONFIG,
         message: error.to_string(),
-        path: path.clone(),
+        path: location.file.clone(),
+        source_text: location.source_text.clone(),
         declarations,
     })
 }
@@ -151,7 +152,6 @@ pub(super) enum ManifestErrorPolicy {
 /// at a phase boundary. A promoted warning is not a failure to deliver it.
 pub(super) struct ManifestDiagnostics<'a> {
     flags: Option<&'a BuildFlags>,
-    sources: Option<&'a ManifestSources>,
     destination: ManifestDestination<'a>,
     policy: ManifestErrorPolicy,
     denied: AtomicBool,
@@ -165,10 +165,8 @@ enum ManifestDestination<'a> {
 
 impl<'a> ManifestDiagnostics<'a> {
     pub(super) fn rendered(output: &'a CommandOutput, flags: Option<&'a BuildFlags>) -> Self {
-        let style = flags.map_or(OutputStyle::Fancy, BuildFlags::output_style);
         Self {
             flags,
-            sources: (style == OutputStyle::Fancy).then_some(&output.manifest_sources),
             destination: ManifestDestination::Render(output),
             policy: ManifestErrorPolicy::StopAfterPhase,
             denied: AtomicBool::new(false),
@@ -177,13 +175,11 @@ impl<'a> ManifestDiagnostics<'a> {
 
     pub(super) fn collecting(
         flags: Option<&'a BuildFlags>,
-        sources: Option<&'a ManifestSources>,
         emit: &'a (dyn Fn(ManifestWarning, log::Level) -> anyhow::Result<()> + Sync),
         policy: ManifestErrorPolicy,
     ) -> Self {
         Self {
             flags,
-            sources,
             destination: ManifestDestination::Collect(emit),
             policy,
             denied: AtomicBool::new(false),
@@ -200,7 +196,6 @@ impl<'a> ManifestDiagnostics<'a> {
     ) -> anyhow::Result<ResolvedProject> {
         let phase = Self {
             flags: self.flags,
-            sources: self.sources,
             destination: self.destination,
             policy: self.policy,
             denied: AtomicBool::new(false),
@@ -213,8 +208,6 @@ impl<'a> ManifestDiagnostics<'a> {
     /// Preserve the phase's own error, including errors discovered alongside
     /// warnings. Consume its policy state even on failure so watch can retry.
     /// The caller must have joined any parallel diagnostic producers first.
-    // TODO: Give discovery its own attempt-scoped state when parsed manifest
-    // inputs stop belonging to the command's output. Resolution owns its batch.
     pub(super) fn finish<T>(&self, result: anyhow::Result<T>) -> anyhow::Result<T> {
         let denied = self.denied.swap(false, Ordering::Relaxed);
         let value = result?;
@@ -226,10 +219,6 @@ impl<'a> ManifestDiagnostics<'a> {
 }
 
 impl DiagnosticReporter for ManifestDiagnostics<'_> {
-    fn sources(&self) -> Option<&ManifestSources> {
-        self.sources
-    }
-
     fn report(&self, diagnostic: ManifestWarning) -> anyhow::Result<()> {
         let Some(level) = warning_level(&diagnostic, self.flags) else {
             return Ok(());
@@ -353,16 +342,7 @@ impl ManifestDiagnostics<'_> {
             }
             _ if log.is_enabled(level) => {
                 let stderr = io::stderr().lock();
-                let source = self
-                    .sources()
-                    .and_then(|sources| sources.get(&diagnostic.path));
-                render_manifest_warning(
-                    diagnostic,
-                    source.as_deref().map(String::as_str),
-                    denied,
-                    stderr.is_terminal(),
-                    stderr,
-                )?;
+                render_manifest_warning(diagnostic, denied, stderr.is_terminal(), stderr)?;
             }
             _ => (),
         }
@@ -379,6 +359,7 @@ mod tests {
             code: DEPRECATED_SYNTAX,
             path: "moon.pkg".into(),
             span: None,
+            source_text: None,
             message: "deprecated declaration".into(),
             warn_list: String::new(),
             fix: None,
@@ -386,37 +367,33 @@ mod tests {
     }
 
     #[test]
-    fn continuation_policy_does_not_depend_on_source_retention() {
+    fn continuation_policy_resets_between_attempts() {
         let flags = BuildFlags {
             deny_warn: true,
             ..Default::default()
         };
-        let sources = ManifestSources::default();
-        for sources in [None, Some(&sources)] {
-            for policy in [
-                ManifestErrorPolicy::StopAfterPhase,
-                ManifestErrorPolicy::Continue,
-            ] {
-                let delivered = std::sync::Mutex::new(Vec::new());
-                let emit = |_: ManifestWarning, level| {
-                    delivered.lock().unwrap().push(level);
-                    Ok(())
-                };
-                let diagnostics =
-                    ManifestDiagnostics::collecting(Some(&flags), sources, &emit, policy);
-                diagnostics.report(warning()).unwrap();
-                diagnostics.report(warning()).unwrap();
-                assert_eq!(*delivered.lock().unwrap(), [log::Level::Error; 2]);
-                let result = diagnostics.finish(Ok(()));
-                match policy {
-                    ManifestErrorPolicy::StopAfterPhase => {
-                        assert!(result.unwrap_err().is::<ReportedManifestError>())
-                    }
-                    ManifestErrorPolicy::Continue => result.unwrap(),
+        for policy in [
+            ManifestErrorPolicy::StopAfterPhase,
+            ManifestErrorPolicy::Continue,
+        ] {
+            let delivered = std::sync::Mutex::new(Vec::new());
+            let emit = |_: ManifestWarning, level| {
+                delivered.lock().unwrap().push(level);
+                Ok(())
+            };
+            let diagnostics = ManifestDiagnostics::collecting(Some(&flags), &emit, policy);
+            diagnostics.report(warning()).unwrap();
+            diagnostics.report(warning()).unwrap();
+            assert_eq!(*delivered.lock().unwrap(), [log::Level::Error; 2]);
+            let result = diagnostics.finish(Ok(()));
+            match policy {
+                ManifestErrorPolicy::StopAfterPhase => {
+                    assert!(result.unwrap_err().is::<ReportedManifestError>())
                 }
-                // A subsequent watch attempt must not inherit the failure.
-                diagnostics.finish(Ok(())).unwrap();
+                ManifestErrorPolicy::Continue => result.unwrap(),
             }
+            // A subsequent watch attempt must not inherit the failure.
+            diagnostics.finish(Ok(())).unwrap();
         }
     }
 
@@ -428,7 +405,6 @@ mod tests {
         };
         let diagnostics = ManifestDiagnostics::collecting(
             Some(&flags),
-            None,
             &|_, _| Ok(()),
             ManifestErrorPolicy::StopAfterPhase,
         );
@@ -447,12 +423,8 @@ mod tests {
             ..Default::default()
         };
         let emit = |_, _| Err(io::Error::from(io::ErrorKind::BrokenPipe).into());
-        let diagnostics = ManifestDiagnostics::collecting(
-            Some(&flags),
-            None,
-            &emit,
-            ManifestErrorPolicy::Continue,
-        );
+        let diagnostics =
+            ManifestDiagnostics::collecting(Some(&flags), &emit, ManifestErrorPolicy::Continue);
         let result = diagnostics.report(warning());
         assert_eq!(
             result

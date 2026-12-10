@@ -30,14 +30,10 @@ use moonutil::{
 
 pub(super) fn read_mbtx_config(
     file: &Path,
-    sources: Option<&moonutil::diagnostic::ManifestSources>,
     user_log: &UserLog,
 ) -> anyhow::Result<FrontMatterConfig> {
-    let content = match sources {
-        Some(sources) => sources.read(file),
-        None => std::fs::read_to_string(file).map(std::sync::Arc::new),
-    }
-    .with_context(|| format!("failed to read .mbtx file `{}`", file.display()))?;
+    let content = std::fs::read_to_string(file)
+        .with_context(|| format!("failed to read .mbtx file `{}`", file.display()))?;
     let header = moonutil::front_matter::MbtxFrontMatter::parse(&content, file)
         .with_context(|| format!("invalid .mbtx front matter in `{}`", file.display()))?;
     let registry = RegistryClient::configured(user_log);
@@ -135,7 +131,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::write(&path, content)?;
-        let parsed = read_mbtx_config(&path, None, &UserLog::new(user_log_level(false, true)));
+        let parsed = read_mbtx_config(&path, &UserLog::new(user_log_level(false, true)));
         let _ = std::fs::remove_file(&path);
         parsed
     }
@@ -171,13 +167,16 @@ fn main {}
         let path = dir.path().join("script.mbtx");
         let source = "#!/usr/bin/env moonx\n---\nimport { \"example/lib@1.2.3/hidden\" @name }\n---\nfn main {}\n";
         std::fs::write(&path, source).unwrap();
-        let sources = moonutil::diagnostic::ManifestSources::default();
         let (user_log, _) = UserLog::captured(log::LevelFilter::Error);
-        let config = read_mbtx_config(&path, Some(&sources), &user_log).unwrap();
+        let config = read_mbtx_config(&path, &user_log).unwrap();
         let import = &config.imports[0];
         assert_eq!(import.get_path(), "example/lib/hidden");
         let origin = import.path().source.as_ref().unwrap();
         assert_eq!(origin.location.file, path);
+        assert_eq!(
+            origin.location.source_text.as_deref().unwrap().as_str(),
+            source
+        );
         assert_eq!(
             &source[origin.location.span.as_ref().unwrap().bytes.clone()],
             r#""example/lib@1.2.3/hidden""#
@@ -187,29 +186,21 @@ fn main {}
             "@name"
         );
 
-        // A repeated reader and the terminal renderer must use the text that
-        // supplied these positions, even after the input changes or disappears.
+        // The declaration retains the text that supplied its positions.
         std::fs::write(&path, "fn main {}\n").unwrap();
-        let reread = read_mbtx_config(&path, Some(&sources), &user_log).unwrap();
-        assert_eq!(reread.imports[0].get_path(), import.get_path());
         std::fs::remove_file(&path).unwrap();
         let error = moonutil::manifest::ManifestFieldError {
             error_code: moonutil::diagnostic::INVALID_MOON_PKG_CONFIG,
             message: "invalid import".into(),
             path: origin.location.file.clone(),
+            source_text: origin.location.source_text.clone(),
             declarations: vec![(
                 moonutil::manifest::ManifestFieldLabel::ImportPath(import.get_path().into()),
                 origin.location.span.clone().unwrap(),
             )],
         };
         let mut rendered = Vec::new();
-        crate::execution::render_manifest_field_error(
-            &error,
-            Some(sources.get(&path).unwrap().as_str()),
-            false,
-            &mut rendered,
-        )
-        .unwrap();
+        crate::execution::render_manifest_field_error(&error, false, &mut rendered).unwrap();
         let rendered = String::from_utf8(rendered).unwrap();
         assert!(rendered.contains("example/lib@1.2.3/hidden"), "{rendered}");
         assert!(rendered.contains("script.mbtx:3:10"), "{rendered}");

@@ -726,7 +726,7 @@ mod tests {
             std::fs::copy(fixture.join("initial").join(file), root.join(file))?;
         }
         let mut migrations = Vec::new();
-        let project = discover_for_fmt(&root, &ProjectManifest::None, None, &mut Vec::new())?;
+        let project = discover_for_fmt(&root, &ProjectManifest::None, &mut Vec::new())?;
         // Planning consumes discovery's selection even if another format has
         // appeared in the meantime. It must not select or parse a second time.
         for file in [MOON_MOD, MOON_PKG] {

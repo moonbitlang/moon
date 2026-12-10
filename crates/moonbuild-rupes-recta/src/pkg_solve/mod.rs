@@ -100,7 +100,6 @@ mod tests {
             let project = discover_synced_project(
                 &DiscoveryConfig::default(),
                 (module_graph, module_dirs),
-                None,
                 &mut Vec::new(),
             )?;
             // Resolution only needs declarations, even when producing located warnings.

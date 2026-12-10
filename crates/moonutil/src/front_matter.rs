@@ -81,6 +81,7 @@ impl MbtxFrontMatter {
     /// Decode declarations with positions in the original source. The logical
     /// filename need not exist; this entry point does not read the filesystem.
     pub fn parse(content: &str, path: &Path) -> anyhow::Result<Self> {
+        let source_text = Arc::new(content.to_owned());
         let (front_matter, body) = extract_mbtx_front_matter(content)?;
         let mut header = Self::default();
         let mut warnings = None;
@@ -114,6 +115,7 @@ impl MbtxFrontMatter {
                             import_path.source = Some(Arc::new(ImportSource {
                                 location: SourceLocation {
                                     file: path.to_owned(),
+                                    source_text: Some(Arc::clone(&source_text)),
                                     span: Some(span.path.clone()),
                                 },
                                 alias: span.alias.clone(),

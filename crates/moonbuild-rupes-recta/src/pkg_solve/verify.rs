@@ -223,8 +223,8 @@ fn verify_no_duplicated_alias(
                         && second.location.span.is_some()
                         && !reported.insert((
                             node.package,
-                            first.location.clone(),
-                            second.location.clone(),
+                            (first.location.file.clone(), first.location.span.clone()),
+                            (second.location.file.clone(), second.location.span.clone()),
                         ))
                     {
                         continue;

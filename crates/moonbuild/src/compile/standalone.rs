@@ -68,7 +68,6 @@ pub fn build_standalone_wasm(
     dirs: SingleFilePackageDirs,
     frozen: bool,
     verbose: bool,
-    sources: Option<&moonutil::diagnostic::ManifestSources>,
     user_log: &UserLog,
 ) -> anyhow::Result<StandaloneWasm> {
     let SingleFilePackageDirs {
@@ -99,10 +98,7 @@ pub fn build_standalone_wasm(
         &input_path,
         true,
         user_log,
-        &moonutil::diagnostic::WithManifestSources {
-            sources,
-            reporter: &IgnoreDiagnostics,
-        },
+        &IgnoreDiagnostics,
     )?;
     let configuration = BuildConfiguration::new(TargetBackend::Wasm, OptLevel::Debug);
     let resolved = crate::prepare::report_package_resolution(
@@ -195,7 +191,7 @@ mod tests {
         .unwrap();
         let lock_path = dirs.package_dirs.target_dir.join(MOON_LOCK);
         let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
-        let built = build_standalone_wasm(dirs, false, false, None, &user_log).unwrap();
+        let built = build_standalone_wasm(dirs, false, false, &user_log).unwrap();
         // The legacy-source warning belongs to the caller's destination even
         // when command echo and progress are disabled for the nested build.
         let warnings = capture.take();

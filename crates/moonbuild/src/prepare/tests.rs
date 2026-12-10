@@ -39,7 +39,7 @@ fn read_package_desc_file_from_path_with_supported_targets_decl(
     let result = moonutil::manifest::read_package_desc_file_from_path_with_supported_targets_decl(
         path,
         allow_legacy,
-        reporter.sources(),
+        None,
         &mut warnings,
     );
     super::report_discovery_warnings(
@@ -66,13 +66,8 @@ fn discover_for_build(
     reporter: &dyn DiagnosticReporter,
 ) -> Result<DiscoverResult, DiscoverError> {
     let mut warnings = Vec::new();
-    let result = moonbuild_rupes_recta::discover::discover_for_build(
-        graph,
-        dirs,
-        jobs,
-        reporter.sources(),
-        &mut warnings,
-    );
+    let result =
+        moonbuild_rupes_recta::discover::discover_for_build(graph, dirs, jobs, &mut warnings);
     super::report_discovery_warnings(warnings, log, reporter).unwrap();
     result
 }

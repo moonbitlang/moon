@@ -217,7 +217,6 @@ fn run_build_internal(
     if cmd.watch {
         watching(
             || {
-                output.manifest_sources.clear();
                 super::runtime::report_manifest_failure(
                     f(true),
                     cmd.build_flags.output_style(),

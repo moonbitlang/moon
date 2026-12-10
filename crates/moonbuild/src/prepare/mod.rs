@@ -145,7 +145,6 @@ pub fn sync_and_discover_project(
             jobs: preparation_config.sync.jobs,
         },
         synced_modules,
-        reporter.sources(),
         &mut warnings,
     );
     report_discovery_warnings(warnings, user_log, reporter)?;
@@ -177,6 +176,7 @@ pub fn report_discovery_warnings(
                 PackageManifestWarning::PackageKind {
                     message,
                     span: Some(span),
+                    source_text,
                     warn_list,
                     fix,
                 } => {
@@ -184,6 +184,7 @@ pub fn report_discovery_warnings(
                         code: DEPRECATED_SYNTAX,
                         path,
                         span: Some(span),
+                        source_text,
                         message,
                         warn_list: format!(
                             "{}{warn_list}",
@@ -256,6 +257,7 @@ fn report_package_warning(
             reporter.report(ManifestWarning {
                 code: UNUSED_PACKAGE,
                 path: source.location.file.clone(),
+                source_text: source.location.source_text.clone(),
                 span: source
                     .alias
                     .as_ref()

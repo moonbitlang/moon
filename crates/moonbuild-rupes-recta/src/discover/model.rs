@@ -281,8 +281,6 @@ pub enum DiscoveryWarning {
 /// The result of a package discovery process.
 #[derive(Debug, Clone, Default)]
 pub struct DiscoverResult {
-    /// Source inputs shared with nested prebuild script discovery for terminal diagnostics.
-    pub manifest_sources: Option<moonutil::diagnostic::ManifestSources>,
     /// Module manifests read from the resolved source directories.
     module_infos: SecondaryMap<ModuleId, Arc<MoonMod>>,
 

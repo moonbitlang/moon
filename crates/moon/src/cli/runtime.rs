@@ -233,13 +233,7 @@ pub(super) fn report_manifest_failure<T>(
             match style {
                 OutputStyle::Fancy => {
                     let stderr = std::io::stderr().lock();
-                    let source = output.manifest_sources.get(&field.path);
-                    render_manifest_field_error(
-                        &field,
-                        source.as_deref().map(String::as_str),
-                        stderr.is_terminal(),
-                        stderr,
-                    )?;
+                    render_manifest_field_error(&field, stderr.is_terminal(), stderr)?;
                 }
                 OutputStyle::Raw => output.user_log().error(field.to_string()),
                 OutputStyle::Json => output.write_result(|writer| -> anyhow::Result<()> {

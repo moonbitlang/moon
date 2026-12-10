@@ -82,11 +82,7 @@ pub(super) fn prepare(
         }
         .single_file_package_dirs(&input)?;
         Some(moonbuild::compile::build_standalone_wasm(
-            dirs,
-            false,
-            verbose,
-            Some(&output.manifest_sources),
-            user_log,
+            dirs, false, verbose, user_log,
         )?)
     } else {
         None

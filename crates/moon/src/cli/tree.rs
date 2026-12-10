@@ -202,7 +202,6 @@ fn run_tree_json(
                 user_log,
                 &ManifestDiagnostics::collecting(
                     None,
-                    None,
                     &collect,
                     ManifestErrorPolicy::StopAfterPhase,
                 ),

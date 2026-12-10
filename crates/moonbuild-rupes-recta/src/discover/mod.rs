@@ -39,7 +39,6 @@ pub(crate) use scan::PackageInput;
 
 use crate::pkg_name::PackageFQN;
 use moonutil::{
-    diagnostic::ManifestSources,
     manifest::{module_manifest_warnings, read_dependency_module_manifest, read_module_manifest},
     project::ProjectManifest,
     resolution::{
@@ -58,13 +57,12 @@ use tracing::{info, instrument};
 /// Discover packages and prepare their build inputs across resolved modules.
 /// Formatting uses [`discover_for_fmt`] instead.
 /// Warnings remain in the caller's collection on failure. This performs no
-/// user-facing output; `sources` optionally retains the original parsed inputs.
+/// user-facing output.
 #[instrument(skip_all)]
 pub fn discover_for_build(
     module_graph: &ModuleDependencyGraph,
     dirs: &DirSyncResult,
     jobs: Option<usize>,
-    sources: Option<&ManifestSources>,
     warnings: &mut Vec<DiscoveryWarning>,
 ) -> Result<DiscoverResult, DiscoverError> {
     info!("Starting package discovery across all modules");
@@ -72,7 +70,6 @@ pub fn discover_for_build(
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
         .max(1);
     let mut res = DiscoverResult::default();
-    res.manifest_sources = sources.cloned();
     let mut modules = Vec::new();
     for (id, source) in module_graph.all_modules_and_id() {
         if matches!(source.source(), ModuleSourceKind::SingleFile(_)) {
@@ -132,7 +129,6 @@ pub fn discover_for_build(
             .collect::<Vec<_>>(),
         false,
         workers,
-        sources,
         warnings,
     )?;
     // Preserve module/lexical package order for IDs and build preparation,
@@ -164,7 +160,6 @@ pub fn discover_for_build(
 pub fn discover_for_fmt(
     source_dir: &Path,
     project_manifest: &ProjectManifest,
-    sources: Option<&ManifestSources>,
     warnings: &mut Vec<DiscoveryWarning>,
 ) -> Result<FmtProject, DiscoverError> {
     let single_module = [source_dir.to_owned()];
@@ -204,7 +199,6 @@ pub fn discover_for_fmt(
             &[(&source, module_dir.as_path(), &manifest, true)],
             true,
             1,
-            sources,
             warnings,
         )?
         .into_iter()
@@ -259,8 +253,8 @@ mod tests {
     }
 
     #[test]
-    fn failed_scan_keeps_warnings_from_every_parsed_file() -> anyhow::Result<()> {
-        use moonutil::{diagnostic::ManifestSources, manifest::PackageManifestWarning};
+    fn failed_scan_keeps_warnings_and_their_original_text() -> anyhow::Result<()> {
+        use moonutil::manifest::PackageManifestWarning;
 
         let dir = tempfile::tempdir()?;
         let root_dir = std::fs::canonicalize(dir.path())?;
@@ -278,7 +272,7 @@ mod tests {
             let package = root_dir.join(format!("pkg{index:02}"));
             std::fs::create_dir(&package)?;
             let path = package.join("moon.pkg");
-            let mut text = String::from("options(future: true)\n");
+            let mut text = String::from("options(is_main: true, future: true)\n");
             if index == 8 {
                 text.push_str("rule(name: \"duplicate\", command: \"first\")\nrule(name: \"duplicate\", command: \"second\")\n");
             }
@@ -286,40 +280,44 @@ mod tests {
             paths.push(path);
         }
         for workers in [1, 4] {
-            let sources = ManifestSources::default();
             let mut warnings = Vec::new();
-            let result =
-                discover_for_build(&graph, &dirs, Some(workers), Some(&sources), &mut warnings);
+            let result = discover_for_build(&graph, &dirs, Some(workers), &mut warnings);
             assert!(
                 matches!(result, Err(DiscoverError::CantReadPackageFile { .. })),
                 "{result:?}"
             );
-            let observed: Vec<_> = warnings
-                .iter()
-                .map(|warning| {
-                    let super::DiscoveryWarning::PackageManifest {
-                        is_project_owned: true,
-                        path,
-                        module_warn_list,
-                        warning: PackageManifestWarning::UnknownField { key, .. },
-                    } = warning
-                    else {
-                        panic!("unexpected warning: {warning:?}")
-                    };
-                    assert_eq!(key, "future");
-                    assert_eq!(module_warn_list.as_deref(), Some("+27"));
-                    path.clone()
-                })
-                .collect();
-            // The source table records which workers reached a manifest. Even
-            // when another worker fails, each of those files must keep its notice.
-            let parsed: Vec<_> = paths
-                .iter()
-                .filter(|path| sources.get(path).is_some())
-                .cloned()
-                .collect();
-            assert!(parsed.contains(&paths[8]));
-            assert_eq!(observed, parsed, "workers={workers}");
+            let mut notices = Vec::new();
+            let mut located = Vec::new();
+            for warning in &warnings {
+                let super::DiscoveryWarning::PackageManifest {
+                    is_project_owned: true,
+                    path,
+                    module_warn_list,
+                    warning,
+                } = warning
+                else {
+                    panic!("unexpected warning: {warning:?}")
+                };
+                assert_eq!(module_warn_list.as_deref(), Some("+27"));
+                match warning {
+                    PackageManifestWarning::UnknownField { key, .. } => {
+                        assert_eq!(key, "future");
+                        notices.push(path);
+                    }
+                    PackageManifestWarning::PackageKind {
+                        source_text: Some(text),
+                        ..
+                    } => {
+                        assert_eq!(text.as_str(), std::fs::read_to_string(path)?);
+                        located.push(path);
+                    }
+                    _ => panic!("unexpected warning: {warning:?}"),
+                }
+            }
+            // A scan may stop after the invalid file. Each reached parser emits
+            // both notices, including the failing parser, before its result escapes.
+            assert!(notices.contains(&&paths[8]));
+            assert_eq!(notices, located, "workers={workers}");
         }
         Ok(())
     }
@@ -330,7 +328,7 @@ mod tests {
         // MoonBit files and manifests remain valid formatter inputs.
         let dir =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fmt_invalid_native_stub");
-        let project = discover_for_fmt(&dir, &ProjectManifest::None, None, &mut Vec::new())?;
+        let project = discover_for_fmt(&dir, &ProjectManifest::None, &mut Vec::new())?;
         assert_eq!(project.packages.len(), 1);
 
         let module = &project.modules[0].module;
@@ -341,7 +339,7 @@ mod tests {
         let mut dirs = moonutil::resolution::DirSyncResult::default();
         dirs.insert(id, dir);
         assert!(matches!(
-            crate::discover::discover_for_build(&graph, &dirs, Some(2), None, &mut Vec::new()),
+            crate::discover::discover_for_build(&graph, &dirs, Some(2), &mut Vec::new()),
             Err(DiscoverError::InvalidStubPath { .. })
         ));
         Ok(())
@@ -375,7 +373,7 @@ mod tests {
                 root.join("moon.pkg"),
                 format!("options(\"native-stub\": [{stub:?}])\n"),
             )?;
-            let result = discover_for_build(&module_graph, &dirs, Some(2), None, &mut Vec::new());
+            let result = discover_for_build(&module_graph, &dirs, Some(2), &mut Vec::new());
             if valid {
                 let discovered = result?;
                 let package = discovered
@@ -412,7 +410,7 @@ mod tests {
         let mut dirs = DirSyncResult::default();
         dirs.insert(id, dir.path().to_owned());
         let mut warnings = Vec::new();
-        discover_for_build(&module_graph, &dirs, Some(2), None, &mut warnings)?;
+        discover_for_build(&module_graph, &dirs, Some(2), &mut warnings)?;
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let super::DiscoveryWarning::AmbiguousPackageName {
             package,
@@ -458,7 +456,7 @@ options(
         let mut dirs = DirSyncResult::default();
         dirs.insert(id, dir.clone());
 
-        let discovered = discover_for_build(&module_graph, &dirs, Some(2), None, &mut Vec::new())
+        let discovered = discover_for_build(&module_graph, &dirs, Some(2), &mut Vec::new())
             .expect("failed to discover test packages");
 
         let module = discovered.module_info(id);
@@ -515,7 +513,7 @@ source = ".src""#,
 
         for workers in [1, 2] {
             let discovered =
-                discover_for_build(&module_graph, &dirs, Some(workers), None, &mut Vec::new())
+                discover_for_build(&module_graph, &dirs, Some(workers), &mut Vec::new())
                     .expect("failed to discover test packages");
 
             assert!(discovered.get_package_id_by_name("example/pkg").is_some());

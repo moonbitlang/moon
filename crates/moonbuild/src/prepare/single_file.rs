@@ -68,7 +68,7 @@ pub fn discover_single_file_project(
         );
     }
     let (header, front_matter_config) = if source_kind == SingleFileSourceKind::Mbtx {
-        let config = read_mbtx_config(source_file, reporter.sources(), user_log)
+        let config = read_mbtx_config(source_file, user_log)
             .map_err(ProjectPreparationError::SingleFileParseError)?;
         (None, config)
     } else {
@@ -83,6 +83,7 @@ pub fn discover_single_file_project(
             path.source = Some(Arc::new(moonutil::package::ImportSource {
                 location: moonutil::source::SourceLocation {
                     file: source_file.to_owned(),
+                    source_text: None,
                     span: None,
                 },
                 alias: None,
@@ -139,7 +140,6 @@ pub fn discover_single_file_project(
         run_mode,
         front_matter_config.imports,
         front_matter_config.warn_list,
-        reporter.sources(),
         &mut warnings,
     );
     super::report_discovery_warnings(warnings, user_log, reporter)

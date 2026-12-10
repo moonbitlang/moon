@@ -151,12 +151,6 @@ Blocked by: CO-6, CO-7
 - Update developer reference documentation with the final ownership rules and remove this migration roadmap.
 - Done when new unclassified MoonBuild-authored output is difficult to introduce accidentally.
 
-## Remaining Diagnostic Ownership Work
-
-- Give each check attempt ownership of its parsed manifest inputs, independently of output lifetime and format.
-
-For each slice, preserve diagnostic identity, warning policy, output channels, and diagnostics collected before a failure. Do not merge domain warnings into a universal logging model.
-
 ## Review and Verification Per Slice
 
 Use the public `moon` process as the primary test seam and assert stdout and stderr separately. Add renderer tests only when formatting logic has meaningful branches that are cheaper to exercise through an injected writer. Every slice should run its focused integration tests, formatting, and the affected crate checks before review; broader workspace verification belongs at milestone boundaries.

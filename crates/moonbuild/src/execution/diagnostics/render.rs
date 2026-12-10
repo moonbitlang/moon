@@ -77,11 +77,12 @@ impl SourceReport {
 /// Render the field labels against the exact manifest text that was parsed.
 pub fn render_manifest_field_error(
     error: &moonutil::manifest::ManifestFieldError,
-    source: Option<&str>,
     color: bool,
     mut writer: impl std::io::Write,
 ) -> std::io::Result<()> {
-    let (Some(text), Some((_, primary))) = (source, error.declarations.first()) else {
+    let (Some(text), Some((_, primary))) =
+        (error.source_text.as_deref(), error.declarations.first())
+    else {
         return writeln!(writer, "{error}");
     };
     let path = error.path.to_string_lossy();
@@ -97,7 +98,7 @@ pub fn render_manifest_field_error(
     }
     .write(
         &path,
-        &ariadne::Source::from(text),
+        &ariadne::Source::from(text.as_str()),
         primary.bytes.clone(),
         error
             .declarations
@@ -109,7 +110,6 @@ pub fn render_manifest_field_error(
 
 pub fn render_manifest_warning(
     warning: &moonutil::diagnostic::ManifestWarning,
-    source: Option<&str>,
     denied: bool,
     color: bool,
     mut writer: impl Write,
@@ -119,7 +119,7 @@ pub fn render_manifest_warning(
     } else {
         (ReportKind::Warning, ariadne::Color::BrightYellow)
     };
-    let (Some(span), Some(source)) = (&warning.span, source) else {
+    let (Some(span), Some(source)) = (&warning.span, warning.source_text.as_deref()) else {
         let level = if denied { "Error" } else { "Warning" };
         write!(
             writer,
@@ -145,7 +145,7 @@ pub fn render_manifest_warning(
     }
     .write(
         &warning.path.to_string_lossy(),
-        &ariadne::Source::from(source),
+        &ariadne::Source::from(source.as_str()),
         span.clone(),
         [(span.clone(), warning.message.clone())],
         writer,
