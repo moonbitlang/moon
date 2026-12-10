@@ -680,6 +680,21 @@ fn invalid_package_values_are_check_json_diagnostics() {
             "`formatter` must be an object",
             "1:13-1:17",
         ),
+        (
+            r#"virtual(has_default: "yes")"#,
+            r#"invalid `virtual`: invalid type: string "yes", expected a boolean"#,
+            "1:1-1:8",
+        ),
+        (
+            "options(virtual: {})",
+            "invalid `virtual`: missing field `has_default`",
+            "1:18-1:20",
+        ),
+        (
+            "options(virtual_pkg: 7)",
+            "`virtual_pkg` must be an object",
+            "1:22-1:23",
+        ),
     ] {
         std::fs::write(dir.join("moon.pkg"), source).unwrap();
         let output = moon_cmd(&dir)

@@ -568,20 +568,21 @@ impl ManifestOptions {
         path: &Path,
         dsl: &moon_pkg::Dsl,
     ) -> Result<Option<T>, ManifestFieldError> {
-        match self.fields.remove(name) {
+        let spelling = self.package_field_spelling(name);
+        match self.fields.remove(spelling) {
             None | Some(Value::Null) => Ok(None),
             Some(value @ Value::Object(_)) => T::deserialize(value).map(Some).map_err(|error| {
                 ManifestFieldError::at_package_field(
                     path,
                     dsl,
-                    name,
-                    format!("invalid `{name}`: {error}"),
+                    spelling,
+                    format!("invalid `{spelling}`: {error}"),
                 )
             }),
             Some(_) => Err(ManifestFieldError::invalid_type(
                 path,
                 dsl,
-                name,
+                spelling,
                 "an object",
             )),
         }
@@ -690,7 +691,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let local_rules: Option<Vec<MoonModRule>> = options.read("rule", None)?;
     let supported_targets = options.read_package_field("supported_targets")?;
     let native_stub = options.read_package_field("native_stub")?;
-    let virtual_pkg = options.read_package_field("virtual_pkg")?;
+    let virtual_pkg = options.read_package_object("virtual_pkg", path, dsl)?;
     let implement = options.read("implement", None)?;
     let overrides = options.read("overrides", None)?;
     let max_concurrent_tests = options.read_located_package_field(
