@@ -683,7 +683,8 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         .filter(|list| spelling != "warnings" || !list.is_empty());
     // TODO: Remove recognition when moonc stops reading this deprecated option.
     // This does not restore Moon's removed test-import-all behavior.
-    let legacy_test_import_all: Option<bool> = options.read("test-import-all", None)?;
+    let legacy_test_import_all: Option<bool> =
+        options.read_located_package_field("test-import-all", "a boolean", path, dsl)?;
     let proof_enabled =
         options.read_located_package_field("proof_enabled", "a boolean", path, dsl)?;
     let targets = options.read("targets", None)?;

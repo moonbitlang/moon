@@ -656,6 +656,11 @@ fn invalid_package_values_are_check_json_diagnostics() {
             "1:20-1:40",
         ),
         (
+            r#"options("test-import-all": "yes")"#,
+            "`test-import-all` must be a boolean",
+            "1:28-1:33",
+        ),
+        (
             r#"experimental = "yes""#,
             "`experimental` must be a boolean",
             "1:16-1:21",
