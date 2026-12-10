@@ -561,6 +561,32 @@ impl ManifestOptions {
         self.read(spelling, None)
             .map_err(|_| ManifestFieldError::invalid_type(path, dsl, spelling, expected))
     }
+
+    fn read_package_object<T: serde::de::DeserializeOwned>(
+        &mut self,
+        name: &str,
+        path: &Path,
+        dsl: &moon_pkg::Dsl,
+    ) -> Result<Option<T>, ManifestFieldError> {
+        let spelling = self.package_field_spelling(name);
+        match self.fields.remove(spelling) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value @ Value::Object(_)) => T::deserialize(value).map(Some).map_err(|error| {
+                ManifestFieldError::at_package_field(
+                    path,
+                    dsl,
+                    spelling,
+                    format!("invalid `{spelling}`: {error}"),
+                )
+            }),
+            Some(_) => Err(ManifestFieldError::invalid_type(
+                path,
+                dsl,
+                spelling,
+                "an object",
+            )),
+        }
+    }
 }
 
 impl ManifestFieldError {
@@ -592,8 +618,17 @@ impl ManifestFieldError {
         }
     }
 
-    /// Look up the written spelling after declaration checks have established uniqueness.
     fn invalid_type(path: &Path, dsl: &moon_pkg::Dsl, spelling: &str, expected: &str) -> Self {
+        Self::at_package_field(
+            path,
+            dsl,
+            spelling,
+            format!("`{spelling}` must be {expected}"),
+        )
+    }
+
+    /// Look up the written spelling after declaration checks have established uniqueness.
+    fn at_package_field(path: &Path, dsl: &moon_pkg::Dsl, spelling: &str, message: String) -> Self {
         use super::ManifestFieldLabel::{Key, Value};
 
         let declarations = dsl
@@ -608,7 +643,7 @@ impl ManifestFieldError {
             .collect();
         Self {
             error_code: crate::diagnostic::INVALID_MOON_PKG_CONFIG,
-            message: format!("`{spelling}` must be {expected}"),
+            message,
             path: path.into(),
             source_text: None,
             declarations,
@@ -637,9 +672,10 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         dsl,
     )?;
     let is_main = options.read_located_package_field("is_main", "a boolean", path, dsl)?;
-    let pkgtype: Option<PkgType> = options.read("pkgtype", None)?;
+    let pkgtype: Option<PkgType> = options.read_package_object("pkgtype", path, dsl)?;
     let link = options.read("link", None)?;
-    let formatter: Option<MoonPkgFormatterJSON> = options.read("formatter", None)?;
+    let formatter: Option<MoonPkgFormatterJSON> =
+        options.read_package_object("formatter", path, dsl)?;
     let spelling = options.package_field_spelling("warn_list");
     let warn_list = options
         .read::<String>(spelling, None)
@@ -655,7 +691,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let local_rules: Option<Vec<MoonModRule>> = options.read("rule", None)?;
     let supported_targets = options.read_package_field("supported_targets")?;
     let native_stub = options.read_package_field("native_stub")?;
-    let virtual_pkg = options.read_package_field("virtual_pkg")?;
+    let virtual_pkg = options.read_package_object("virtual_pkg", path, dsl)?;
     let implement = options.read("implement", None)?;
     let overrides = options.read("overrides", None)?;
     let max_concurrent_tests = options.read_located_package_field(

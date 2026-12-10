@@ -655,6 +655,46 @@ fn invalid_package_values_are_check_json_diagnostics() {
             "`max-concurrent-tests` must be an unsigned 32-bit integer",
             "1:33-1:43",
         ),
+        (
+            r#"pkgtype(kind: "binary")"#,
+            "invalid `pkgtype`: unknown variant `binary`, expected one of `library`, `executable`, `foreign_library`",
+            "1:1-1:8",
+        ),
+        (
+            "pkgtype()",
+            "invalid `pkgtype`: missing field `kind`",
+            "1:1-1:8",
+        ),
+        (
+            "options(pkgtype: true)",
+            "`pkgtype` must be an object",
+            "1:18-1:22",
+        ),
+        (
+            "formatter(ignore: [true])",
+            "invalid `formatter`: invalid type: boolean `true`, expected a string",
+            "1:1-1:10",
+        ),
+        (
+            "formatter = true",
+            "`formatter` must be an object",
+            "1:13-1:17",
+        ),
+        (
+            r#"virtual(has_default: "yes")"#,
+            r#"invalid `virtual`: invalid type: string "yes", expected a boolean"#,
+            "1:1-1:8",
+        ),
+        (
+            "options(virtual: {})",
+            "invalid `virtual`: missing field `has_default`",
+            "1:18-1:20",
+        ),
+        (
+            "options(virtual_pkg: 7)",
+            "`virtual_pkg` must be an object",
+            "1:22-1:23",
+        ),
     ] {
         std::fs::write(dir.join("moon.pkg"), source).unwrap();
         let output = moon_cmd(&dir)

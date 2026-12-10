@@ -147,6 +147,8 @@ expects an unsigned 32-bit integer. Invalid values produce E4192 at the written
 value in terminal and JSON diagnostics. Labels preserve the spelling in
 `options(...)`, including `warn-list`, `proof-enabled`, `is-main`, and
 `max-concurrent-tests`.
+For invalid `pkgtype`, `formatter`, or `virtual` objects, E4192 highlights the
+call name or the assigned value, including values in `options(...)`.
 Legacy `moon.pkg.json` files use their own `MoonPkgJSON` converter. Both converters
 share package-kind resolution, import warnings, formatter defaults, and rule
 validation. Both readers collect unknown option keys, including nested keys.
