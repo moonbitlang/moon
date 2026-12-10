@@ -626,6 +626,58 @@ fn invalid_package_warning_values_reach_terminal_and_json() {
 }
 
 #[test]
+fn invalid_package_values_are_check_json_diagnostics() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    for (source, message, loc) in [
+        (
+            r#"experimental = "yes""#,
+            "`experimental` must be a boolean",
+            "1:16-1:21",
+        ),
+        (
+            r#"options("proof-enabled": 7)"#,
+            "`proof-enabled` must be a boolean",
+            "1:26-1:27",
+        ),
+        (
+            r#"options("is-main": "yes")"#,
+            "`is-main` must be a boolean",
+            "1:20-1:25",
+        ),
+        (
+            r#"options("allow-experimental-packages": [true])"#,
+            "`allow-experimental-packages` must be a boolean or an array of package names",
+            "1:40-1:46",
+        ),
+        (
+            r#"options("max-concurrent-tests": 4294967296)"#,
+            "`max-concurrent-tests` must be an unsigned 32-bit integer",
+            "1:33-1:43",
+        ),
+    ] {
+        std::fs::write(dir.join("moon.pkg"), source).unwrap();
+        let output = moon_cmd(&dir)
+            .args(["check", "--json"])
+            .assert()
+            .failure()
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(report["messages"], serde_json::json!([]), "{source}");
+        assert_eq!(report["summary"]["moon_errors"], 0, "{source}");
+        assert_eq!(report["summary"]["diagnostic_errors"], 1, "{source}");
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        let diagnostic = &diagnostics[0];
+        assert_eq!(diagnostic["level"], "error", "{source}");
+        assert_eq!(diagnostic["error_code"], 4192, "{source}");
+        assert_eq!(diagnostic["message"], message, "{source}");
+        assert_eq!(diagnostic["loc"], loc, "{source}");
+    }
+}
+
+#[test]
 fn removed_package_name_requires_explicit_pkgtype() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/removed-name\"\n").unwrap();

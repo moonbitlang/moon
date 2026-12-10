@@ -139,9 +139,13 @@ first. This includes aliases inside `options(...)`, such as `"warn-list"` for
 and `rule` may repeat.
 
 Moon lowers the checked declarations to ordered DSL entries and converts them
-to `MoonPkg`, using JSON-shaped values to decode individual fields. When the
-package warning list has the wrong type, the field reader reports E4192 at its
-value in terminal and JSON diagnostics, including for `options("warn-list": ...)`.
+to `MoonPkg`, using JSON-shaped values to decode individual fields. The package
+warning list expects a string. The `experimental`, `proof_enabled`, and `is_main`
+settings expect booleans. The test concurrency limit (`max_concurrent_tests`)
+expects an unsigned 32-bit integer. Invalid values produce E4192 at the written
+value in terminal and JSON diagnostics. Labels preserve the spelling in
+`options(...)`, including `warn-list`, `proof-enabled`, `is-main`, and
+`max-concurrent-tests`.
 Legacy `moon.pkg.json` files use their own `MoonPkgJSON` converter. Both converters
 share package-kind resolution, import warnings, formatter defaults, and rule
 validation. Both readers collect unknown option keys, including nested keys.
@@ -615,6 +619,8 @@ Experimental status does not propagate to a package's dependents.
 The importing package can acknowledge dependencies through
 `options("allow-experimental-packages": ...)`: `true` allows all, `false` or
 omission allows none, and a string list allows exact fully qualified package names.
+An invalid allowance in `moon.pkg` produces E4192 at the option value, using
+the spelling the importer wrote (`allow-experimental-packages` or `allow_experimental_packages`).
 Import aliases and package prefixes do not match. The allowance is local to the
 importer and does not propagate through the graph. Legacy JSON uses the same key
 at the top level. The package solver collects these warnings as domain data.

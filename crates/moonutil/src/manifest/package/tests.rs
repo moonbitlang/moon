@@ -57,6 +57,20 @@ fn assert_duplicate(error: anyhow::Error, field: &str, source: &str) {
     }
 }
 
+fn assert_package_type_error(source: &str, key: &str, value: &str, expected: &str) {
+    let error = convert_test_pkg_dsl(source)
+        .unwrap_err()
+        .downcast::<ManifestFieldError>()
+        .unwrap();
+    assert_eq!(error.error_code, 4192);
+    assert_eq!(error.message, format!("`{key}` must be {expected}"));
+    let [(label, span)] = error.declarations.as_slice() else {
+        panic!("expected one labelled value in {source}");
+    };
+    assert_eq!(label.to_string(), format!("value of `{key}`"));
+    assert_eq!(&source[span.bytes.clone()], value);
+}
+
 fn assert_pkg_dsl_matches_json(source: &str, json: Value) {
     let mut dsl_warnings = Vec::new();
     let mut json_warnings = Vec::new();
@@ -173,13 +187,17 @@ fn experimental_package_configuration_rejects_invalid_values() {
         ("allow-experimental-packages", "[true]"),
         ("allow-experimental-packages", "{}"),
         ("allow-experimental-packages", "1"),
+        ("allow_experimental_packages", "[false]"),
     ] {
-        let source = if key == "experimental" {
-            format!("experimental = {value}")
+        let (source, expected) = if key == "experimental" {
+            (format!("experimental = {value}"), "a boolean")
         } else {
-            format!("options(\"{key}\": {value})")
+            (
+                format!("options(\"{key}\": {value})"),
+                "a boolean or an array of package names",
+            )
         };
-        assert!(convert_test_pkg_dsl(&source).is_err(), "{source}");
+        assert_package_type_error(&source, key, value, expected);
         assert!(
             serde_json_lenient::from_str::<MoonPkgJSON>(&format!(r#"{{"{key}": {value}}}"#))
                 .is_err(),
@@ -253,6 +271,38 @@ fn warning_type_error_labels_the_written_value() {
     assert_eq!(label.to_string(), "value of `warn_list`");
     assert_eq!(&source[span.bytes.clone()], "[1, 2]");
     assert_eq!((span.loc.start.line, span.loc.start.column), (2, 51));
+}
+
+#[test]
+fn boolean_type_errors_label_the_written_value() {
+    for (source, key, value) in [
+        (r#"experimental = "yes""#, "experimental", r#""yes""#),
+        ("proof_enabled = []", "proof_enabled", "[]"),
+        (r#"options("proof-enabled": 7)"#, "proof-enabled", "7"),
+        (r#"options("is-main": "true")"#, "is-main", r#""true""#),
+        ("options(is_main: 0)", "is_main", "0"),
+    ] {
+        assert_package_type_error(source, key, value, "a boolean");
+    }
+}
+
+#[test]
+fn max_concurrent_tests_labels_invalid_limits() {
+    for (source, key, value) in [
+        ("max_concurrent_tests = -1", "max_concurrent_tests", "-1"),
+        (
+            r#"options("max-concurrent-tests": 4294967296)"#,
+            "max-concurrent-tests",
+            "4294967296",
+        ),
+        (
+            r#"max_concurrent_tests = "4""#,
+            "max_concurrent_tests",
+            r#""4""#,
+        ),
+    ] {
+        assert_package_type_error(source, key, value, "an unsigned 32-bit integer");
+    }
 }
 
 #[test]
