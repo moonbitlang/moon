@@ -262,7 +262,7 @@ fn insert_black_box_dep(
                 .push(PackageWarning::ImplicitBlackboxAlias {
                     importer: pid,
                     dependency: t.package,
-                    span: declaration.map(|decl| decl.alias.as_ref().unwrap_or(&decl.path).clone()),
+                    declaration: declaration.cloned(),
                 });
         }
         // replace the existing one's alias with its full name
@@ -313,7 +313,7 @@ fn resolve_import<'a>(
         mid,
         pid,
         &path.text,
-        path.location.as_ref().map(|spans| &spans.path),
+        path.source.as_ref().map(|source| &source.location),
     )?;
 
     // A virtual package implementation cannot be imported
@@ -363,7 +363,7 @@ fn resolve_import_raw<'a>(
     mid: ModuleId,
     pid: PackageId,
     import_source: &str,
-    location: Option<&moonutil::moon_pkg::Span>,
+    location: Option<&moonutil::source::SourceLocation>,
 ) -> Result<(PackageId, &'a DiscoveredPackage), PackageResolutionError> {
     trace!("Resolving import '{}' for package {:?}", import_source, pid);
 
@@ -375,9 +375,7 @@ fn resolve_import_raw<'a>(
         return Err(PackageResolutionError::ImportNotFound {
             import: import_source.to_owned(),
             package_fqn: builder.packages.fqn(pid).into(),
-            location: location
-                .zip(builder.packages.get_package(pid).manifest_path.as_ref())
-                .map(|(location, path)| Box::new((path.clone(), location.clone()))),
+            location: location.cloned().map(Box::new),
         });
     };
 
@@ -445,8 +443,8 @@ fn add_dep_edges_for_import(
                 alias: import.alias.map(Into::into),
                 import_all: import.import_all,
                 kind: import_source_kind,
-                declaration: import.path.location.clone().map(|spans| ImportDeclaration {
-                    spans,
+                declaration: import.path.source.clone().map(|source| ImportDeclaration {
+                    source,
                     supplies_alias: true,
                 }),
             },

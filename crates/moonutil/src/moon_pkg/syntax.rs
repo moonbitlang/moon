@@ -16,13 +16,13 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use super::lexer::Span;
+use crate::source::{Pos, Span};
 
 /// The lexer supplies both coordinates. Chumsky combines the first and last
 /// token endpoints when it wraps a larger syntax node.
 impl chumsky::span::Span for Span {
     type Context = ();
-    type Offset = (usize, super::Pos);
+    type Offset = (usize, Pos);
 
     fn new((): (), range: std::ops::Range<Self::Offset>) -> Self {
         Self {
@@ -126,7 +126,7 @@ pub struct ImportItem {
 
 /// Source ranges of the names written in one import item.
 #[derive(Debug, Clone)]
-pub struct ImportSpans {
+pub(crate) struct ImportSpans {
     pub path: Span,
     pub alias: Option<Span>,
 }

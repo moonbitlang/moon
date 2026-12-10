@@ -16,9 +16,9 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{collections::HashSet, sync::Arc};
 
-use moonutil::{moon_pkg::ImportSpans, resolution::ModuleSource};
+use moonutil::{package::ImportSource, resolution::ModuleSource, source::SourceLocation};
 use petgraph::prelude::DiGraphMap;
 use slotmap::SparseSecondaryMap;
 
@@ -42,17 +42,17 @@ pub struct DepEdge {
 
 #[derive(Debug, Clone)]
 pub struct ImportDeclaration {
-    pub spans: Arc<ImportSpans>,
+    pub source: Arc<ImportSource>,
     /// A generated alias still refers to the written path, but has no alias declaration.
     pub supplies_alias: bool,
 }
 
 impl DepEdge {
-    pub(super) fn binding_declaration(&self) -> Option<&Arc<ImportSpans>> {
+    pub(super) fn binding_declaration(&self) -> Option<&Arc<ImportSource>> {
         self.declaration
             .as_ref()
             .filter(|decl| decl.supplies_alias)
-            .map(|decl| &decl.spans)
+            .map(|decl| &decl.source)
     }
 
     pub(super) fn set_implicit_alias(&mut self, alias: arcstr::Substr) {
@@ -113,7 +113,7 @@ pub enum PackageWarning {
     ImplicitBlackboxAlias {
         importer: PackageId,
         dependency: PackageId,
-        span: Option<moonutil::moon_pkg::Span>,
+        declaration: Option<Arc<ImportSource>>,
     },
     ExecutableDependency {
         importer: PackageId,
@@ -138,7 +138,7 @@ pub enum PackageResolutionError {
     ImportNotFound {
         import: String,
         package_fqn: PackageFQNWithSource,
-        location: Option<Box<(PathBuf, moonutil::moon_pkg::Span)>>,
+        location: Option<Box<SourceLocation>>,
     },
 
     #[error(
@@ -170,8 +170,8 @@ pub enum PackageResolutionError {
         second_import_node: BuildTarget,
         second_import: PackageFQNWithSource,
         second_import_kind: TargetKind,
-        /// Earlier and later declarations in the importing manifest.
-        declarations: Option<Box<(PathBuf, [Arc<ImportSpans>; 2])>>,
+        /// Earlier and later written declarations that supply these aliases.
+        declarations: Option<Box<[Arc<ImportSource>; 2]>>,
     },
 
     #[error(
@@ -222,8 +222,8 @@ pub enum PackageResolutionError {
         importer: PackageFQNWithSource,
         dependency_node: BuildTarget,
         dependency: PackageFQNWithSource,
-        /// The importing manifest or single-file input, and the written path when available.
-        location: Option<Box<(PathBuf, Option<moonutil::moon_pkg::Span>)>>,
+        /// Source of the selected import declaration, when supplied by its reader.
+        location: Option<Box<SourceLocation>>,
     },
 
     #[error("Multiple errors occurred during package solving:\n{0}")]

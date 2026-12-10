@@ -16,12 +16,16 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use std::path::Path;
+use std::{ops::Range, path::Path, sync::Arc};
 
 use anyhow::Context;
 use indexmap::IndexMap;
 
-use crate::{constants::DOT_MBT_DOT_MD, package::Import};
+use crate::{
+    constants::DOT_MBT_DOT_MD,
+    package::{Import, ImportSource},
+    source::SourceLocation,
+};
 
 #[derive(Debug, serde::Deserialize)]
 pub struct MbtMdHeader {
@@ -70,19 +74,28 @@ impl MbtxFrontMatter {
     pub fn from_file(path: &Path) -> anyhow::Result<Self> {
         let content = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read .mbtx file `{}`", path.display()))?;
-        Self::parse(&content)
+        Self::parse(&content, path)
             .with_context(|| format!("invalid .mbtx front matter in `{}`", path.display()))
     }
 
-    pub fn parse(content: &str) -> anyhow::Result<Self> {
+    /// Decode declarations with positions in the original source. The logical
+    /// filename need not exist; this entry point does not read the filesystem.
+    pub fn parse(content: &str, path: &Path) -> anyhow::Result<Self> {
         let (front_matter, body) = extract_mbtx_front_matter(content)?;
         let mut header = Self::default();
         let mut warnings = None;
         // TODO: Remove the legacy prelude parser when imports outside front matter
         // are retired. It also supports old imports following a permission header.
-        let legacy_import = extract_mbtx_import_source(body).unwrap_or("");
-        for (source, is_front_matter) in [(front_matter, true), (legacy_import, false)] {
-            let parsed = crate::moon_pkg::parse(source)?;
+        let legacy_import = extract_mbtx_import_source(&content[body.clone()])
+            .map(|range| body.start + range.start..body.start + range.end)
+            .unwrap_or(body.start..body.start);
+        for (region, is_front_matter) in [(front_matter, true), (legacy_import, false)] {
+            let parsed = crate::moon_pkg::parse_region(content, region)?;
+            let mut spans = parsed
+                .field_locations
+                .iter()
+                .filter(|field| field.name == "import")
+                .flat_map(|field| &field.imports);
             for (key, value) in parsed.iter() {
                 match key {
                     "import" => {
@@ -91,14 +104,22 @@ impl MbtxFrontMatter {
                         }) {
                             anyhow::bail!("Conditional imports are only supported in moon.pkg.");
                         }
-                        // FIXME: Preserve import spans in full-script coordinates through
-                        // decoding and path normalization so diagnostics can underline the
-                        // import in the original .mbtx file.
-                        header
-                            .imports
-                            .extend(serde_json_lenient::from_value::<Vec<Import>>(
-                                value.clone(),
-                            )?);
+                        let imports = serde_json_lenient::from_value::<Vec<Import>>(value.clone())?;
+                        for mut import in imports {
+                            let span = spans.next().expect("each DSL import has a path token");
+                            let (Import::Simple(import_path)
+                            | Import::Alias {
+                                path: import_path, ..
+                            }) = &mut import;
+                            import_path.source = Some(Arc::new(ImportSource {
+                                location: SourceLocation {
+                                    file: path.to_owned(),
+                                    span: Some(span.path.clone()),
+                                },
+                                alias: span.alias.clone(),
+                            }));
+                            header.imports.push(import);
+                        }
                     }
                     "warnings" if is_front_matter => {
                         anyhow::ensure!(
@@ -119,6 +140,7 @@ impl MbtxFrontMatter {
                     _ => anyhow::bail!("Unexpected key `{key}` in .mbtx front matter."),
                 }
             }
+            debug_assert!(spans.next().is_none());
         }
         if let Some(warnings) = warnings {
             header.warn_list = crate::manifest::decode_warnings(warnings, ".mbtx front matter")?;
@@ -128,9 +150,9 @@ impl MbtxFrontMatter {
 }
 
 /// Compiler front matter fences contain at least three hyphens; the opening
-/// and closing lengths need not match. Keep the body borrowed for legacy imports.
-fn extract_mbtx_front_matter(content: &str) -> anyhow::Result<(&str, &str)> {
-    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+/// and closing lengths need not match. Ranges always address the original input.
+fn extract_mbtx_front_matter(source: &str) -> anyhow::Result<(Range<usize>, Range<usize>)> {
+    let content = source.strip_prefix('\u{feff}').unwrap_or(source);
     // A shebang belongs on the first line. Strip it before looking for either
     // front matter or the legacy import prelude, without changing source files.
     let content = if content.starts_with("#!") {
@@ -144,21 +166,21 @@ fn extract_mbtx_front_matter(content: &str) -> anyhow::Result<(&str, &str)> {
         let delimiter = line.trim();
         delimiter.len() >= 3 && delimiter.bytes().all(|byte| byte == b'-')
     }) else {
-        return Ok(("", content));
+        return Ok((0..0, source.len() - content.len()..source.len()));
     };
-    let start = first.len();
+    let start = source.len() - trimmed.len() + first.len();
     let mut end = start;
     for line in lines {
         let delimiter = line.trim();
         if delimiter.len() >= 3 && delimiter.bytes().all(|byte| byte == b'-') {
-            return Ok((&trimmed[start..end], &trimmed[end + line.len()..]));
+            return Ok((start..end, end + line.len()..source.len()));
         }
         end += line.len();
     }
     anyhow::bail!("Unterminated .mbtx front matter: expected a closing `---` line.")
 }
 
-fn extract_mbtx_import_source(content: &str) -> Option<&str> {
+fn extract_mbtx_import_source(content: &str) -> Option<Range<usize>> {
     static IMPORT_BLOCK_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let import_block_re = IMPORT_BLOCK_RE.get_or_init(|| {
         regex::Regex::new(
@@ -169,16 +191,93 @@ fn extract_mbtx_import_source(content: &str) -> Option<&str> {
     import_block_re
         .captures(content)
         .and_then(|captures| captures.name("import"))
-        .map(|import| import.as_str())
+        .map(|import| import.range())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{MbtxFrontMatter, extract_mbtx_front_matter, extract_mbtx_import_source};
 
+    fn parse(content: &str) -> anyhow::Result<MbtxFrontMatter> {
+        MbtxFrontMatter::parse(content, std::path::Path::new("script.mbtx"))
+    }
+
+    #[test]
+    fn import_sources_retain_script_coordinates_and_spelling() {
+        use crate::source::Pos;
+        let original = "#!/usr/bin/env moonx\n---\nimport { \"moonbitlang/core/internal/hidden\" }\n---\nfn main {}\n";
+        for (source, bytes) in [
+            (original.to_owned(), 34..68),
+            (original.replace('\n', "\r\n"), 36..70),
+            (
+                format!("\u{feff}{}", original.replace('\n', "\r\n")),
+                39..73,
+            ),
+        ] {
+            let header = parse(&source).unwrap();
+            let origin = header.imports[0].path().source.as_ref().unwrap();
+            assert_eq!(origin.location.file, std::path::Path::new("script.mbtx"));
+            let span = origin.location.span.as_ref().unwrap();
+            assert_eq!(span.bytes, bytes);
+            assert_eq!(
+                span.loc,
+                Pos {
+                    line: 3,
+                    column: 10
+                }..Pos {
+                    line: 3,
+                    column: 44
+                }
+            );
+            assert_eq!(
+                &source[span.bytes.clone()],
+                r#""moonbitlang/core/internal/hidden""#
+            );
+        }
+
+        let source = r#"---
+permission(env: { "猫": true }); import { "example/lib@1.2.3/\u0068idden" @name }
+---
+// Legacy prelude: the same decoded import is a separate occurrence.
+import { "example/lib@1.2.3/hidden" }
+fn main {}
+"#;
+        let header = parse(source).unwrap();
+        let first = header.imports[0].path().source.as_ref().unwrap();
+        let second = header.imports[1].path().source.as_ref().unwrap();
+        let span = first.location.span.as_ref().unwrap();
+        assert_eq!(
+            span.loc,
+            Pos {
+                line: 2,
+                column: 42
+            }..Pos {
+                line: 2,
+                column: 73
+            }
+        );
+        assert_eq!(
+            &source[span.bytes.clone()],
+            r#""example/lib@1.2.3/\u0068idden""#
+        );
+        assert_eq!(
+            &source[first.alias.as_ref().unwrap().bytes.clone()],
+            "@name"
+        );
+        assert_eq!(header.imports[0].get_path(), header.imports[1].get_path());
+        assert_eq!(
+            second.location.span.as_ref().unwrap().loc.start,
+            Pos {
+                line: 5,
+                column: 10
+            }
+        );
+        assert_ne!(first.location.span, second.location.span);
+    }
+
     #[test]
     fn parses_script_declarations_using_moon_pkg_grammar() {
-        let header = MbtxFrontMatter::parse(
+        let header = parse(
             r#"---
 // Import a package and configure its use in the script.
 import { "moonbitlang/core/env" @env }
@@ -211,7 +310,7 @@ fn main {}
 
     #[test]
     fn combines_front_matter_and_legacy_imports_in_source_order() {
-        let header = MbtxFrontMatter::parse(
+        let header = parse(
             r#"---
 import { "example/lib/first" }
 permission()
@@ -240,20 +339,18 @@ fn main {}
     fn supports_compiler_front_matter_fences() {
         for (opening, closing) in [("---", "---"), ("----", "----"), ("-----", "---")] {
             let source = format!("{opening}\npermission()\n{closing}\nfn main {{}}\n");
-            let header = MbtxFrontMatter::parse(&source).unwrap();
+            let header = parse(&source).unwrap();
             assert!(header.permission.is_some(), "header: {source}");
         }
     }
 
     #[test]
     fn supports_crlf_bom_empty_and_permission_only_headers() {
-        let header =
-            MbtxFrontMatter::parse("\u{feff}\r\n---\r\npermission()\r\n---\r\nfn main {}\r\n")
-                .unwrap();
+        let header = parse("\u{feff}\r\n---\r\npermission()\r\n---\r\nfn main {}\r\n").unwrap();
         assert!(header.imports.is_empty());
         assert_eq!(header.permission.unwrap(), serde_json_lenient::json!({}));
         for source in ["---\n---", "fn main {}", "// ordinary comment\nfn main {}"] {
-            let header = MbtxFrontMatter::parse(source).unwrap();
+            let header = parse(source).unwrap();
             assert!(header.imports.is_empty());
             assert!(header.permission.is_none());
         }
@@ -268,7 +365,7 @@ fn main {}
             ] {
                 let source = format!("{bom}#!/usr/bin/env moonx\n\n{declarations}fn main {{}}\n")
                     .replace('\n', newline);
-                let header = MbtxFrontMatter::parse(&source).unwrap();
+                let header = parse(&source).unwrap();
                 assert_eq!(header.imports.len(), 1);
                 assert_eq!(header.imports[0].get_path(), "moonbitlang/core/env");
                 assert_eq!(
@@ -285,16 +382,19 @@ fn main {}
             "\n#!/usr/bin/env moonx\n---\npermission()\n---\n",
             "// comment\n#!/usr/bin/env moonx\n---\npermission()\n---\n",
         ] {
-            assert_eq!(extract_mbtx_front_matter(source).unwrap(), ("", source));
+            assert_eq!(
+                extract_mbtx_front_matter(source).unwrap(),
+                (0..0, 0..source.len())
+            );
         }
-        let header = MbtxFrontMatter::parse("#!/usr/bin/env moonx").unwrap();
+        let header = parse("#!/usr/bin/env moonx").unwrap();
         assert!(header.imports.is_empty());
         assert!(header.permission.is_none());
     }
 
     #[test]
     fn leaves_permission_schema_validation_to_the_runtime() {
-        let header = MbtxFrontMatter::parse("---\npermission(env: true)\n---\n").unwrap();
+        let header = parse("---\npermission(env: true)\n---\n").unwrap();
         assert_eq!(
             header.permission.unwrap(),
             serde_json_lenient::json!({"env": true})
@@ -329,15 +429,15 @@ fn main {}
                 "Conditional imports",
             ),
         ] {
-            let error = MbtxFrontMatter::parse(source).unwrap_err();
+            let error = parse(source).unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
         }
-        assert!(MbtxFrontMatter::parse("---\npermission(env: [)\n---").is_err());
+        assert!(parse("---\npermission(env: [)\n---").is_err());
     }
 
     #[test]
     fn empty_warning_list_uses_package_defaults() {
-        let header = MbtxFrontMatter::parse("---\nwarnings = \"\"\n---").unwrap();
+        let header = parse("---\nwarnings = \"\"\n---").unwrap();
         assert_eq!(header.warn_list, None);
     }
 
@@ -347,10 +447,10 @@ fn main {}
             extract_mbtx_front_matter("fn main {}\n---\npermission()\n---")
                 .unwrap()
                 .0,
-            ""
+            0..0
         );
         assert!(
-            MbtxFrontMatter::parse("// ordinary comment\nfn main {}")
+            parse("// ordinary comment\nfn main {}")
                 .unwrap()
                 .permission
                 .is_none()
@@ -363,12 +463,12 @@ fn main {}
             let source = format!(
                 "---\nimport {{ \"moonbitlang/core/env\" }}\n---\n{policy}\nfn main {{}}\n"
             );
-            let header = MbtxFrontMatter::parse(&source).unwrap();
+            let header = parse(&source).unwrap();
             assert_eq!(header.imports.len(), 1);
             assert!(header.permission.is_none());
 
             let source = format!("---\npermission()\n---\n{policy}\nfn main {{}}\n");
-            let header = MbtxFrontMatter::parse(&source).unwrap();
+            let header = parse(&source).unwrap();
             assert_eq!(header.permission, Some(serde_json_lenient::json!({})));
         }
     }
@@ -376,14 +476,17 @@ fn main {}
     #[test]
     fn extract_mbtx_import_source_returns_none_without_import() {
         let input = "fn main { println(\"ok\") }\n";
-        assert_eq!(extract_mbtx_import_source(input), None);
+        assert_eq!(
+            extract_mbtx_import_source(input).map(|range| &input[range]),
+            None
+        );
     }
 
     #[test]
     fn extract_mbtx_import_source_supports_crlf() {
         let input = "import {\r\n  \"a/b@0.1.0/c\",\r\n}\r\n\r\nfn main {}\r\n";
         assert_eq!(
-            extract_mbtx_import_source(input),
+            extract_mbtx_import_source(input).map(|range| &input[range]),
             Some("import {\r\n  \"a/b@0.1.0/c\",\r\n}\r\n")
         );
     }
@@ -392,7 +495,7 @@ fn main {}
     fn extract_mbtx_import_source_stops_before_doc_comment_sentinel() {
         let input = "import {\n  \"a/b@0.1.0/c\",\n}\n///|\nfn main {}\n";
         assert_eq!(
-            extract_mbtx_import_source(input),
+            extract_mbtx_import_source(input).map(|range| &input[range]),
             Some("import {\n  \"a/b@0.1.0/c\",\n}\n")
         );
     }
@@ -401,7 +504,7 @@ fn main {}
     fn extract_mbtx_import_source_stops_before_pub_sentinel() {
         let input = "import {\n  \"a/b@0.1.0/c\",\n}\npub fn main {}\n";
         assert_eq!(
-            extract_mbtx_import_source(input),
+            extract_mbtx_import_source(input).map(|range| &input[range]),
             Some("import {\n  \"a/b@0.1.0/c\",\n}\n")
         );
     }
@@ -416,7 +519,7 @@ import {
 }
 "#;
         assert_eq!(
-            extract_mbtx_import_source(input),
+            extract_mbtx_import_source(input).map(|range| &input[range]),
             Some("import {\n  \"a/b@0.1.0/c\",\n}\n")
         );
     }
@@ -425,7 +528,7 @@ import {
     fn extract_mbtx_import_source_finds_import_after_leading_comment() {
         let input = "// leading comment\nimport {\n  \"a/b@0.1.0/c\",\n}\nfn main {}\n";
         assert_eq!(
-            extract_mbtx_import_source(input),
+            extract_mbtx_import_source(input).map(|range| &input[range]),
             Some("import {\n  \"a/b@0.1.0/c\",\n}\n")
         );
     }

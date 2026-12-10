@@ -16,14 +16,16 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use anyhow::Context;
 use chumsky::{error::RichReason, input::MappedInput, prelude::*};
 
 use super::{
     cfg,
-    lexer::{self, Span, Token, TokenKind},
+    lexer::{self, Token, TokenKind},
     lower::ParseError,
     syntax::*,
 };
+use crate::source::Span;
 use TokenKind as T;
 #[cfg(test)]
 use serde_json_lenient::json;
@@ -190,7 +192,20 @@ fn declarations<'a>() -> impl Rule<'a, Vec<Located<Declaration>>> {
 
 /// Parse manifest syntax, retaining the original source range of each node.
 pub fn parse_syntax(source: &str) -> anyhow::Result<Vec<Located<Declaration>>> {
-    let mut tokens = lexer::tokenize(source)?;
+    parse_syntax_region(source, 0..source.len())
+}
+
+fn parse_syntax_region(
+    source: &str,
+    region: std::ops::Range<usize>,
+) -> anyhow::Result<Vec<Located<Declaration>>> {
+    source.get(region.clone()).with_context(|| {
+        format!(
+            "invalid source region {region:?} for {} UTF-8 bytes",
+            source.len()
+        )
+    })?;
+    let mut tokens = lexer::tokenize_region(source, region)?;
     let eof = tokens.pop().expect("tokenize always emits EOF").span;
     let input: Tokens<'_> = tokens.as_slice().map(eof, |t: &Token| (&t.kind, &t.span));
     declarations().parse(input).into_result().map_err(|errors| {
@@ -218,7 +233,59 @@ pub fn parse_syntax(source: &str) -> anyhow::Result<Vec<Located<Declaration>>> {
 
 /// Decode located declarations into the ordered entries used by manifest readers.
 pub fn parse(source: &str) -> anyhow::Result<Dsl> {
-    Dsl::from_syntax(source, parse_syntax(source)?)
+    parse_region(source, 0..source.len())
+}
+
+/// Parse declarations within a source region, retaining coordinates in the
+/// original text for tokens, errors, and decoded fields.
+pub(crate) fn parse_region(source: &str, region: std::ops::Range<usize>) -> anyhow::Result<Dsl> {
+    let declarations = parse_syntax_region(source, region.clone())?;
+    // Lowering may inspect whitespace after a token. Keep absolute offsets
+    // valid while preventing that lookahead from leaving the parsed region.
+    Dsl::from_syntax(&source[..region.end], declarations)
+}
+
+#[test]
+fn region_errors_use_original_coordinates() {
+    for (input, message) in [
+        (
+            "import { \"a/b\" )",
+            "unexpected token ) at line 2, column 16",
+        ),
+        ("import {", "unexpected token <EOF> at line 2, column 9"),
+        (
+            r#"import { "a/\q" }"#,
+            "cannot decode string escape at line 2, column 13",
+        ),
+        (
+            "value = 999999999999999999999999999999999",
+            "is out of range at line 2, column 9",
+        ),
+    ] {
+        let prefix = "#!猫\r\n";
+        let source = format!("{prefix}{input}\nfn main {{}}");
+        let error = parse_region(&source, prefix.len()..prefix.len() + input.len()).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+}
+
+#[test]
+fn region_bounds_are_checked_before_slicing() {
+    let source = "猫";
+    for region in [1..source.len(), source.len()..0, 0..source.len() + 1] {
+        let error = parse_region(source, region).unwrap_err();
+        assert!(
+            error.to_string().contains("invalid source region"),
+            "{error}"
+        );
+    }
+    assert!(
+        parse_region(source, source.len()..source.len())
+            .unwrap()
+            .iter()
+            .next()
+            .is_none()
+    );
 }
 
 #[test]

@@ -80,7 +80,7 @@ pub enum PackageManifestWarning {
     PackageKind {
         message: String,
         /// Legacy JSON declarations have no source location or automatic fix.
-        span: Option<moon_pkg::Span>,
+        span: Option<crate::source::Span>,
         warn_list: String,
         fix: Option<ManifestFix>,
     },
@@ -155,7 +155,26 @@ pub(super) fn parse_package_json_with_supported_targets_decl(
         .with_context(|| format!("Failed to parse {path:?}"))?;
     collect_removed_alert_list(&mut j.extra, path, warnings);
     let mut unknown = j.consumed_unknown_fields();
-    let package = convert_pkg_json_to_package_with_supported_targets_decl(j, path, warnings)?;
+    let mut package = convert_pkg_json_to_package_with_supported_targets_decl(j, path, warnings)?;
+    for import in package
+        .0
+        .imports
+        .iter_mut()
+        .chain(&mut package.0.wbtest_imports)
+        .chain(&mut package.0.test_imports)
+    {
+        let (Import::Simple(import_path)
+        | Import::Alias {
+            path: import_path, ..
+        }) = import;
+        import_path.source = Some(std::sync::Arc::new(crate::package::ImportSource {
+            location: crate::source::SourceLocation {
+                file: path.to_owned(),
+                span: None,
+            },
+            alias: None,
+        }));
+    }
     unknown.extend(package.0.unknown_fields());
     collect_unknown_fields(unknown, path, warnings);
     Ok(package)
@@ -474,13 +493,18 @@ fn normalize_pkg_dsl(
             .filter(|field| checks::setting_name(&field.name) == name)
             .flat_map(|field| &field.imports);
         for import in group {
-            let (Import::Simple(path) | Import::Alias { path, .. }) = import;
-            path.location = Some(std::sync::Arc::new(
-                spans
-                    .next()
-                    .expect("each DSL import has a path token")
-                    .clone(),
-            ));
+            let (Import::Simple(import_path)
+            | Import::Alias {
+                path: import_path, ..
+            }) = import;
+            let spans = spans.next().expect("each DSL import has a path token");
+            import_path.source = Some(std::sync::Arc::new(crate::package::ImportSource {
+                location: crate::source::SourceLocation {
+                    file: path.to_owned(),
+                    span: Some(spans.path.clone()),
+                },
+                alias: spans.alias.clone(),
+            }));
         }
         debug_assert!(spans.next().is_none());
     }

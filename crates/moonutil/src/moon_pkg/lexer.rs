@@ -21,37 +21,7 @@ use expect_test::expect;
 use logos::{Lexer, Logos};
 use std::ops::Range;
 
-/// One-based position in the manifest source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Pos {
-    /// LF and CRLF each start a new line.
-    pub line: usize,
-    /// Column in Unicode scalar values.
-    pub column: usize,
-}
-
-impl Pos {
-    fn advance(&mut self, text: &str) {
-        for ch in text.chars() {
-            if ch == '\n' {
-                self.line += 1;
-                self.column = 1;
-            } else {
-                self.column += 1;
-            }
-        }
-    }
-}
-
-/// Half-open range in source coordinates.
-pub type Loc = Range<Pos>;
-
-/// The same half-open source range in UTF-8 bytes and in line/column coordinates.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Span {
-    pub bytes: Range<usize>,
-    pub loc: Loc,
-}
+use crate::source::{Loc, Pos, Span};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
@@ -169,6 +139,13 @@ pub struct LexError {
 }
 
 pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
+    tokenize_region(input, 0..input.len())
+}
+
+/// The parser validates the region before calling this entry point. Tokenize
+/// only its contents, but advance positions through the original source text.
+pub(super) fn tokenize_region(input: &str, region: Range<usize>) -> Result<Vec<Token>, LexError> {
+    let fragment = &input[region.clone()];
     let mut tokens = Vec::new();
     let mut offset = 0;
     let mut pos = Pos { line: 1, column: 1 };
@@ -181,22 +158,24 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
         offset = bytes.end;
         start..pos
     };
-    let eof = (Ok(TokenKind::Eof), input.len()..input.len());
-    for (matched, bytes) in TokenKind::lexer(input).spanned().chain([eof]) {
+    let eof = (Ok(TokenKind::Eof), fragment.len()..fragment.len());
+    for (matched, relative) in TokenKind::lexer(fragment).spanned().chain([eof]) {
         let kind = matched.map_err(|escape| {
             let (kind, bytes) = match escape {
                 Some(escape) => (LexErrorKind::StringEscape, escape),
-                None if input[bytes.clone()].starts_with('"') => {
-                    (LexErrorKind::UnterminatedString, bytes.end..bytes.end)
+                None if fragment[relative.clone()].starts_with('"') => {
+                    (LexErrorKind::UnterminatedString, relative.end..relative.end)
                 }
-                None => (LexErrorKind::UnrecognizedToken, bytes.clone()),
+                None => (LexErrorKind::UnrecognizedToken, relative.clone()),
             };
+            let bytes = region.start + bytes.start..region.start + bytes.end;
             LexError {
                 kind,
                 loc: locate(&bytes),
                 bytes,
             }
         })?;
+        let bytes = region.start + relative.start..region.start + relative.end;
         let loc = locate(&bytes);
         tokens.push(Token {
             kind,

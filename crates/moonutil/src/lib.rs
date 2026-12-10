@@ -49,6 +49,7 @@ pub mod response_file;
 pub mod run_handoff;
 pub mod scripts;
 pub mod shlex;
+pub mod source;
 pub mod supported_targets;
 pub mod target;
 pub mod toolchain;

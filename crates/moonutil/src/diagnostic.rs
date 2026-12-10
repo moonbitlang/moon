@@ -18,7 +18,7 @@
 
 //! Package-manifest warnings from discovery and package resolution.
 
-use crate::moon_pkg::{Loc, Span};
+use crate::source::{Loc, Span};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},

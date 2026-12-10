@@ -108,8 +108,8 @@ struct Loc {
     end: Position,
 }
 
-impl From<&moonutil::moon_pkg::Loc> for Loc {
-    fn from(loc: &moonutil::moon_pkg::Loc) -> Self {
+impl From<&moonutil::source::Loc> for Loc {
+    fn from(loc: &moonutil::source::Loc) -> Self {
         Self {
             start: Position {
                 line: loc.start.line,

@@ -158,11 +158,11 @@ impl DiscoveredProject {
                             PackageWarning::ImplicitBlackboxAlias {
                                 importer,
                                 dependency,
-                                span,
+                                declaration,
                             } => implicit_aliases.insert((
                                 *importer,
                                 *dependency,
-                                span.as_ref().map(|span| span.bytes.clone()),
+                                declaration.as_ref().map(|source| source.location.clone()),
                             )),
                             PackageWarning::ExecutableDependency {
                                 importer,

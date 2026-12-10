@@ -52,7 +52,7 @@ pub struct ManifestFieldError {
     pub message: String,
     pub path: PathBuf,
     /// The primary key or value followed by related source locations, when available.
-    pub declarations: Vec<(ManifestFieldLabel, moon_pkg::Span)>,
+    pub declarations: Vec<(ManifestFieldLabel, crate::source::Span)>,
 }
 
 #[derive(Debug, Clone)]

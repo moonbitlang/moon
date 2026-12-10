@@ -666,20 +666,28 @@ pub struct MoonPkg {
     pub local_rules: Option<Vec<MoonModRule>>,
 }
 
+/// The written path and optional alias of one import, in the same original file.
+/// Shared by all build targets that inherit this declaration.
+#[derive(Debug, Clone)]
+pub struct ImportSource {
+    pub location: crate::source::SourceLocation,
+    pub alias: Option<crate::source::Span>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(transparent)]
 pub struct ImportPath {
     pub text: String,
-    /// Path and alias spans for a written import. Shared by the build targets that inherit it.
+    /// Source identity survives normalization of the semantic import path.
     #[serde(skip)]
-    pub location: Option<std::sync::Arc<crate::moon_pkg::ImportSpans>>,
+    pub source: Option<std::sync::Arc<ImportSource>>,
 }
 
 impl<T: Into<String>> From<T> for ImportPath {
     fn from(text: T) -> Self {
         Self {
             text: text.into(),
-            location: None,
+            source: None,
         }
     }
 }

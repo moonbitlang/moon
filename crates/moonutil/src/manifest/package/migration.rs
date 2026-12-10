@@ -23,8 +23,9 @@ use anyhow::Context;
 use super::PackageManifestWarning;
 use crate::{
     diagnostic::{ManifestEdit, ManifestFix},
-    moon_pkg::{Dsl, FieldLocation, Pos},
+    moon_pkg::{Dsl, FieldLocation},
     package::PackageKind,
+    source::Pos,
 };
 
 pub(super) struct Migration {

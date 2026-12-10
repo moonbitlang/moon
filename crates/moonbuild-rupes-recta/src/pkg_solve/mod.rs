@@ -123,7 +123,7 @@ mod tests {
                 PackageWarning::ImplicitBlackboxAlias {
                     importer,
                     dependency,
-                    span: Some(span),
+                    declaration: Some(declaration),
                 },
                 PackageWarning::ExecutableDependency {
                     importer: executable_importer,
@@ -146,7 +146,15 @@ mod tests {
                 project.pkg_dirs.fqn(*dependency).to_string(),
                 "test/warnings/other/app"
             );
-            assert_eq!(&app[span.bytes.clone()], "@app");
+            assert_eq!(
+                &app[declaration
+                    .alias
+                    .as_ref()
+                    .expect("written alias has a source span")
+                    .bytes
+                    .clone()],
+                "@app"
+            );
             assert_eq!(executable_importer, importer);
             assert_eq!(experimental_importer, importer);
             assert_eq!(

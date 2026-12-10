@@ -126,9 +126,7 @@ fn test_single_file_front_matter_import_module_root() {
     assert!(stdout.contains("Total tests: 2, passed: 2, failed: 0."));
 }
 
-#[test]
-fn mbtx_forbidden_import_reports_the_script_without_a_source_range() {
-    let dir = TestDir::new_empty();
+fn minimal_core_with_internal_package(dir: &TestDir) -> std::path::PathBuf {
     let core = dir.join("core");
     for package in ["builtin", "prelude", "internal/hidden"] {
         let path = core.join(package);
@@ -136,6 +134,13 @@ fn mbtx_forbidden_import_reports_the_script_without_a_source_range() {
         fs::write(path.join("moon.pkg"), "").unwrap();
     }
     fs::write(core.join("moon.mod"), "name = \"moonbitlang/core\"\n").unwrap();
+    core
+}
+
+#[test]
+fn mbtx_forbidden_import_reports_the_original_script_range() {
+    let dir = TestDir::new_empty();
+    let core = minimal_core_with_internal_package(&dir);
     let script = dir.join("script.mbtx");
     fs::write(
         &script,
@@ -148,28 +153,114 @@ fn main {}
     )
     .unwrap();
 
+    for format in ["--output-json", "--json"] {
+        let output = moon_cmd(&dir)
+            .env("MOON_CORE_OVERRIDE", &core)
+            .args(["check", "script.mbtx", format, "--quiet"])
+            .assert()
+            .code(1)
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        let diagnostic = if format == "--json" {
+            assert_eq!(report["summary"]["diagnostic_errors"], 1);
+            assert_eq!(report["summary"]["moon_errors"], 0);
+            assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+            &report["diagnostics"][0]
+        } else {
+            &report
+        };
+        assert_eq!(diagnostic["error_code"], 4192);
+        assert_eq!(diagnostic["level"], "error");
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .contains("Cannot import internal package moonbitlang/core/internal/hidden")
+        );
+        assert_eq!(
+            dunce::simplified(Path::new(diagnostic["path"].as_str().unwrap())),
+            dunce::canonicalize(&script).unwrap()
+        );
+        assert_eq!(diagnostic["loc"], "3:10-3:44");
+    }
+    moon_cmd(&dir)
+        .env("MOON_CORE_OVERRIDE", &core)
+        .args(["check", "script.mbtx", "--quiet"])
+        .assert()
+        .code(1)
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+[E4192] Error: Cannot import internal package moonbitlang/core/internal/hidden@0.0.0 in moon/test/single@0.0.1 due to internal visibility rules
+   ╭─[ [..]/script.mbtx:3:10 ]
+   │
+ 3 │ import { "moonbitlang/core/internal/hidden" }
+   │          ─────────────────┬────────────────[..]
+   │                           ╰────────────────── package imported here
+───╯
+
+"#]]);
+}
+
+#[test]
+fn markdown_forbidden_import_reports_the_input_without_a_range() {
+    let dir = TestDir::new_empty();
+    let core = minimal_core_with_internal_package(&dir);
+    // YAML imports have a file identity even though their decoder has no spans.
+    let markdown = dir.join("script.mbt.md");
+    fs::write(
+        &markdown,
+        "---\nmoonbit:\n  import:\n    - moonbitlang/core/internal/hidden\n---\n",
+    )
+    .unwrap();
     let output = moon_cmd(&dir)
-        .env("MOON_CORE_OVERRIDE", core)
-        .args(["check", "script.mbtx", "--output-json"])
+        .env("MOON_CORE_OVERRIDE", &core)
+        .args(["check", "script.mbt.md", "--output-json"])
         .assert()
         .code(1)
         .stderr_eq("");
     let diagnostic: serde_json::Value =
         serde_json::from_slice(&output.get_output().stdout).unwrap();
     assert_eq!(diagnostic["error_code"], 4192);
-    assert_eq!(diagnostic["level"], "error");
-    assert!(
-        diagnostic["message"]
-            .as_str()
-            .unwrap()
-            .contains("Cannot import internal package moonbitlang/core/internal/hidden")
-    );
+    assert_eq!(diagnostic["loc"], "0:0-0:0");
     assert_eq!(
         dunce::simplified(Path::new(diagnostic["path"].as_str().unwrap())),
-        dunce::canonicalize(script).unwrap()
+        dunce::canonicalize(&markdown).unwrap()
     );
-    // The quoted path occupies 3:10-3:44 in the original script.
-    assert_eq!(diagnostic["loc"], "0:0-0:0");
+}
+
+#[test]
+fn mbtx_alias_conflict_relates_original_declarations_once() {
+    let dir = TestDir::new_empty();
+    let core = minimal_core_with_internal_package(&dir);
+    fs::write(
+        dir.join("script.mbtx"),
+        r#"#!/usr/bin/env moonx
+---
+import {
+  "moonbitlang/core/builtin" @x,
+  "moonbitlang/core/prelude" @x,
+}
+---
+fn main {}
+"#,
+    )
+    .unwrap();
+    let output = moon_cmd(&dir)
+        .env("MOON_CORE_OVERRIDE", core)
+        .args(["check", "script.mbtx", "--json", "--quiet"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["summary"]["diagnostic_errors"], 1);
+    assert_eq!(report["summary"]["moon_errors"], 0);
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["error_code"], 4192);
+    assert_eq!(diagnostic["loc"], "5:30-5:32");
+    assert_eq!(diagnostic["children"][0]["loc"], "4:30-4:32");
+    assert_eq!(diagnostic["children"][0]["path"], diagnostic["path"]);
 }
 
 #[test]
