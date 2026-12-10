@@ -147,6 +147,10 @@ expects an unsigned 32-bit integer. Invalid values produce E4192 at the written
 value in terminal and JSON diagnostics. Labels preserve the spelling in
 `options(...)`, including `warn-list`, `proof-enabled`, `is-main`, and
 `max-concurrent-tests`.
+Invalid `pkgtype` declarations also produce E4192. For example,
+`pkgtype()` reports a missing `kind`, and an unknown kind lists the accepted
+package kinds. Calls label the declaration key. Assignments and direct
+`options` members label the written value.
 Legacy `moon.pkg.json` files use their own `MoonPkgJSON` converter. Both converters
 share package-kind resolution, import warnings, formatter defaults, and rule
 validation. Both readers collect unknown option keys, including nested keys.

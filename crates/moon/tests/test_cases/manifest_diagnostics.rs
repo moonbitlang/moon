@@ -655,6 +655,21 @@ fn invalid_package_values_are_check_json_diagnostics() {
             "`max-concurrent-tests` must be an unsigned 32-bit integer",
             "1:33-1:43",
         ),
+        (
+            r#"pkgtype(kind: "binary")"#,
+            "invalid `pkgtype`: unknown variant `binary`, expected one of `library`, `executable`, `foreign_library`",
+            "1:1-1:8",
+        ),
+        (
+            "pkgtype()",
+            "invalid `pkgtype`: missing field `kind`",
+            "1:1-1:8",
+        ),
+        (
+            "options(pkgtype: true)",
+            "`pkgtype` must be an object",
+            "1:18-1:22",
+        ),
     ] {
         std::fs::write(dir.join("moon.pkg"), source).unwrap();
         let output = moon_cmd(&dir)
