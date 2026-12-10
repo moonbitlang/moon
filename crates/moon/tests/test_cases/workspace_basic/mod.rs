@@ -269,7 +269,7 @@ fn test_workspace_commands() {
     let lib_mi_out =
         std::fs::read_to_string(dir.join("liba/src/lib").join(MBTI_GENERATED)).unwrap();
     expect![[r#"
-        // Generated using `moon info`, DON'T EDIT IT
+        // Generated file, DON'T EDIT IT
         package "alice/liba/lib"
 
         // Values
@@ -288,7 +288,7 @@ fn test_workspace_commands() {
     let main_mi_out =
         std::fs::read_to_string(dir.join("app/src/main").join(MBTI_GENERATED)).unwrap();
     expect![[r#"
-        // Generated using `moon info`, DON'T EDIT IT
+        // Generated file, DON'T EDIT IT
         package "alice/app/main"
 
         // Values
