@@ -631,6 +631,36 @@ fn invalid_package_values_are_check_json_diagnostics() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
         (
+            r#"options = "oops""#,
+            "`options` must be an object",
+            "1:11-1:17",
+        ),
+        (
+            r#"options("native-stub": "stub.c")"#,
+            "`native-stub` must be an array of file paths",
+            "1:24-1:32",
+        ),
+        (
+            r#"options(native_stub: ["stub.c", false])"#,
+            "`native_stub` must be an array of file paths",
+            "1:22-1:39",
+        ),
+        (
+            r#"options(overrides: "example/impl")"#,
+            "`overrides` must be an array of package names",
+            "1:20-1:34",
+        ),
+        (
+            r#"options(overrides: ["example/impl", 42])"#,
+            "`overrides` must be an array of package names",
+            "1:20-1:40",
+        ),
+        (
+            r#"options("test-import-all": "yes")"#,
+            "`test-import-all` must be a boolean",
+            "1:28-1:33",
+        ),
+        (
             r#"experimental = "yes""#,
             "`experimental` must be a boolean",
             "1:16-1:21",

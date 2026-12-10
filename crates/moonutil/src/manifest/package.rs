@@ -477,7 +477,7 @@ fn normalize_pkg_dsl(
     }
     if let Some(options) = map.remove("options") {
         let options = Map::<String, Value>::deserialize(options)
-            .context("`options` in moon.pkg must be an object")?;
+            .map_err(|_| ManifestFieldError::invalid_type(path, dsl, "options", "an object"))?;
         for (k, v) in options {
             if let Some(imports) = imports.get_mut(checks::setting_name(&k)) {
                 let value = Option::<PkgJSONImport>::deserialize(v)?;
@@ -683,17 +683,20 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         .filter(|list| spelling != "warnings" || !list.is_empty());
     // TODO: Remove recognition when moonc stops reading this deprecated option.
     // This does not restore Moon's removed test-import-all behavior.
-    let legacy_test_import_all: Option<bool> = options.read("test-import-all", None)?;
+    let legacy_test_import_all: Option<bool> =
+        options.read_located_package_field("test-import-all", "a boolean", path, dsl)?;
     let proof_enabled =
         options.read_located_package_field("proof_enabled", "a boolean", path, dsl)?;
     let targets = options.read("targets", None)?;
     let pre_build = options.read_package_field("pre_build")?;
     let local_rules: Option<Vec<MoonModRule>> = options.read("rule", None)?;
     let supported_targets = options.read_package_field("supported_targets")?;
-    let native_stub = options.read_package_field("native_stub")?;
+    let native_stub =
+        options.read_located_package_field("native_stub", "an array of file paths", path, dsl)?;
     let virtual_pkg = options.read_package_object("virtual_pkg", path, dsl)?;
     let implement = options.read("implement", None)?;
-    let overrides = options.read("overrides", None)?;
+    let overrides =
+        options.read_located_package_field("overrides", "an array of package names", path, dsl)?;
     let max_concurrent_tests = options.read_located_package_field(
         "max_concurrent_tests",
         "an unsigned 32-bit integer",
