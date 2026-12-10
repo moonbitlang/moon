@@ -25,7 +25,11 @@ use crate::{
 };
 
 fn convert_test_pkg_dsl(source: &str) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    parse_package_dsl(source, Path::new("moon.pkg"), &mut Vec::new())
+    parse_package_dsl(
+        std::sync::Arc::new(source.to_owned()),
+        Path::new("moon.pkg"),
+        &mut Vec::new(),
+    )
 }
 
 fn convert_test_pkg_json(json: MoonPkgJSON) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
@@ -74,8 +78,12 @@ fn assert_package_type_error(source: &str, key: &str, value: &str, expected: &st
 fn assert_pkg_dsl_matches_json(source: &str, json: Value) {
     let mut dsl_warnings = Vec::new();
     let mut json_warnings = Vec::new();
-    let (actual, actual_decl) =
-        parse_package_dsl(source, Path::new("moon.pkg"), &mut dsl_warnings).unwrap();
+    let (actual, actual_decl) = parse_package_dsl(
+        std::sync::Arc::new(source.to_owned()),
+        Path::new("moon.pkg"),
+        &mut dsl_warnings,
+    )
+    .unwrap();
     let (expected, expected_decl) = convert_pkg_json_to_package_with_supported_targets_decl(
         serde_json_lenient::from_value(json).unwrap(),
         Path::new("moon.pkg"),
@@ -757,8 +765,12 @@ fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
                 },
             );
             let mut warnings = Vec::new();
-            let (pkg, _) =
-                parse_package_dsl(&source, Path::new("moon.pkg"), &mut warnings).unwrap();
+            let (pkg, _) = parse_package_dsl(
+                std::sync::Arc::new(source.clone()),
+                Path::new("moon.pkg"),
+                &mut warnings,
+            )
+            .unwrap();
             let imports = match key {
                 "import" => pkg.imports,
                 "test-import" => pkg.test_imports,
@@ -858,8 +870,12 @@ import {{ "example/lib" {alias} }} {suffix}
 "#,
                 );
                 let mut warnings = Vec::new();
-                let (pkg, _) =
-                    parse_package_dsl(&source, Path::new("moon.pkg"), &mut warnings).unwrap();
+                let (pkg, _) = parse_package_dsl(
+                    std::sync::Arc::new(source.clone()),
+                    Path::new("moon.pkg"),
+                    &mut warnings,
+                )
+                .unwrap();
                 let imports = match key {
                     "import" => pkg.imports,
                     "test-import" => pkg.test_imports,

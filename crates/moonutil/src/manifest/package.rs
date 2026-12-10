@@ -81,6 +81,7 @@ pub enum PackageManifestWarning {
         message: String,
         /// Legacy JSON declarations have no source location or automatic fix.
         span: Option<crate::source::Span>,
+        source_text: Option<std::sync::Arc<String>>,
         warn_list: String,
         fix: Option<ManifestFix>,
     },
@@ -134,7 +135,7 @@ pub fn parse_package(
     path: &Path,
     warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<MoonPkg> {
-    Ok(parse_package_dsl(source, path, warnings)?.0)
+    Ok(parse_package_dsl(std::sync::Arc::new(source.to_owned()), path, warnings)?.0)
 }
 
 /// Decode a legacy `moon.pkg.json`, retaining warnings even if decoding fails.
@@ -171,6 +172,7 @@ pub(super) fn parse_package_json_with_supported_targets_decl(
             location: crate::source::SourceLocation {
                 file: path.to_owned(),
                 span: None,
+                source_text: None,
             },
             alias: None,
         }));
@@ -181,14 +183,30 @@ pub(super) fn parse_package_json_with_supported_targets_decl(
 }
 
 pub(super) fn parse_package_dsl(
-    source: &str,
+    source: std::sync::Arc<String>,
     path: &Path,
     warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let declarations = moon_pkg::parse_syntax(source)?;
-    checks::check_declarations(&declarations, path)?;
-    let dsl = moon_pkg::Dsl::from_syntax(source, declarations)?;
-    convert_pkg_dsl_to_package_with_supported_targets_decl(&dsl, source, path, warnings)
+    let first_warning = warnings.len();
+    let result = (|| {
+        let declarations = moon_pkg::parse_syntax(&source)?;
+        checks::check_declarations(&declarations, path)?;
+        let dsl = moon_pkg::Dsl::from_syntax(&source, declarations)?;
+        convert_pkg_dsl_to_package_with_supported_targets_decl(&dsl, &source, path, warnings)
+    })();
+    // Attach the input even on failure: declarations and notices may outlive
+    // this parse attempt, and a later read may see different file contents.
+    for warning in &mut warnings[first_warning..] {
+        if let PackageManifestWarning::PackageKind { source_text, .. } = warning {
+            *source_text = Some(std::sync::Arc::clone(&source));
+        }
+    }
+    result.map_err(|mut error: anyhow::Error| {
+        if let Some(field) = error.downcast_mut::<ManifestFieldError>() {
+            field.source_text = Some(source);
+        }
+        error
+    })
 }
 
 impl BoolOrLink {
@@ -421,6 +439,7 @@ fn collect_import_warnings(
 /// Project the checked declarations into the fields consumed by the package decoder.
 fn normalize_pkg_dsl(
     dsl: &moon_pkg::Dsl,
+    source: &std::sync::Arc<String>,
     path: &Path,
     warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(Map<String, Value>, PackageImports)> {
@@ -502,6 +521,7 @@ fn normalize_pkg_dsl(
                 location: crate::source::SourceLocation {
                     file: path.to_owned(),
                     span: Some(spans.path.clone()),
+                    source_text: Some(std::sync::Arc::clone(source)),
                 },
                 alias: spans.alias.clone(),
             }));
@@ -561,6 +581,7 @@ impl ManifestFieldError {
                 kind.as_str()
             ),
             path: path.to_owned(),
+            source_text: None,
             declarations: fields
                 .iter()
                 .filter(|field| {
@@ -589,6 +610,7 @@ impl ManifestFieldError {
             error_code: crate::diagnostic::INVALID_MOON_PKG_CONFIG,
             message: format!("`{spelling}` must be {expected}"),
             path: path.into(),
+            source_text: None,
             declarations,
         }
     }
@@ -596,11 +618,11 @@ impl ManifestFieldError {
 
 fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     dsl: &moon_pkg::Dsl,
-    source: &str,
+    source: &std::sync::Arc<String>,
     path: &Path,
     warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
-    let (map, imports) = normalize_pkg_dsl(dsl, path, warnings)?;
+    let (map, imports) = normalize_pkg_dsl(dsl, source, path, warnings)?;
     let mut options = ManifestOptions {
         fields: map,
         manifest: "moon.pkg",
@@ -731,6 +753,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
             warnings.push(PackageManifestWarning::PackageKind {
                 message: migration.message,
                 span: None,
+                source_text: None,
                 warn_list: j.warn_list.clone().unwrap_or_default(),
                 fix: None,
             });

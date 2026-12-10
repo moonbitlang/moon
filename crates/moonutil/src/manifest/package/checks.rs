@@ -94,6 +94,7 @@ pub(super) fn check_declarations<'a>(
             error_code: INVALID_MOON_PKG_CONFIG,
             message: format!("Duplicate key '{label}'"),
             path: path.into(),
+            source_text: None,
             declarations: vec![
                 (Key(spelling.into()), span.clone()),
                 (Key(first.into()), first_span.clone()),
@@ -155,6 +156,7 @@ pub(super) fn check_declarations<'a>(
                     error_code: INVALID_MOON_PKG_CONFIG,
                     message: format!("Unexpected key '{name}'"),
                     path: path.into(),
+                    source_text: None,
                     declarations: vec![(Key(name.into()), key.span.clone())],
                 });
             }

@@ -43,12 +43,13 @@ retains this source on the selected dependency edge and passes it with errors
 and warnings. Normalizing the import path or generating an alias preserves its
 written source. Resolution does not infer a source file from the input format.
 
-For terminal diagnostics, manifest and `.mbtx` readers keep the parsed input in
-the command's source table. The renderer looks up that original text by path,
-even if the file has since changed or disappeared. Each watch iteration uses
-fresh inputs. JSON diagnostics take their line and column ranges directly from
-the spans. Unknown ranges remain absent internally and become `0:0-0:0` only
-when adapting to the existing JSON protocol.
+Manifest and `.mbtx` readers retain shared references to the original text in
+located declarations, warnings and errors. Rendering and fix collection consume
+that text directly, including after discovery fails or the file changes. Each
+discovery attempt owns its read cache, so a new watch iteration reads fresh
+inputs without invalidating earlier diagnostics. JSON diagnostics take their
+line and column ranges directly from the spans. Unknown ranges remain absent
+internally and become `0:0-0:0` only when adapting to the existing JSON protocol.
 
 Each deprecated `is-main` or boolean `link` in a project's `moon.pkg` gets
 warning 27 (`deprecated_syntax`) at its key. A structured `link` without a

@@ -54,8 +54,11 @@ pub struct Span {
 
 /// A source file and, when known, a range within the text that was parsed.
 /// Absence of a range denotes a file-level location, not a synthetic zero span.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceLocation {
     pub file: PathBuf,
     pub span: Option<Span>,
+    /// The original text used to compute the range, when retained by its reader.
+    /// Sharing it keeps a location usable after discovery returns or the file changes.
+    pub source_text: Option<std::sync::Arc<String>>,
 }

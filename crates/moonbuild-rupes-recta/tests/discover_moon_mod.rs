@@ -37,14 +37,8 @@ fn missing_module_directory_is_a_discovery_error() {
     let module = read_module_desc_file_in_dir(&root).unwrap();
     let source = ModuleSource::from_local_module(&module, &root).unwrap();
     let (graph, _) = ModuleDependencyGraph::only_one_module(source, module);
-    let error = discover_for_build(
-        &graph,
-        &DirSyncResult::new(),
-        Some(1),
-        None,
-        &mut Vec::new(),
-    )
-    .unwrap_err();
+    let error =
+        discover_for_build(&graph, &DirSyncResult::new(), Some(1), &mut Vec::new()).unwrap_err();
     assert!(error.to_string().contains("example/root"), "{error}");
     assert!(matches!(
         error,
@@ -75,8 +69,7 @@ fn invalid_package_directory_preserves_discovery_warnings() -> anyhow::Result<()
 
     for workers in [1, 4] {
         let mut warnings = Vec::new();
-        let error =
-            discover_for_build(&graph, &dirs, Some(workers), None, &mut warnings).unwrap_err();
+        let error = discover_for_build(&graph, &dirs, Some(workers), &mut warnings).unwrap_err();
         assert!(
             matches!(&error,
                 moonbuild_rupes_recta::discover::DiscoverError::InvalidPackageDirectory { path, .. }
@@ -93,8 +86,7 @@ fn invalid_package_directory_preserves_discovery_warnings() -> anyhow::Result<()
     }
 
     let mut warnings = Vec::new();
-    let error =
-        discover_for_fmt(dir.path(), &ProjectManifest::None, None, &mut warnings).unwrap_err();
+    let error = discover_for_fmt(dir.path(), &ProjectManifest::None, &mut warnings).unwrap_err();
     assert!(matches!(
         error,
         moonbuild_rupes_recta::discover::DiscoverError::InvalidPackageDirectory { .. }
@@ -108,9 +100,9 @@ fn invalid_package_directory_preserves_discovery_warnings() -> anyhow::Result<()
     // Once the invalid package declaration is removed, unrelated directories
     // do not need package names, and the same discovery can be retried.
     std::fs::remove_file(invalid.join("moon.pkg"))?;
-    let discovered = discover_for_build(&graph, &dirs, Some(4), None, &mut Vec::new())?;
+    let discovered = discover_for_build(&graph, &dirs, Some(4), &mut Vec::new())?;
     assert_eq!(discovered.package_count(), 1);
-    let formatted = discover_for_fmt(dir.path(), &ProjectManifest::None, None, &mut Vec::new())?;
+    let formatted = discover_for_fmt(dir.path(), &ProjectManifest::None, &mut Vec::new())?;
     assert_eq!(formatted.package_roots().count(), 1);
     Ok(())
 }
@@ -126,8 +118,8 @@ fn discover_skips_nested_module_with_moon_mod() {
     let mut dirs = DirSyncResult::new();
     dirs.insert(module_id, root.clone());
 
-    let discovered = discover_for_build(&resolved, &dirs, Some(2), None, &mut Vec::new())
-        .expect("discover packages");
+    let discovered =
+        discover_for_build(&resolved, &dirs, Some(2), &mut Vec::new()).expect("discover packages");
     let mut packages = discovered
         .all_packages(false)
         .map(|(_, pkg)| pkg.fqn.to_string())
@@ -160,7 +152,7 @@ fn parallel_discovery_preserves_package_ids_files_and_module_boundaries() -> any
     let mut baseline = None;
     for workers in [1, 2, 4] {
         let mut warnings = Vec::new();
-        let discovered = discover_for_build(&graph, &dirs, Some(workers), None, &mut warnings)?;
+        let discovered = discover_for_build(&graph, &dirs, Some(workers), &mut warnings)?;
         let packages = discovered
             .all_packages(false)
             .map(|(id, package)| {
@@ -215,7 +207,7 @@ fn parallel_discovery_preserves_package_ids_files_and_module_boundaries() -> any
         }
     }
     // Formatting uses the same directory rules without launching workers.
-    let project = discover_for_fmt(&root, &ProjectManifest::None, None, &mut Vec::new())?;
+    let project = discover_for_fmt(&root, &ProjectManifest::None, &mut Vec::new())?;
     let source_root = root.join("src").canonicalize()?;
     assert_eq!(
         project

@@ -27,10 +27,9 @@ use std::{
 use ignore::{WalkBuilder, WalkState};
 use moonutil::{
     constants::{MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON, is_ignored_directory_name},
-    diagnostic::ManifestSources,
     manifest::{
-        ManifestFormat, MoonMod, PackageManifestWarning, preferred_manifest_in_dir,
-        read_package_desc_file_from_path_with_supported_targets_decl,
+        ManifestFormat, ManifestSources, MoonMod, PackageManifestWarning,
+        preferred_manifest_in_dir, read_package_desc_file_from_path_with_supported_targets_decl,
     },
     module_name::ModuleName,
     package::{MoonPkg, SupportedTargetsDeclKind},
@@ -100,9 +99,9 @@ pub(super) fn scan_packages(
     modules: &[(&ModuleSource, &Path, &MoonMod, bool)],
     allow_legacy: bool,
     workers: usize,
-    sources: Option<&ManifestSources>,
     warnings: &mut Vec<DiscoveryWarning>,
 ) -> Result<Vec<Vec<PackageInput>>, DiscoverError> {
+    let sources = ManifestSources::default();
     let mut roots = HashMap::<PathBuf, Vec<usize>>::new();
     for (index, (source, dir, module, _)) in modules.iter().enumerate() {
         let root = std::fs::canonicalize(dir.join(module.source.as_deref().unwrap_or_default()))
@@ -158,7 +157,7 @@ pub(super) fn scan_packages(
                         path,
                         root,
                         allow_legacy,
-                        sources,
+                        &sources,
                         &mut package_warnings,
                     );
                     collected.warnings.extend(
@@ -278,7 +277,7 @@ fn read_package_manifest(
     dir: &Path,
     root: &Path,
     allow_legacy: bool,
-    sources: Option<&ManifestSources>,
+    sources: &ManifestSources,
     warnings: &mut Vec<(PathBuf, PackageManifestWarning)>,
 ) -> Result<Option<PackageInput>, DiscoverError> {
     let Some((path, manifest_format)) = preferred_manifest_in_dir(dir, MOON_PKG, MOON_PKG_JSON)
@@ -312,7 +311,7 @@ fn read_package_manifest(
         read_package_desc_file_from_path_with_supported_targets_decl(
             &path,
             allow_legacy,
-            sources,
+            Some(sources),
             &mut manifest_warnings,
         )
         .map_err(|inner| DiscoverError::CantReadPackageFile {
@@ -336,4 +335,53 @@ fn read_package_manifest(
         supported_targets_decl,
         files: Vec::new(),
     }))
+}
+
+#[test]
+fn aliased_roots_share_text_only_within_one_scan() -> anyhow::Result<()> {
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(MOON_PKG);
+    let modules = ["test/first", "test/second"].map(|name| MoonMod {
+        name: name.into(),
+        ..Default::default()
+    });
+    let sources = modules
+        .iter()
+        .map(|module| ModuleSource::from_local_module(module, dir.path()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let inputs = sources
+        .iter()
+        .zip(&modules)
+        .map(|(source, module)| (source, dir.path(), module, true))
+        .collect::<Vec<_>>();
+    let first_text = "import { \"test/dependency/first\" }";
+    let second_text = "import { \"test/dependency/second\" }";
+    let mut retained = Vec::new();
+    for text in [first_text, second_text] {
+        std::fs::write(&path, text)?;
+        let packages = scan_packages(&inputs, false, 4, &mut Vec::new())?;
+        let text_of = |index: usize| {
+            packages[index][0].manifest.imports[0]
+                .path()
+                .source
+                .as_ref()
+                .expect("written import has a source")
+                .location
+                .source_text
+                .as_ref()
+                .expect("parser retained its original text")
+                .clone()
+        };
+        let first = text_of(0);
+        assert!(Arc::ptr_eq(&first, &text_of(1)));
+        retained.push(first);
+    }
+    // Both scans and their caches have ended. Their declarations still refer to
+    // different inputs even after the original file is gone.
+    std::fs::remove_file(path)?;
+    assert_eq!(retained[0].as_str(), first_text);
+    assert_eq!(retained[1].as_str(), second_text);
+    Ok(())
 }

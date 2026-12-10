@@ -139,7 +139,6 @@ impl PlanningFixture {
         let discovered = moonbuild_rupes_recta::discover_synced_project(
             &discovery,
             (module_graph, module_dirs),
-            None,
             &mut Vec::new(),
         )?;
         Ok(Self {

@@ -168,7 +168,6 @@ fn run_script_cmd(
     dir: &Path,
     target_dir: &Path,
     frozen: bool,
-    sources: Option<&moonutil::diagnostic::ManifestSources>,
     user_log: &UserLog,
 ) -> anyhow::Result<Command> {
     if prebuild.ends_with(".js") || prebuild.ends_with(".cjs") || prebuild.ends_with(".mjs") {
@@ -202,7 +201,7 @@ fn run_script_cmd(
             target_dir: Some(target_dir.join("prebuild").join(script_id.as_str())),
         }
         .single_file_package_dirs(dir.join(prebuild))?;
-        let built = build_standalone_wasm(dirs, frozen, false, sources, user_log)?;
+        let built = build_standalone_wasm(dirs, frozen, false, user_log)?;
         let mut cmd = Command::new(dunce::simplified(&moonutil::toolchain::BINARIES.moonrun));
         if let Some(policy) = &built.policy_source {
             cmd.arg("--policy").arg(dunce::simplified(policy));
@@ -251,15 +250,7 @@ fn run_build_script_for_module(
     let (manifest_path, _) = preferred_manifest_in_dir(dir, MOON_MOD, MOON_MOD_JSON)
         .with_context(|| format!("failed to locate module manifest for `{module}`"))?;
     let target_dir = cx.artifact_paths().target_layout().target_base_dir();
-    let mut cmd = run_script_cmd(
-        prebuild,
-        module.name(),
-        dir,
-        target_dir,
-        frozen,
-        project.pkg_dirs.manifest_sources.as_ref(),
-        user_log,
-    )?;
+    let mut cmd = run_script_cmd(prebuild, module.name(), dir, target_dir, frozen, user_log)?;
     let mut cmd = cmd
         .current_dir(dir)
         .envs(&input.env)

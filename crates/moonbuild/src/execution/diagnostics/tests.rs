@@ -25,32 +25,29 @@ use moonutil::target::TargetBackend;
 
 #[test]
 fn manifest_error_renders_the_input_that_was_parsed() {
-    use moonutil::{
-        diagnostic::ManifestSources,
-        manifest::{ManifestFieldError, read_package_desc_file_in_dir},
-    };
+    use moonutil::manifest::{ManifestFieldError, read_package_desc_file_in_dir};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("moon.pkg");
-    let sources = ManifestSources::default();
     let parse = || {
-        read_package_desc_file_in_dir(dir.path(), Some(&sources), &mut Vec::new())
+        read_package_desc_file_in_dir(dir.path(), None, &mut Vec::new())
             .unwrap_err()
             .downcast::<ManifestFieldError>()
             .unwrap()
     };
     let render = |error: &ManifestFieldError| {
-        let input = sources.get(&error.path).unwrap();
         let mut output = Vec::new();
-        render::render_manifest_field_error(error, Some(&input), false, &mut output).unwrap();
+        render::render_manifest_field_error(error, false, &mut output).unwrap();
         String::from_utf8(output).unwrap()
     };
     std::fs::write(&path, "// 猫\r\nwarnings = 123\r\n").unwrap();
     let first_error = parse();
-    assert_eq!(JsonBuildDiagnostic::from(&first_error).value["loc"], "2:12-2:15");
+    assert_eq!(
+        JsonBuildDiagnostic::from(&first_error).value["loc"],
+        "2:12-2:15"
+    );
     std::fs::write(&path, "// 猫\r\nwarnings = 456\r\n").unwrap();
     assert!(render(&first_error).contains("warnings = 123"));
 
-    sources.clear(); // Start the next watch iteration.
     let error = parse();
     std::fs::remove_file(path).unwrap();
     assert!(render(&error).contains("warnings = 456"));
@@ -64,6 +61,7 @@ fn unlocated_manifest_warning_reports_only_the_path() {
         code: moonutil::diagnostic::UNUSED_PACKAGE,
         path: "moon.pkg.json".into(),
         span: None,
+        source_text: None,
         message: "Choose a different alias.".into(),
         warn_list: String::new(),
         fix: None,
@@ -72,7 +70,7 @@ fn unlocated_manifest_warning_reports_only_the_path() {
     assert_eq!(diagnostic["path"], "moon.pkg.json");
     assert_eq!(diagnostic["loc"], "0:0-0:0");
     let mut output = Vec::new();
-    render::render_manifest_warning(&warning, None, false, false, &mut output).unwrap();
+    render::render_manifest_warning(&warning, false, false, &mut output).unwrap();
     assert_eq!(
         output,
         b"Warning: [0029] moon.pkg.json: Choose a different alias.\n"
@@ -92,6 +90,7 @@ fn manifest_fix_requires_a_path_representable_in_json() {
     let moonutil::manifest::PackageManifestWarning::PackageKind {
         message,
         span,
+        source_text,
         warn_list,
         fix,
     } = warnings.pop().unwrap()
@@ -103,6 +102,7 @@ fn manifest_fix_requires_a_path_representable_in_json() {
         path: path.to_owned(),
         message,
         span,
+        source_text,
         warn_list,
         fix,
     };
@@ -149,7 +149,6 @@ fn composed_build_input() -> BuildInput {
     let resolved = moonbuild_rupes_recta::discover_synced_project(
         &DiscoveryConfig::default(),
         (modules, dirs),
-        None,
         &mut Vec::new(),
     )
     .unwrap()

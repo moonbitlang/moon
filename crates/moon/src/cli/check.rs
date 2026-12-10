@@ -507,10 +507,7 @@ fn collect_check_diagnostics(
     accumulator: &mut CheckJsonAccumulator,
     policy: ManifestErrorPolicy,
 ) -> anyhow::Result<i32> {
-    let sources = accumulator
-        .source_selection
-        .as_ref()
-        .map(|_| moonutil::diagnostic::ManifestSources::default());
+    let retain_original = accumulator.source_selection.is_some();
     let records = std::sync::Mutex::new(Vec::new());
     let collect = |warning: ManifestWarning, level| {
         let denied = level == log::Level::Error;
@@ -518,14 +515,15 @@ fn collect_check_diagnostics(
             &warning,
             if denied { "error" } else { "warning" },
         );
-        let original = sources
+        let original = warning
+            .source_text
             .as_ref()
-            .filter(|_| warning.fix.is_some())
-            .and_then(|sources| {
-                Some((
+            .filter(|_| retain_original && warning.fix.is_some())
+            .map(|source| {
+                (
                     dunce::simplified(&warning.path).to_owned(),
-                    sources.get(&warning.path)?,
-                ))
+                    std::sync::Arc::clone(source),
+                )
             });
         records.lock().unwrap().push(CollectedManifestDiagnostic {
             diagnostic,
@@ -538,12 +536,7 @@ fn collect_check_diagnostics(
         cmd,
         output,
         Some(accumulator),
-        &ManifestDiagnostics::collecting(
-            Some(&cmd.build_flags),
-            sources.as_ref(),
-            &collect,
-            policy,
-        ),
+        &ManifestDiagnostics::collecting(Some(&cmd.build_flags), &collect, policy),
     );
     accumulator.manifest_diagnostics = records.into_inner().unwrap();
     accumulator.manifest_diagnostics.sort_by(|a, b| {
@@ -941,7 +934,6 @@ fn run_check_normal_internal(
     if cmd.watch {
         watching(
             || {
-                output.manifest_sources.clear();
                 super::runtime::report_manifest_failure(
                     run_once(),
                     cmd.build_flags.output_style(),

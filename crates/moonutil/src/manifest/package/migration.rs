@@ -55,6 +55,7 @@ impl Migration {
             .find(|field| self.keys.contains(&field.name.as_str()))
             .context("missing option key for package kind migration")?;
         Ok(PackageManifestWarning::PackageKind {
+            source_text: None,
             span: Some(field.key.clone()),
             message: self.message,
             warn_list: warn_list.unwrap_or_default().to_owned(),

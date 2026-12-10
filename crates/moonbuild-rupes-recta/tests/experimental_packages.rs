@@ -45,10 +45,9 @@ fn warnings(packages: &[(&str, &str)], backends: &[TargetBackend]) -> Vec<String
     let mut module_dirs = DirSyncResult::new();
     module_dirs.insert(mid, dir.path().to_owned());
     let config = DiscoveryConfig::default();
-    let resolution =
-        discover_synced_project(&config, (module_graph, module_dirs), None, &mut Vec::new())
-            .unwrap()
-            .resolve_packages(backends);
+    let resolution = discover_synced_project(&config, (module_graph, module_dirs), &mut Vec::new())
+        .unwrap()
+        .resolve_packages(backends);
     experimental_dependencies(resolution)
 }
 
@@ -234,14 +233,10 @@ fn experimental_warnings_only_report_imports_from_root_modules() {
             module_dirs.insert(app_id, app_dir.clone());
             module_dirs.insert(dep_id, dep_dir.clone());
             let config = DiscoveryConfig::default();
-            let resolution = discover_synced_project(
-                &config,
-                (module_graph, module_dirs),
-                None,
-                &mut Vec::new(),
-            )
-            .unwrap()
-            .resolve_packages(TargetBackend::all());
+            let resolution =
+                discover_synced_project(&config, (module_graph, module_dirs), &mut Vec::new())
+                    .unwrap()
+                    .resolve_packages(TargetBackend::all());
             let mut messages = experimental_dependencies(resolution);
             messages.sort();
 

@@ -225,7 +225,6 @@ mod tests {
         let resolved = discover_synced_project(
             &DiscoveryConfig::default(),
             (modules, dirs),
-            None,
             &mut Vec::new(),
         )
         .unwrap()
@@ -340,7 +339,6 @@ mod tests {
         let resolved = discover_synced_project(
             &DiscoveryConfig::default(),
             (modules, dirs),
-            None,
             &mut Vec::new(),
         )
         .unwrap()
