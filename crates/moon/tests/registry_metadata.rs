@@ -28,10 +28,12 @@ use std::{
     time::Duration,
 };
 
+use hyper::body::Bytes;
+
 struct Server {
     api: String,
     requests: Arc<Mutex<Vec<String>>>,
-    responses: Arc<Mutex<HashMap<String, (u16, String)>>>,
+    responses: Arc<Mutex<HashMap<String, (u16, Bytes)>>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -49,7 +51,7 @@ impl Server {
         let responses = Arc::new(Mutex::new(
             releases
                 .into_iter()
-                .map(|(path, body)| (path, (200, body)))
+                .map(|(path, body)| (path, (200, Bytes::from(body))))
                 .collect::<HashMap<_, _>>(),
         ));
         let served = responses.clone();
@@ -90,9 +92,15 @@ impl Server {
                     .unwrap()
                     .get(target)
                     .cloned()
-                    .unwrap_or((404, "{}".to_owned()));
+                    .unwrap_or_else(|| (404, "{}".into()));
                 recorded.lock().unwrap().push(request);
-                write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(&body).unwrap();
             }
         });
         Self {
@@ -147,6 +155,85 @@ fn configure(home: &Path, api: &str) {
         .to_string(),
     )
     .unwrap();
+}
+
+#[test]
+fn test_moon_update_reclones_for_different_registry_url() {
+    let home = tempfile::tempdir().unwrap();
+    let registries = tempfile::tempdir().unwrap();
+    let server = Server::new(&[]);
+    let symbols = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()))
+        .finish()
+        .unwrap()
+        .into_inner();
+    server
+        .responses
+        .lock()
+        .unwrap()
+        .insert("/symbols.zip".into(), (200, symbols.into()));
+
+    let update = || {
+        moon(home.path(), home.path(), false)
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .arg("update")
+    };
+    let checkout = moonutil::MoonHomeLayout::new(home.path().to_owned()).registry_index_dir();
+    let git = |dir: &Path| snapbox::cmd::Command::new("git").current_dir(dir);
+
+    // Switching registries must replace the cached checkout with the new registry's HEAD.
+    for (name, log) in [
+        (
+            "first",
+            "Registry index cloned successfully\nSymbols updated successfully\n",
+        ),
+        (
+            "second",
+            "Registry index remote does not match the configured URL, re-cloning\nRegistry index re-cloned successfully\nSymbols updated successfully\n",
+        ),
+    ] {
+        let index = registries.path().join(name);
+        git(registries.path())
+            .args(["init", "--initial-branch=main", name])
+            .assert()
+            .success();
+        git(&index)
+            .args([
+                "-c",
+                "user.name=Moon Test",
+                "-c",
+                "user.email=moon@example.invalid",
+                "commit",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-m",
+                name,
+            ])
+            .assert()
+            .success();
+        let index_url = url::Url::from_directory_path(&index).unwrap();
+        std::fs::write(
+            home.path().join("config.json"),
+            serde_json::json!({
+                "api": server.api, "download": server.api, "index": index_url.as_str(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        update().assert().success().stdout_eq("").stderr_eq(log);
+        git(&checkout)
+            .args(["log", "-1", "--format=%s"])
+            .assert()
+            .success()
+            .stdout_eq(format!("{name}\n"));
+    }
+
+    update()
+        .arg("--quiet")
+        .assert()
+        .success()
+        .stdout_eq("")
+        .stderr_eq("");
 }
 
 #[test]
@@ -481,7 +568,7 @@ fn no_update_allows_acquiring_missing_exact_metadata() {
             (200, serde_json::json!({
                 "module": "alice/shared", "visibility": "PUBLIC", "version": "0.1.0", "deps": {},
                 "checksum": format!("{:x}", Sha256::digest(&archive)),
-            }).to_string()),
+            }).to_string().into()),
         );
         moon(project.path(), home.path(), true)
             .args([command, "--no-update", "alice/shared@0.1.0"])
@@ -613,7 +700,7 @@ fn update_refreshes_selected_status_and_latest_without_changing_the_project() {
         .responses
         .lock()
         .unwrap()
-        .insert(exact.into(), (200, release.to_string()));
+        .insert(exact.into(), (200, release.to_string().into()));
     server.responses.lock().unwrap().insert(
         latest.into(),
         (
@@ -622,7 +709,8 @@ fn update_refreshes_selected_status_and_latest_without_changing_the_project() {
                 "module": "alice/shared", "visibility": "PUBLIC", "version": "0.2.0",
                 "deps": {}, "checksum": "b".repeat(64),
             })
-            .to_string(),
+            .to_string()
+            .into(),
         ),
     );
     moon(project.path(), home.path(), true)
@@ -644,7 +732,7 @@ fn update_refreshes_selected_status_and_latest_without_changing_the_project() {
         .responses
         .lock()
         .unwrap()
-        .insert(exact.into(), (200, restored.to_string()));
+        .insert(exact.into(), (200, restored.to_string().into()));
     moon(project.path(), home.path(), true)
         .args(["update"])
         .assert()
@@ -692,7 +780,8 @@ fn update_reports_partial_failure_and_keeps_successful_refreshes() {
                     "module": name, "visibility": "PUBLIC", "version": "0.2.0",
                     "deps": {}, "checksum": "b".repeat(64),
                 })
-                .to_string(),
+                .to_string()
+                .into(),
             ),
         );
     }
@@ -708,7 +797,8 @@ fn update_reports_partial_failure_and_keeps_successful_refreshes() {
                 "module": "alice/b", "visibility": "PUBLIC", "version": "0.1.0",
                 "deps": {}, "checksum": "a".repeat(64), "yanked": true,
             })
-            .to_string(),
+            .to_string()
+            .into(),
         ),
     );
     moon(project.path(), home.path(), true)
@@ -830,7 +920,8 @@ fn update_refreshes_only_selected_workspace_versions_once() {
                 "module": "alice/shared", "visibility": "PUBLIC", "version": "0.3.0",
                 "deps": {}, "checksum": "b".repeat(64),
             })
-            .to_string(),
+            .to_string()
+            .into(),
         ),
     );
     // Both root and member invocations refresh the entire selected workspace.
@@ -892,7 +983,8 @@ fn update_rejects_immutable_changes_and_does_not_fall_back_to_cached_latest() {
                 "module": "alice/shared", "visibility": "PUBLIC", "version": "0.1.0",
                 "deps": {}, "checksum": "b".repeat(64), "yanked": true,
             })
-            .to_string(),
+            .to_string()
+            .into(),
         ),
     );
     moon(project.path(), home.path(), true)

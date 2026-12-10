@@ -610,54 +610,6 @@ fn mooncake_cli_smoke_test() {
 }
 
 #[test]
-fn test_moon_update_reclones_for_different_registry_url() {
-    if std::env::var("CI").is_err() {
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    let moon_home = dir;
-    moon_cmd(&dir)
-        .env("MOON_HOME", moon_home)
-        .args(["update"])
-        .assert()
-        .success()
-        .stdout_eq("")
-        .stderr_eq("Registry index cloned successfully\nSymbols updated successfully\n");
-
-    let registry_index = moonutil::MoonHomeLayout::new(dir.to_path_buf()).registry_index_dir();
-    let _ = std::process::Command::new("git")
-        .args([
-            "-C",
-            registry_index.to_str().unwrap(),
-            "remote",
-            "set-url",
-            "origin",
-            "whatever",
-        ])
-        .output()
-        .unwrap();
-
-    moon_cmd(&dir)
-        .env("MOON_HOME", moon_home)
-        .args(["update"])
-        .assert()
-        .success()
-        .stdout_eq("")
-        .stderr_eq(
-            "Registry index remote does not match the configured URL, re-cloning\nRegistry index re-cloned successfully\nSymbols updated successfully\n",
-        );
-
-    moon_cmd(&dir)
-        .env("MOON_HOME", moon_home)
-        .args(["update", "--quiet"])
-        .assert()
-        .success()
-        .stdout_eq("")
-        .stderr_eq("");
-}
-
-#[test]
 fn test_moon_package_list() {
     let dir = TestDir::new("test_publish.in");
     check(
