@@ -12,8 +12,9 @@ This runs:
 - `cargo clippy --workspace --exclude moonrun --all-targets --all-features -- -D warnings`
 - `cargo clippy -p moonrun --all-targets -- -D warnings`
 
-Moonrun is checked with upstream V8. The conformance workflow also exercises
-trimmed V8 and Wasmtime.
+CI checks Moonrun with the trimmed V8 used for releases. The conformance
+workflow also exercises upstream V8 and Wasmtime. Local Cargo builds use
+upstream V8 by default.
 
 If any check fails, `xtask` prints plain copy-paste commands, for example:
 

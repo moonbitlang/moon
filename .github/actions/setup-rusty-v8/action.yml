@@ -22,7 +22,7 @@ inputs:
   variant:
     description: V8 distribution (upstream or trimmed).
     required: false
-    default: upstream
+    default: trimmed
   target:
     description: Rust target triple; defaults to the active compiler's host.
     required: false
@@ -43,10 +43,16 @@ runs:
         ' Cargo.lock)
         : "${version:?No v8 package in Cargo.lock}"
         target="${TARGET:-$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')}"
-        # Preserve the existing upstream cache and give Cargo distinct local paths.
         case "$VARIANT" in
-          upstream) repo=denoland/rusty_v8; directory=rusty-v8 ;;
-          trimmed) repo=moonbitlang/v8-custom-builds; directory=rusty-v8-trimmed ;;
+          upstream) repo=denoland/rusty_v8; tag="v$version" ;;
+          trimmed)
+            repo=moonbitlang/v8-custom-builds
+            tag=v137.3.0-moonbit.1
+            if [[ "$tag" != "v$version"-* ]]; then
+              echo "::error::Trimmed V8 release $tag does not match v8 $version in Cargo.lock"
+              exit 1
+            fi
+            ;;
           *) echo "::error::Unknown V8 distribution: $VARIANT"; exit 1 ;;
         esac
         # rusty_v8 uses release archives for both Cargo debug and release builds.
@@ -56,8 +62,8 @@ runs:
         esac
         {
           echo "repo=$repo"
-          echo "directory=$directory"
-          echo "version=$version"
+          echo "directory=rusty-v8-$VARIANT-$tag"
+          echo "tag=$tag"
           echo "target=$target"
           echo "asset=$asset"
           echo "binding=src_binding_release_${target}.rs"
@@ -68,7 +74,7 @@ runs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/${{ steps.archive.outputs.directory }}
-        key: ${{ steps.archive.outputs.directory }}-v1-${{ steps.archive.outputs.version }}-${{ steps.archive.outputs.target }}
+        key: ${{ steps.archive.outputs.directory }}-${{ steps.archive.outputs.target }}
 
     - name: Download V8 release files
       if: steps.cache.outputs.cache-hit != 'true'
@@ -78,7 +84,7 @@ runs:
         REPO: ${{ steps.archive.outputs.repo }}
         DIRECTORY: ${{ steps.archive.outputs.directory }}
         VARIANT: ${{ inputs.variant }}
-        VERSION: ${{ steps.archive.outputs.version }}
+        TAG: ${{ steps.archive.outputs.tag }}
         ASSET: ${{ steps.archive.outputs.asset }}
         BINDING: ${{ steps.archive.outputs.binding }}
       run: |
@@ -86,7 +92,7 @@ runs:
         if [[ "$VARIANT" == trimmed ]]; then
           files+=(--pattern "$BINDING" --pattern SHA256SUMS)
         fi
-        gh release download "v$VERSION" --repo "$REPO" --dir "$RUNNER_TEMP/$DIRECTORY" "${files[@]}"
+        gh release download "$TAG" --repo "$REPO" --dir "$RUNNER_TEMP/$DIRECTORY" "${files[@]}"
 
     - name: Verify trimmed release files and select bindings
       if: inputs.variant == 'trimmed'
