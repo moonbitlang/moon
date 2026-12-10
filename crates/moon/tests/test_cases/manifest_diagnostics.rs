@@ -650,6 +650,11 @@ fn invalid_package_values_are_check_json_diagnostics() {
             "`allow-experimental-packages` must be a boolean or an array of package names",
             "1:40-1:46",
         ),
+        (
+            r#"options("max-concurrent-tests": 4294967296)"#,
+            "`max-concurrent-tests` must be an unsigned 32-bit integer",
+            "1:33-1:43",
+        ),
     ] {
         std::fs::write(dir.join("moon.pkg"), source).unwrap();
         let output = moon_cmd(&dir)

@@ -287,6 +287,25 @@ fn boolean_type_errors_label_the_written_value() {
 }
 
 #[test]
+fn max_concurrent_tests_labels_invalid_limits() {
+    for (source, key, value) in [
+        ("max_concurrent_tests = -1", "max_concurrent_tests", "-1"),
+        (
+            r#"options("max-concurrent-tests": 4294967296)"#,
+            "max-concurrent-tests",
+            "4294967296",
+        ),
+        (
+            r#"max_concurrent_tests = "4""#,
+            "max_concurrent_tests",
+            r#""4""#,
+        ),
+    ] {
+        assert_package_type_error(source, key, value, "an unsigned 32-bit integer");
+    }
+}
+
+#[test]
 fn convert_pkg_dsl_rejects_duplicate_options() {
     for (declaration, option, field) in [
         (

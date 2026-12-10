@@ -141,9 +141,11 @@ and `rule` may repeat.
 Moon lowers the checked declarations to ordered DSL entries and converts them
 to `MoonPkg`, using JSON-shaped values to decode individual fields. The package
 warning list expects a string. The `experimental`, `proof_enabled`, and `is_main`
-settings expect booleans. A type mismatch in these fields produces E4192 at the
-written value in terminal and JSON diagnostics. Labels preserve the spelling in
-`options(...)`, including `warn-list`, `proof-enabled`, and `is-main`.
+settings expect booleans. The test concurrency limit (`max_concurrent_tests`)
+expects an unsigned 32-bit integer. Invalid values produce E4192 at the written
+value in terminal and JSON diagnostics. Labels preserve the spelling in
+`options(...)`, including `warn-list`, `proof-enabled`, `is-main`, and
+`max-concurrent-tests`.
 Legacy `moon.pkg.json` files use their own `MoonPkgJSON` converter. Both converters
 share package-kind resolution, import warnings, formatter defaults, and rule
 validation. Both readers collect unknown option keys, including nested keys.

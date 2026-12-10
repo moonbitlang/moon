@@ -636,7 +636,12 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let virtual_pkg = options.read_package_field("virtual_pkg")?;
     let implement = options.read("implement", None)?;
     let overrides = options.read("overrides", None)?;
-    let max_concurrent_tests = options.read_package_field("max_concurrent_tests")?;
+    let max_concurrent_tests = options.read_located_package_field(
+        "max_concurrent_tests",
+        "an unsigned 32-bit integer",
+        path,
+        dsl,
+    )?;
     let regex_backend = options.read_package_field("regex_backend")?;
     collect_removed_alert_list(&mut options.fields, path, warnings);
     let mut unknown: Vec<_> = unknown_field_paths(&options.fields, "").collect();
