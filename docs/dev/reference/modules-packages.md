@@ -139,9 +139,11 @@ first. This includes aliases inside `options(...)`, such as `"warn-list"` for
 and `rule` may repeat.
 
 Moon lowers the checked declarations to ordered DSL entries and converts them
-to `MoonPkg`, using JSON-shaped values to decode individual fields. When the
-package warning list has the wrong type, the field reader reports E4192 at its
-value in terminal and JSON diagnostics, including for `options("warn-list": ...)`.
+to `MoonPkg`, using JSON-shaped values to decode individual fields. The package
+warning list expects a string, and `experimental` and `proof_enabled` expect
+booleans. A type mismatch in these fields produces E4192 at the written value
+in terminal and JSON diagnostics, including for the `warn-list` and
+`proof-enabled` aliases in `options(...)`.
 Legacy `moon.pkg.json` files use their own `MoonPkgJSON` converter. Both converters
 share package-kind resolution, import warnings, formatter defaults, and rule
 validation. Both readers collect unknown option keys, including nested keys.

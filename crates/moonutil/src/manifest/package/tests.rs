@@ -256,6 +256,27 @@ fn warning_type_error_labels_the_written_value() {
 }
 
 #[test]
+fn boolean_type_errors_label_the_written_value() {
+    for (source, key, value) in [
+        (r#"experimental = "yes""#, "experimental", r#""yes""#),
+        ("proof_enabled = []", "proof_enabled", "[]"),
+        (r#"options("proof-enabled": 7)"#, "proof-enabled", "7"),
+    ] {
+        let error = convert_test_pkg_dsl(source)
+            .unwrap_err()
+            .downcast::<ManifestFieldError>()
+            .unwrap();
+        assert_eq!(error.error_code, 4192);
+        assert_eq!(error.message, format!("`{key}` must be a boolean"));
+        let [(label, span)] = error.declarations.as_slice() else {
+            panic!("expected one labelled value in {source}");
+        };
+        assert_eq!(label.to_string(), format!("value of `{key}`"));
+        assert_eq!(&source[span.bytes.clone()], value);
+    }
+}
+
+#[test]
 fn convert_pkg_dsl_rejects_duplicate_options() {
     for (declaration, option, field) in [
         (

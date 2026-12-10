@@ -529,6 +529,17 @@ impl ManifestOptions {
         let spelling = self.package_field_spelling(name);
         self.read(spelling, None)
     }
+
+    fn read_package_bool(
+        &mut self,
+        name: &str,
+        path: &Path,
+        dsl: &moon_pkg::Dsl,
+    ) -> Result<Option<bool>, ManifestFieldError> {
+        let spelling = self.package_field_spelling(name);
+        self.read(spelling, None)
+            .map_err(|_| ManifestFieldError::invalid_type(path, dsl, spelling, "a boolean"))
+    }
 }
 
 impl ManifestFieldError {
@@ -594,7 +605,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         manifest: "moon.pkg",
     };
     // Keep explicit declarations until their conflicts have been checked.
-    let experimental: Option<bool> = options.read("experimental", None)?;
+    let experimental = options.read_package_bool("experimental", path, dsl)?;
     let allow_experimental_packages = options.read_package_field("allow_experimental_packages")?;
     let is_main = options.read_package_field("is_main")?;
     let pkgtype: Option<PkgType> = options.read("pkgtype", None)?;
@@ -608,7 +619,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     // TODO: Remove recognition when moonc stops reading this deprecated option.
     // This does not restore Moon's removed test-import-all behavior.
     let legacy_test_import_all: Option<bool> = options.read("test-import-all", None)?;
-    let proof_enabled: Option<bool> = options.read_package_field("proof_enabled")?;
+    let proof_enabled = options.read_package_bool("proof_enabled", path, dsl)?;
     let targets = options.read("targets", None)?;
     let pre_build = options.read_package_field("pre_build")?;
     let local_rules: Option<Vec<MoonModRule>> = options.read("rule", None)?;
