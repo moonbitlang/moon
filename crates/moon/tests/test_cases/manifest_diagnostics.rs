@@ -645,6 +645,11 @@ fn invalid_package_values_are_check_json_diagnostics() {
             "`is-main` must be a boolean",
             "1:20-1:25",
         ),
+        (
+            r#"options("allow-experimental-packages": [true])"#,
+            "`allow-experimental-packages` must be a boolean or an array of package names",
+            "1:40-1:46",
+        ),
     ] {
         std::fs::write(dir.join("moon.pkg"), source).unwrap();
         let output = moon_cmd(&dir)

@@ -617,6 +617,8 @@ Experimental status does not propagate to a package's dependents.
 The importing package can acknowledge dependencies through
 `options("allow-experimental-packages": ...)`: `true` allows all, `false` or
 omission allows none, and a string list allows exact fully qualified package names.
+An invalid allowance in `moon.pkg` produces E4192 at the option value, using
+the spelling the importer wrote (`allow-experimental-packages` or `allow_experimental_packages`).
 Import aliases and package prefixes do not match. The allowance is local to the
 importer and does not propagate through the graph. Legacy JSON uses the same key
 at the top level. The package solver collects these warnings as domain data.
