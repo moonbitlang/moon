@@ -68,7 +68,7 @@ fn path_with_fake_bin(fake_bin_dir: &std::path::Path) -> std::ffi::OsString {
 fn test_moon_doc_query_warns_and_succeeds() {
     // Query inside a private core so the real IDE checks this tiny module
     // instead of the installed stdlib.
-    let dir = TestDir::new("query_symbol.in/core");
+    let dir = TestDir::new("query_symbol.in/lib/core");
 
     snapbox::cmd::Command::new(moon_bin())
         .current_dir(&dir)

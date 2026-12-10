@@ -179,7 +179,7 @@ fn incomplete_stdlib_builds_interfaces_in_the_project() {
         std::fs::write(project.path().join(name), contents).unwrap();
     }
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/test_cases/query_symbol.in/core");
+        .join("tests/test_cases/query_symbol.in/lib/core");
     for name in [
         "moon.mod",
         "builtin/moon.pkg",

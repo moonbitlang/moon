@@ -1,55 +1,40 @@
 use super::*;
 
+fn query_doc(directory: &str, symbol: &str) -> snapbox::cmd::OutputAssert {
+    let sdk = TestDir::new("query_symbol.in");
+    // moon-ide finds the bundled core relative to its own executable, including
+    // when it falls back to core for a query outside any project.
+    std::fs::create_dir(sdk.join("bin")).unwrap();
+    let ide = sdk.join(format!("bin/moon-ide{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(&*moonutil::toolchain::BINARIES.moon_ide, &ide).unwrap();
+
+    snapbox::cmd::Command::new(moon_bin())
+        .current_dir(sdk.join(directory))
+        .env("MOON_HOME", sdk.as_ref())
+        .env("MOON_TOOLCHAIN_ROOT", toolchain_root_for_tests())
+        .env("MOON_CORE_OVERRIDE", sdk.join("lib/core"))
+        .env("MOON_IDE_OVERRIDE", ide)
+        .args(["doc", symbol])
+        .assert()
+        .success()
+}
+
 #[test]
 fn test_query_not_in_project() {
-    let dir = TestDir::new("query_symbol.in/empty");
+    query_doc(".", "Marker::new").stdout_eq(snapbox::str![[r#"
+package "moonbitlang/core/prelude"
+pub fn Marker::new() -> Self
+  Construct a marker.
 
-    let output = get_stdout(&dir, ["doc", "String::from_array"]);
-    let output = output
-        .lines()
-        .map(|line| line.trim_end())
-        .map(|line| line.replace("@test.assert_eq", "assert_eq"))
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    check(
-        output,
-        expect![[r#"
-            package "moonbitlang/core/string"
-            pub fn String::from_array(ArrayView[Char]) -> String
-              Convert char array to string.
-               ```mbt check
-               test {
-                 let s = String::from_array(['H', 'e', 'l', 'l', 'o'])
-                 assert_eq(s, "Hello")
-               }
-               ```
-               Do not convert large data to `Array[Char]` and build a string with `String::from_array`.
-               For efficiency considerations, it's recommended to use `Buffer` instead."#]],
-    );
-
-    // nightly moonc has different output for this case
-    // let output = get_stdout(&dir, ["doc", "String::fromxxx"]);
-    // check(
-    //     output,
-    //     expect![[r#"
-    //     package "moonbitlang/core/string"
-
-    //     no child symbol match query `fromxxx`
-    // "#]],
-    // );
+"#]]);
 }
 
 #[test]
 fn test_query_in_project() {
-    let dir = TestDir::new("query_symbol.in/proj");
+    query_doc("proj", "status").stdout_eq(snapbox::str![[r#"
+package "username/proj" // username/proj@0.1.0
+pub fn status() -> Status
+  Return the project status.
 
-    let output = get_stdout(&dir, ["doc", "fib"]);
-    check(
-        output,
-        expect![[r#"
-            package "username/proj" // username/proj@0.1.0
-            pub fn fib(Int32) -> Int64
-        "#]],
-    );
+"#]]);
 }
