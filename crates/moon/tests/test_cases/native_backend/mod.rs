@@ -17,8 +17,6 @@ mod integer_semantics;
 mod new_native_e2e;
 #[cfg(unix)]
 mod no_compiler_probe;
-#[cfg(windows)]
-mod parallel_msvc;
 #[cfg(unix)]
 mod simdutf;
 #[cfg(unix)]

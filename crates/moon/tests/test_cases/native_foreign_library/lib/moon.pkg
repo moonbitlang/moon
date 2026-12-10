@@ -5,5 +5,5 @@ import {
 pkgtype(kind: "foreign_library")
 
 options(
-  "native-stub": [ "stub.c" ],
+  "native-stub": [ "lib.c" ],
 )

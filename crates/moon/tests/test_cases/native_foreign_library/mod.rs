@@ -4,8 +4,8 @@
 //!
 //! `moon build` lists the archive among its artifacts.
 //!
-//! The package and its dependency both name their C stub `stub.c`, so the
-//! archive holds two `stub.o` members that every archiver must keep.
+//! Both packages name their C stub `lib.c`, the same basename as the MoonBit
+//! payload for package `lib`. The host needs symbols from all three objects.
 
 use std::path::Path;
 use std::process::Command;

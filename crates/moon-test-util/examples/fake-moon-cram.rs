@@ -38,5 +38,4 @@ fn main() {
     for entry in build_entries {
         println!("fake-moon-cram-path={entry}");
     }
-
 }
