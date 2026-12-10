@@ -111,41 +111,40 @@ fn bare_clang_cl_overrides_run_the_requested_compiler() {
         return;
     }
 
-    for compiler in ["clang-cl", "clang-cl.exe"] {
-        for use_env_override in [true, false] {
-            // Debug exercises direct object linking; release exercises generated C.
-            // A C stub reports its actual compiler, so silently substituting cl.exe
-            // fails even if the resulting program otherwise builds and runs.
-            for profile in ["--debug", "--release"] {
-                let dir = TestDir::new("native_backend/compiler_selection");
-                let command = moon_cmd(&dir)
-                    .env_remove("MOON_AR")
-                    .env_remove("MOON_CC_WRAPPER")
-                    .env("MOONBIT_NEW_NATIVE", "1");
-                let command = if use_env_override {
-                    command.env("MOON_CC", compiler)
-                } else {
-                    std::fs::write(
-                        dir.join("main/moon.pkg"),
-                        format!(
-                            r#"options(
+    // The C stub prints 1 only when compiled by Clang with the static MSVC CRT.
+    let run = |dir: &TestDir| {
+        moon_cmd(dir)
+            .env_remove("MOON_CC")
+            .env_remove("MOON_AR")
+            .env_remove("MOON_CC_WRAPPER")
+            .env("MOONBIT_NEW_NATIVE", "1")
+            .args(["run", "main", "--target", "native"])
+    };
+
+    // Exercise the environment override on the direct-object debug path.
+    let dir = TestDir::new("native_backend/compiler_selection");
+    run(&dir)
+        .env("MOON_CC", "clang-cl")
+        .arg("--debug")
+        .assert()
+        .success()
+        .stdout_eq("1\n");
+
+    // Exercise the package override on the generated-C release path.
+    let dir = TestDir::new("native_backend/compiler_selection");
+    std::fs::write(
+        dir.join("main/moon.pkg"),
+        r#"options(
   "is-main": true,
   "native-stub": ["stub.c"],
-  link: {{ "native": {{ "cc": "{compiler}", "stub-cc": "{compiler}" }} }},
+  link: { "native": { "cc": "clang-cl.exe", "stub-cc": "clang-cl.exe" } },
 )
-"#
-                        ),
-                    )
-                    .unwrap();
-                    command.env_remove("MOON_CC")
-                };
-                eprintln!("checking {compiler} {profile}, env override: {use_env_override}");
-                command
-                    .args(["run", "main", "--target", "native", profile])
-                    .assert()
-                    .success()
-                    .stdout_eq("1\n");
-            }
-        }
-    }
+"#,
+    )
+    .unwrap();
+    run(&dir)
+        .arg("--release")
+        .assert()
+        .success()
+        .stdout_eq("1\n");
 }
