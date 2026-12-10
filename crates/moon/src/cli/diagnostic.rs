@@ -81,6 +81,23 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
                 vec![(ManifestFieldLabel::ImportPath(import.clone()), span.clone())],
             )
         }
+        PackageResolutionError::InternalImportForbidden {
+            dependency,
+            location: Some(location),
+            ..
+        } => {
+            let (path, span) = location.as_ref();
+            let labels = span
+                .iter()
+                .map(|span| {
+                    (
+                        ManifestFieldLabel::ImportPath(dependency.fqn().to_string()),
+                        span.clone(),
+                    )
+                })
+                .collect();
+            (path, labels)
+        }
         PackageResolutionError::ConflictingImportAlias {
             alias,
             declarations: Some(bindings),

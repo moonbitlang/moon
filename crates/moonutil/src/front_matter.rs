@@ -91,6 +91,9 @@ impl MbtxFrontMatter {
                         }) {
                             anyhow::bail!("Conditional imports are only supported in moon.pkg.");
                         }
+                        // FIXME: Preserve import spans in full-script coordinates through
+                        // decoding and path normalization so diagnostics can underline the
+                        // import in the original .mbtx file.
                         header
                             .imports
                             .extend(serde_json_lenient::from_value::<Vec<Import>>(

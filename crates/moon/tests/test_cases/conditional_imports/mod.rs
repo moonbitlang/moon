@@ -83,6 +83,7 @@ import {
   "demo/alias/b" @x,
   "demo/alias/c" @x,
   "demo/alias/a/internal/hidden",
+  "demo/alias" @_,
 }
 "#,
     )
@@ -92,9 +93,9 @@ import {
         .assert()
         .success();
 
-    // The native graph has two repeated aliases and a separate visibility error.
-    // Limit only the emitted diagnostics; the summary still counts both conflicts.
-    for limit in [2, 1] {
+    // The import cycle remains a Moon message. The diagnostic limit applies to
+    // both alias conflicts and to the forbidden import inherited by test targets.
+    for limit in [3, 1] {
         let output = moon_cmd(&dir)
             .args([
                 "check",
@@ -109,23 +110,30 @@ import {
             .stderr_eq("");
         let report: serde_json::Value =
             serde_json::from_slice(&output.get_output().stdout).unwrap();
-        assert_eq!(report["summary"]["diagnostic_errors"], 2, "{report}");
+        assert_eq!(report["summary"]["diagnostic_errors"], 3, "{report}");
+        assert_eq!(report["summary"]["moon_errors"], 1);
         assert_eq!(
             report["summary"]["hidden_diagnostic_errors"]
                 .as_u64()
                 .unwrap_or(0),
-            2 - limit
+            3 - limit
         );
         let diagnostics = report["diagnostics"].as_array().unwrap();
         assert_eq!(diagnostics.len(), limit as usize);
-        let mut locations = Vec::new();
-        for diagnostic in diagnostics {
-            assert_eq!(diagnostic["children"][0]["loc"], "5:18-5:20");
-            locations.push(diagnostic["loc"].as_str().unwrap());
-        }
-        if limit == 2 {
+        if limit == 3 {
+            let mut locations = diagnostics
+                .iter()
+                .map(|d| (d["loc"].as_str().unwrap(), d["children"][0]["loc"].as_str()))
+                .collect::<Vec<_>>();
             locations.sort_unstable();
-            assert_eq!(locations, ["6:18-6:20", "7:18-7:20"]);
+            assert_eq!(
+                locations,
+                [
+                    ("6:18-6:20", Some("5:18-5:20")),
+                    ("7:18-7:20", Some("5:18-5:20")),
+                    ("8:3-8:33", None),
+                ]
+            );
         }
         assert!(
             report["messages"]
@@ -135,7 +143,53 @@ import {
                 .any(|message| message["message"]
                     .as_str()
                     .unwrap()
-                    .contains("Cannot import internal package demo/alias/a/internal/hidden"))
+                    .contains("Import loop detected"))
+        );
+    }
+}
+
+#[test]
+fn forbidden_blackbox_import_points_to_the_active_path_after_alias_replacement() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/app\"\n").unwrap();
+    let hidden = dir.join("other/internal/app");
+    std::fs::create_dir_all(&hidden).unwrap();
+    std::fs::write(hidden.join("moon.pkg"), "").unwrap();
+    let manifest = dir.join("moon.pkg");
+    std::fs::write(
+        &manifest,
+        r#"#cfg(target = "js")
+import { "demo/app/other/internal/app" } for "test"
+#cfg(target = "native")
+import {
+  "demo/app/other/internal/app" @app,
+} for "test"
+"#,
+    )
+    .unwrap();
+
+    // Both declarations collide with the blackbox target's implicit @app.
+    // The replacement changes the alias but the forbidden path is still written.
+    for (target, loc) in [("js", "2:10-2:39"), ("native", "5:3-5:32")] {
+        let output = moon_cmd(&dir)
+            .args([
+                "check",
+                "--target",
+                target,
+                "--output-json",
+                "--warn-list=-29",
+            ])
+            .assert()
+            .code(1)
+            .stderr_eq("");
+        let diagnostic: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(diagnostic["error_code"], 4192);
+        assert_eq!(diagnostic["level"], "error");
+        assert_eq!(diagnostic["loc"], loc);
+        assert_eq!(
+            dunce::simplified(Path::new(diagnostic["path"].as_str().unwrap())),
+            dunce::canonicalize(&manifest).unwrap()
         );
     }
 }

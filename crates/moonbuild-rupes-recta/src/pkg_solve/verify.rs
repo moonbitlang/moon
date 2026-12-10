@@ -29,7 +29,7 @@ use petgraph::visit::IntoNodeIdentifiers;
 
 use super::model::{MultipleError, PackageWarning};
 use crate::{
-    discover::DiscoverResult,
+    discover::{DiscoverResult, SingleFileSourceKind},
     model::{BuildTarget, PackageId, TargetKind},
     pkg_solve::{
         DepEdge,
@@ -202,8 +202,7 @@ fn verify_no_duplicated_alias(
                     // Graph iteration is not source order. Relate every repeated binding to
                     // the earliest written one, even when three or more imports share a name.
                     let position = |edge: &DepEdge| {
-                        edge.declaration
-                            .as_ref()
+                        edge.binding_declaration()
                             .map_or(usize::MAX, |d| d.path.bytes.start)
                     };
                     if position(edge) < position(entry.get().1) {
@@ -216,8 +215,8 @@ fn verify_no_duplicated_alias(
         for (alias, (to, edge)) in repeats {
             let (first_to, first_edge) = first_bindings[alias];
             let declarations = match (
-                &first_edge.declaration,
-                &edge.declaration,
+                first_edge.binding_declaration(),
+                edge.binding_declaration(),
                 packages.get_package(node.package).manifest_path.as_ref(),
             ) {
                 (Some(first), Some(second), Some(path)) => {
@@ -263,7 +262,7 @@ fn verify_no_forbidden_internal_imports(
     let mut seen: HashSet<(PackageId, PackageId)> = HashSet::new();
 
     for node in dep.dep_graph.node_identifiers() {
-        for (from, to, _edge) in dep
+        for (from, to, edge) in dep
             .dep_graph
             .edges_directed(node, petgraph::Direction::Outgoing)
         {
@@ -280,11 +279,24 @@ fn verify_no_forbidden_internal_imports(
             let dependency_path = dependency_pkg.fqn.package();
 
             if !importer_path.can_import(dependency_path, same_module) {
+                let path = match importer_pkg.single_file_source_kind {
+                    Some(SingleFileSourceKind::MbtMd) => importer_pkg.mbt_md_files.first(),
+                    Some(_) => importer_pkg.source_files.first(),
+                    None => importer_pkg.manifest_path.as_ref(),
+                };
                 errs.push(PackageResolutionError::InternalImportForbidden {
                     importer_node: from,
                     importer: packages.fqn(from.package).into(),
                     dependency_node: to,
                     dependency: packages.fqn(to.package).into(),
+                    location: path.map(|path| {
+                        Box::new((
+                            path.clone(),
+                            edge.declaration
+                                .as_ref()
+                                .map(|decl| decl.spans.path.clone()),
+                        ))
+                    }),
                 });
             }
         }

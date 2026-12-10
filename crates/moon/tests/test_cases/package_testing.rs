@@ -402,14 +402,22 @@ fn test_validate_import() {
 #[test]
 fn test_internal_package() {
     let dir = TestDir::new("internal_package.in");
-    let output = get_err_stderr(&dir, ["check", "--sort-input"]);
-
-    // Might need a better way
-    assert!(
-        output
-            .to_lowercase()
-            .contains("cannot import internal package")
-    );
+    moon_cmd(&dir)
+        .args(["check", "--sort-input"])
+        .assert()
+        .code(1)
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+...
+[E4192] Error: Cannot import internal package username/hello/lib/internal@0.1.0 in username/hello/main@0.1.0 due to internal visibility rules
+   ╭─[ [..]main/moon.pkg:3:3 ]
+   │
+ 3 │   "username/hello/lib/internal",
+   │   ──────────────┬──────────────[..]
+   │                 ╰──────────────── package imported here
+───╯
+...
+"#]]);
 }
 
 #[test]

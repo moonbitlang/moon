@@ -24,7 +24,9 @@ use moonutil::resolution::{ModuleDependencyGraph, ModuleId};
 use moonutil::target::TargetBackend;
 use tracing::info;
 
-use super::model::{DepEdge, PackageRelations, PackageResolutionError, PackageWarning};
+use super::model::{
+    DepEdge, ImportDeclaration, PackageRelations, PackageResolutionError, PackageWarning,
+};
 use crate::{
     discover::{DiscoverResult, DiscoveredPackage},
     model::{PackageId, TargetKind},
@@ -254,7 +256,7 @@ fn insert_black_box_dep(
     // error instead).
     if let Some((f, t, edge)) = violating {
         if builder.modules.is_project_owned(pkg_data.module) {
-            let declaration = edge.declaration.as_deref();
+            let declaration = edge.binding_declaration();
             builder
                 .warnings
                 .push(PackageWarning::ImplicitBlackboxAlias {
@@ -272,15 +274,7 @@ fn insert_black_box_dep(
             new_alias,
             t.package
         );
-        builder.relations.dep_graph.add_edge(
-            f,
-            t,
-            DepEdge {
-                alias: Some(new_alias.substr(..)),
-                declaration: None,
-                ..edge.clone()
-            },
-        );
+        builder.relations.dep_graph[(f, t)].set_implicit_alias(new_alias.substr(..));
     }
 
     // Finally, add the edge from black box test to source package
@@ -451,7 +445,10 @@ fn add_dep_edges_for_import(
                 alias: import.alias.map(Into::into),
                 import_all: import.import_all,
                 kind: import_source_kind,
-                declaration: import.path.location.clone(),
+                declaration: import.path.location.clone().map(|spans| ImportDeclaration {
+                    spans,
+                    supplies_alias: true,
+                }),
             },
         );
     }
@@ -604,8 +601,7 @@ fn inject_implicit_stdlib_usage(builder: &mut PackageGraphBuilder<'_>, pid: Pack
             // the implicit interface for builtin types and generated test drivers.
             if let Some(edge) = builder.relations.dep_graph.edge_weight_mut(from, to) {
                 if edge.alias.is_none() {
-                    edge.alias = Some(alias.into());
-                    edge.declaration = None;
+                    edge.set_implicit_alias(alias.into());
                 }
                 continue;
             }

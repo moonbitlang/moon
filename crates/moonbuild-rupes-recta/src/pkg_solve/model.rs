@@ -36,11 +36,32 @@ pub struct DepEdge {
     pub import_all: bool,
     /// The kind of the import, whether it's a imported for source, test, or others.
     pub kind: TargetKind,
-    /// The import that supplied this binding; inferred build-system bindings have no declaration.
-    pub declaration: Option<Arc<ImportSpans>>,
+    /// The written import, including when blackbox resolution replaces its alias.
+    pub declaration: Option<ImportDeclaration>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportDeclaration {
+    pub spans: Arc<ImportSpans>,
+    /// A generated alias still refers to the written path, but has no alias declaration.
+    pub supplies_alias: bool,
 }
 
 impl DepEdge {
+    pub(super) fn binding_declaration(&self) -> Option<&Arc<ImportSpans>> {
+        self.declaration
+            .as_ref()
+            .filter(|decl| decl.supplies_alias)
+            .map(|decl| &decl.spans)
+    }
+
+    pub(super) fn set_implicit_alias(&mut self, alias: arcstr::Substr) {
+        self.alias = Some(alias);
+        if let Some(decl) = &mut self.declaration {
+            decl.supplies_alias = false;
+        }
+    }
+
     /// Alias spelling used when reporting the dependency in trees and metadata.
     pub fn display_alias(&self) -> &str {
         self.alias.as_deref().unwrap_or("_")
@@ -201,6 +222,8 @@ pub enum PackageResolutionError {
         importer: PackageFQNWithSource,
         dependency_node: BuildTarget,
         dependency: PackageFQNWithSource,
+        /// The importing manifest or single-file input, and the written path when available.
+        location: Option<Box<(PathBuf, Option<moonutil::moon_pkg::Span>)>>,
     },
 
     #[error("Multiple errors occurred during package solving:\n{0}")]

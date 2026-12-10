@@ -628,6 +628,12 @@ An internal package may only be imported by another package
 that shares the same full name up to (but not containing) the internal component.
 An internal package may import any non-internal package.
 
+A forbidden import produces E4192 at the quoted import path in the importing
+`moon.pkg`. Conditional imports use the declaration active on the selected
+backend. Test targets that inherit the same import share one diagnostic.
+Inputs without token locations, such as single-file front matter, report
+the error against the input file without a source range.
+
 The following table shows examples of valid and invalid imports regarding internal packages.
 Common prefixes are highlighted:
 
