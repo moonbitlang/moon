@@ -75,9 +75,11 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
             location: Some(location),
             ..
         } => {
-            let (path, span) = location.as_ref();
+            // TODO: Extend file-only missing-import reporting alongside the
+            // single-file discovery error; preserve its existing channel meanwhile.
+            let span = location.span.as_ref()?;
             (
-                path,
+                &location.file,
                 vec![(ManifestFieldLabel::ImportPath(import.clone()), span.clone())],
             )
         }
@@ -86,8 +88,8 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
             location: Some(location),
             ..
         } => {
-            let (path, span) = location.as_ref();
-            let labels = span
+            let labels = location
+                .span
                 .iter()
                 .map(|span| {
                     (
@@ -96,25 +98,34 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
                     )
                 })
                 .collect();
-            (path, labels)
+            (&location.file, labels)
         }
         PackageResolutionError::ConflictingImportAlias {
             alias,
             declarations: Some(bindings),
             ..
         } => {
-            let (path, [earlier, later]) = bindings.as_ref();
+            let [earlier, later] = bindings.as_ref();
+            // The current renderer labels one original file. Readers supply
+            // every import of a package from that file, including script preludes.
+            if earlier.location.file != later.location.file {
+                return None;
+            }
             let labels = [later, earlier]
                 .into_iter()
-                .map(|decl| match &decl.alias {
-                    Some(span) => (ManifestFieldLabel::ImportAlias(alias.clone()), span.clone()),
-                    None => (
-                        ManifestFieldLabel::DefaultImportAlias(alias.clone()),
-                        decl.path.clone(),
-                    ),
+                .map(|decl| {
+                    Some(match &decl.alias {
+                        Some(span) => {
+                            (ManifestFieldLabel::ImportAlias(alias.clone()), span.clone())
+                        }
+                        None => (
+                            ManifestFieldLabel::DefaultImportAlias(alias.clone()),
+                            decl.location.span.as_ref()?.clone(),
+                        ),
+                    })
                 })
-                .collect();
-            (path, labels)
+                .collect::<Option<Vec<_>>>()?;
+            (&later.location.file, labels)
         }
         _ => return None,
     };

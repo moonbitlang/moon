@@ -68,14 +68,26 @@ pub fn discover_single_file_project(
         );
     }
     let (header, front_matter_config) = if source_kind == SingleFileSourceKind::Mbtx {
-        let config = read_mbtx_config(source_file, user_log)
+        let config = read_mbtx_config(source_file, reporter.sources(), user_log)
             .map_err(ProjectPreparationError::SingleFileParseError)?;
         (None, config)
     } else {
         let header = parse_front_matter_config(source_file)
             .map_err(ProjectPreparationError::SingleFileParseError)?;
-        let config = extract_front_matter_config(header.as_ref())
+        let mut config = extract_front_matter_config(header.as_ref())
             .map_err(ProjectPreparationError::SingleFileParseError)?;
+        // YAML decoding has no token spans, but these are still written imports
+        // with a known source file. Bind it where the declaration is read.
+        for import in &mut config.imports {
+            let (Import::Simple(path) | Import::Alias { path, .. }) = import;
+            path.source = Some(Arc::new(moonutil::package::ImportSource {
+                location: moonutil::source::SourceLocation {
+                    file: source_file.to_owned(),
+                    span: None,
+                },
+                alias: None,
+            }));
+        }
         (header, config)
     };
 
@@ -166,7 +178,7 @@ fn parse_front_matter_imports(imports: Option<PkgJSONImport>) -> anyhow::Result<
     let mut module_versions: IndexMap<String, Option<String>> = IndexMap::new();
     let mut normalized_imports = Vec::with_capacity(imports.len());
 
-    for import in imports {
+    for mut import in imports {
         let (module, version, package) = split_import_path(import.get_path())?;
         if module == MOONBITLANG_CORE && version.is_some() {
             anyhow::bail!("moonbitlang/core imports must not specify a version");
@@ -191,23 +203,9 @@ fn parse_front_matter_imports(imports: Option<PkgJSONImport>) -> anyhow::Result<
             Some(package) => format!("{module}/{package}"),
             None => module.clone(),
         };
-        let normalized_import = match import {
-            Import::Simple(_) => Import::Simple(normalized_path.into()),
-            Import::Alias {
-                path: _,
-                alias,
-                sub_package,
-                import_all,
-                targets,
-            } => Import::Alias {
-                path: normalized_path.into(),
-                alias,
-                sub_package,
-                import_all,
-                targets,
-            },
-        };
-        normalized_imports.push(normalized_import);
+        let (Import::Simple(path) | Import::Alias { path, .. }) = &mut import;
+        path.text = normalized_path;
+        normalized_imports.push(import);
     }
 
     for (module, version) in module_versions {

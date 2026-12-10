@@ -37,7 +37,7 @@ use moonutil::{
     diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning, UNUSED_PACKAGE},
     manifest::PackageManifestWarning,
     project::PackageDirs,
-    resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSourceKind},
+    resolution::{DirSyncResult, ModuleDependencyGraph},
     user_log::UserLog,
 };
 use tracing::{debug, info, instrument};
@@ -236,24 +236,32 @@ fn report_package_warning(
         PackageWarning::ImplicitBlackboxAlias {
             importer,
             dependency,
-            span,
+            declaration,
         } => {
             let package = project.pkg_dirs.get_package(*importer);
             let dependency = project.pkg_dirs.get_package(*dependency);
             let module = project.pkg_dirs.module_info(package.module);
+            let message = format!(
+                "Blackbox tests implicitly import `{}` as `@{}`. Give `{}` a different alias.",
+                package.fqn,
+                package.fqn.short_alias_owned(),
+                dependency.fqn,
+            );
+            let Some(source) = declaration else {
+                // Library callers may supply declarations without a source.
+                // Preserve the notice without inventing a manifest filename.
+                user_log.warn(message);
+                return Ok(());
+            };
             reporter.report(ManifestWarning {
                 code: UNUSED_PACKAGE,
-                path: match project.module_graph.module_source(package.module).source() {
-                    ModuleSourceKind::SingleFile(path) => path.clone(),
-                    _ => package.config_path(),
-                },
-                span: span.clone(),
-                message: format!(
-                    "Blackbox tests implicitly import `{}` as `@{}`. Give `{}` a different alias.",
-                    package.fqn,
-                    package.fqn.short_alias_owned(),
-                    dependency.fqn
-                ),
+                path: source.location.file.clone(),
+                span: source
+                    .alias
+                    .as_ref()
+                    .or(source.location.span.as_ref())
+                    .cloned(),
+                message,
                 warn_list: format!(
                     "{}{}",
                     module.warn_list.as_deref().unwrap_or_default(),

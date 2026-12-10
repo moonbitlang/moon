@@ -18,17 +18,17 @@
 
 use super::{
     cfg,
-    lexer::Span,
     syntax::{Declaration, Dsl, Expr, Field, FieldLocation, ImportSpans, Located},
 };
+use crate::source::{Loc, Span};
 use serde_json_lenient::{Map, Number, Value, json};
 
 #[derive(Debug)]
 pub enum ParseError {
-    UnexpectedToken { spelling: String, loc: super::Loc },
-    IntegerOutOfRange { literal: String, loc: super::Loc },
-    DuplicateKey { key: String, loc: super::Loc },
-    InvalidCfg { message: String, loc: super::Loc },
+    UnexpectedToken { spelling: String, loc: Loc },
+    IntegerOutOfRange { literal: String, loc: Loc },
+    DuplicateKey { key: String, loc: Loc },
+    InvalidCfg { message: String, loc: Loc },
 }
 
 impl std::fmt::Display for ParseError {

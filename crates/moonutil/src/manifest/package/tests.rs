@@ -396,8 +396,8 @@ options(
     let tokens: Vec<_> = imports
         .map(|import| {
             let path = import.path();
-            let location = path.location.as_ref().unwrap();
-            let token = &source[location.path.bytes.clone()];
+            let location = path.source.as_ref().unwrap();
+            let token = &source[location.location.span.as_ref().unwrap().bytes.clone()];
             assert_eq!(token, format!(r#""{}""#, path.text));
             let alias = location
                 .alias

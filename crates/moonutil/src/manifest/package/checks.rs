@@ -26,7 +26,8 @@ use std::{
 use crate::{
     diagnostic::INVALID_MOON_PKG_CONFIG,
     manifest::{ManifestFieldError, ManifestFieldLabel::Key},
-    moon_pkg::{Declaration, Expr, Located, Span},
+    moon_pkg::{Declaration, Expr, Located},
+    source::Span,
 };
 
 // Only explicit aliases share a setting. Unknown option keys retain their spelling.

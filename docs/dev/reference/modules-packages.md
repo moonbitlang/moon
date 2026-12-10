@@ -37,11 +37,18 @@ same diagnostic and counts it once. For a project with only `moon.pkg.json`,
 Callers that enable legacy JSON decoding get the error code and manifest path
 without source locations.
 
-For terminal diagnostics, the manifest reader keeps the parsed input in the
-command's source table. Field checks and package imports retain the relevant
-spans. The renderer looks up the original text by path, even if the file has
-since changed or disappeared. Each watch iteration uses fresh inputs. JSON
-diagnostics take their line and column ranges directly from the spans.
+Source positions use format-independent types in `moonutil::source`. Readers
+attach a file and optional range to each written import; package resolution
+retains this source on the selected dependency edge and passes it with errors
+and warnings. Normalizing the import path or generating an alias preserves its
+written source. Resolution does not infer a source file from the input format.
+
+For terminal diagnostics, manifest and `.mbtx` readers keep the parsed input in
+the command's source table. The renderer looks up that original text by path,
+even if the file has since changed or disappeared. Each watch iteration uses
+fresh inputs. JSON diagnostics take their line and column ranges directly from
+the spans. Unknown ranges remain absent internally and become `0:0-0:0` only
+when adapting to the existing JSON protocol.
 
 Each deprecated `is-main` or boolean `link` in a project's `moon.pkg` gets
 warning 27 (`deprecated_syntax`) at its key. A structured `link` without a
@@ -629,10 +636,12 @@ that shares the same full name up to (but not containing) the internal component
 An internal package may import any non-internal package.
 
 A forbidden import produces E4192 at the quoted import path in the importing
-`moon.pkg`. Conditional imports use the declaration active on the selected
-backend. Test targets that inherit the same import share one diagnostic.
-Inputs without token locations, such as single-file front matter, report
-the error against the input file without a source range.
+`moon.pkg` or `.mbtx` script. Script coordinates refer to the original file,
+including its shebang and front matter fences; legacy import preludes retain
+their own positions. Conditional imports use the declaration active on the
+selected backend. Test targets that inherit the same import share one
+diagnostic. Inputs without token locations, such as Markdown front matter,
+report the error against the input file without a source range.
 
 The following table shows examples of valid and invalid imports regarding internal packages.
 Common prefixes are highlighted:

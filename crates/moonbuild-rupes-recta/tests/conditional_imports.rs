@@ -123,6 +123,53 @@ fn empty_module_can_plan_documentation_and_bundle() {
 }
 
 #[test]
+fn forbidden_import_source_survives_alias_replacement_and_project_drop() {
+    let source = r#"#cfg(target = "js")
+import { "example/conditional/other/internal/app" } for "test"
+#cfg(target = "native")
+import { "example/conditional/other/internal/app" @app } for "test"
+"#;
+    for (backend, line) in [(Js, 2), (Native, 4)] {
+        let (dir, discovered) = discover(&[("app", source), ("other/internal/app", "")]);
+        let path = dunce::canonicalize(dir.path().join("app/moon.pkg")).unwrap();
+        dir.close().unwrap();
+        let resolution = discovered.resolve_packages(&[backend]);
+        let [
+            PackageWarning::ImplicitBlackboxAlias {
+                declaration: Some(declaration),
+                ..
+            },
+        ] = resolution.warnings()
+        else {
+            panic!("unexpected warnings: {:?}", resolution.warnings());
+        };
+        let original = declaration.location.clone();
+        // into_result drops the discovered project on failure. The error still
+        // owns its location, including after the blackbox alias was replaced.
+        let PackageResolutionError::Multiple(errors) = resolution.into_result().unwrap_err() else {
+            panic!("expected a graph verification error");
+        };
+        let [
+            PackageResolutionError::InternalImportForbidden {
+                location: Some(location),
+                ..
+            },
+        ] = errors.0.as_slice()
+        else {
+            panic!("expected one error for the written import: {errors:?}");
+        };
+        assert_eq!(location.as_ref(), &original);
+        assert_eq!(dunce::simplified(&location.file), dunce::simplified(&path));
+        let span = location.span.as_ref().unwrap();
+        assert_eq!(span.loc.start.line, line);
+        assert_eq!(
+            &source[span.bytes.clone()],
+            r#""example/conditional/other/internal/app""#
+        );
+    }
+}
+
+#[test]
 fn rr_entry_points_reject_an_unresolved_backend_and_can_retry() {
     use moonbuild_rupes_recta::{
         all_pkgs::gen_all_pkgs_json, build_plan::BuildPlan, intent::UserIntent,
@@ -679,7 +726,7 @@ import { "example/conditional/other/app" @app } for "test"
         PackageWarning::ImplicitBlackboxAlias {
             importer,
             dependency,
-            span: Some(span),
+            declaration: Some(declaration),
         },
         PackageWarning::ExecutableDependency {
             importer: executable_importer,
@@ -695,7 +742,10 @@ import { "example/conditional/other/app" @app } for "test"
         panic!("unexpected warnings: {:?}", resolution.warnings());
     };
     assert_eq!(*importer, app);
-    assert_eq!(&source[span.bytes.clone()], "@app");
+    assert_eq!(
+        &source[declaration.alias.as_ref().unwrap().bytes.clone()],
+        "@app"
+    );
     let packages = &resolution.discovered().pkg_dirs;
     assert!(
         packages
@@ -734,7 +784,7 @@ import { "example/conditional/missing" }
         PackageWarning::ImplicitBlackboxAlias {
             importer,
             dependency,
-            span: Some(span),
+            declaration: Some(declaration),
         },
     ] = resolution.warnings()
     else {
@@ -749,7 +799,10 @@ import { "example/conditional/missing" }
         packages.fqn(*dependency).to_string(),
         "example/conditional/other/app"
     );
-    assert_eq!(&source[span.bytes.clone()], "@app");
+    assert_eq!(
+        &source[declaration.alias.as_ref().unwrap().bytes.clone()],
+        "@app"
+    );
     assert!(matches!(
         resolution.into_result(),
         Err(PackageResolutionError::ImportNotFound { ref import, .. })
