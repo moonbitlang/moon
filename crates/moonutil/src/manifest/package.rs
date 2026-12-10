@@ -703,7 +703,15 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         path,
         dsl,
     )?;
-    let regex_backend = options.read_package_field("regex_backend")?;
+    let spelling = options.package_field_spelling("regex_backend");
+    let regex_backend = options.read(spelling, None).map_err(|error| {
+        ManifestFieldError::at_package_field(
+            path,
+            dsl,
+            spelling,
+            format!("invalid `{spelling}`: {}", error.root_cause()),
+        )
+    })?;
     collect_removed_alert_list(&mut options.fields, path, warnings);
     let mut unknown: Vec<_> = unknown_field_paths(&options.fields, "").collect();
     if let Some(formatter) = &formatter {

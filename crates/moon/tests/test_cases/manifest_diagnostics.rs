@@ -631,6 +631,16 @@ fn invalid_package_values_are_check_json_diagnostics() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
         (
+            r#"regex_backend = "jit""#,
+            "invalid `regex_backend`: unknown variant `jit`, expected one of `auto`, `direct`, `block`, `table`, `runtime`",
+            "1:17-1:22",
+        ),
+        (
+            r#"options("regex-backend": "jit")"#,
+            "invalid `regex-backend`: unknown variant `jit`, expected one of `auto`, `direct`, `block`, `table`, `runtime`",
+            "1:26-1:31",
+        ),
+        (
             r#"options = "oops""#,
             "`options` must be an object",
             "1:11-1:17",
