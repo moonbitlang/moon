@@ -640,6 +640,11 @@ fn invalid_package_values_are_check_json_diagnostics() {
             "`proof-enabled` must be a boolean",
             "1:26-1:27",
         ),
+        (
+            r#"options("is-main": "yes")"#,
+            "`is-main` must be a boolean",
+            "1:20-1:25",
+        ),
     ] {
         std::fs::write(dir.join("moon.pkg"), source).unwrap();
         let output = moon_cmd(&dir)

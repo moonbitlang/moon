@@ -607,7 +607,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     // Keep explicit declarations until their conflicts have been checked.
     let experimental = options.read_package_bool("experimental", path, dsl)?;
     let allow_experimental_packages = options.read_package_field("allow_experimental_packages")?;
-    let is_main = options.read_package_field("is_main")?;
+    let is_main = options.read_package_bool("is_main", path, dsl)?;
     let pkgtype: Option<PkgType> = options.read("pkgtype", None)?;
     let link = options.read("link", None)?;
     let formatter: Option<MoonPkgFormatterJSON> = options.read("formatter", None)?;

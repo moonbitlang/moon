@@ -261,6 +261,8 @@ fn boolean_type_errors_label_the_written_value() {
         (r#"experimental = "yes""#, "experimental", r#""yes""#),
         ("proof_enabled = []", "proof_enabled", "[]"),
         (r#"options("proof-enabled": 7)"#, "proof-enabled", "7"),
+        (r#"options("is-main": "true")"#, "is-main", r#""true""#),
+        ("options(is_main: 0)", "is_main", "0"),
     ] {
         let error = convert_test_pkg_dsl(source)
             .unwrap_err()
