@@ -670,6 +670,16 @@ fn invalid_package_values_are_check_json_diagnostics() {
             "`pkgtype` must be an object",
             "1:18-1:22",
         ),
+        (
+            "formatter(ignore: [true])",
+            "invalid `formatter`: invalid type: boolean `true`, expected a string",
+            "1:1-1:10",
+        ),
+        (
+            "formatter = true",
+            "`formatter` must be an object",
+            "1:13-1:17",
+        ),
     ] {
         std::fs::write(dir.join("moon.pkg"), source).unwrap();
         let output = moon_cmd(&dir)

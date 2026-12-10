@@ -673,7 +673,8 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let is_main = options.read_located_package_field("is_main", "a boolean", path, dsl)?;
     let pkgtype: Option<PkgType> = options.read_package_object("pkgtype", path, dsl)?;
     let link = options.read("link", None)?;
-    let formatter: Option<MoonPkgFormatterJSON> = options.read("formatter", None)?;
+    let formatter: Option<MoonPkgFormatterJSON> =
+        options.read_package_object("formatter", path, dsl)?;
     let spelling = options.package_field_spelling("warn_list");
     let warn_list = options
         .read::<String>(spelling, None)
