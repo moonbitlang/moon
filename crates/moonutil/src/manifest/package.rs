@@ -477,7 +477,7 @@ fn normalize_pkg_dsl(
     }
     if let Some(options) = map.remove("options") {
         let options = Map::<String, Value>::deserialize(options)
-            .context("`options` in moon.pkg must be an object")?;
+            .map_err(|_| ManifestFieldError::invalid_type(path, dsl, "options", "an object"))?;
         for (k, v) in options {
             if let Some(imports) = imports.get_mut(checks::setting_name(&k)) {
                 let value = Option::<PkgJSONImport>::deserialize(v)?;
