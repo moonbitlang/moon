@@ -631,6 +631,21 @@ fn invalid_package_values_are_check_json_diagnostics() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
         (
+            r#"supported_targets = 42"#,
+            "`supported_targets` must be a backend expression string or an array of backend names",
+            "1:21-1:23",
+        ),
+        (
+            r#"supported_targets = "all+bogus""#,
+            "invalid `supported_targets` expression `all+bogus`: unknown token `bogus`. Valid examples: `js` or `all-js+wasm-gc`.",
+            "1:21-1:32",
+        ),
+        (
+            r#"supported_targets = ["js", "bogus"]"#,
+            "invalid backend: bogus, only support wasm, wasm-gc, js, native, llvm",
+            "1:21-1:36",
+        ),
+        (
             r#"options(targets: 42)"#,
             "`targets` must be an object",
             "1:18-1:20",
