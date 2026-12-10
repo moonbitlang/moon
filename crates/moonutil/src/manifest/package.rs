@@ -690,7 +690,8 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let pre_build = options.read_package_field("pre_build")?;
     let local_rules: Option<Vec<MoonModRule>> = options.read("rule", None)?;
     let supported_targets = options.read_package_field("supported_targets")?;
-    let native_stub = options.read_package_field("native_stub")?;
+    let native_stub =
+        options.read_located_package_field("native_stub", "an array of file paths", path, dsl)?;
     let virtual_pkg = options.read_package_object("virtual_pkg", path, dsl)?;
     let implement = options.read("implement", None)?;
     let overrides = options.read("overrides", None)?;

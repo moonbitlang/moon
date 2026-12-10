@@ -636,6 +636,16 @@ fn invalid_package_values_are_check_json_diagnostics() {
             "1:11-1:17",
         ),
         (
+            r#"options("native-stub": "stub.c")"#,
+            "`native-stub` must be an array of file paths",
+            "1:24-1:32",
+        ),
+        (
+            r#"options(native_stub: ["stub.c", false])"#,
+            "`native_stub` must be an array of file paths",
+            "1:22-1:39",
+        ),
+        (
             r#"experimental = "yes""#,
             "`experimental` must be a boolean",
             "1:16-1:21",
