@@ -631,6 +631,16 @@ fn invalid_package_values_are_check_json_diagnostics() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
         (
+            r#"options(targets: 42)"#,
+            "`targets` must be an object",
+            "1:18-1:20",
+        ),
+        (
+            r#"options(targets: {"x.mbt": []})"#,
+            "invalid `targets`: failed to parse conditional expression",
+            "1:18-1:31",
+        ),
+        (
             r#"regex_backend = "jit""#,
             "invalid `regex_backend`: unknown variant `jit`, expected one of `auto`, `direct`, `block`, `table`, `runtime`",
             "1:17-1:22",

@@ -687,7 +687,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         options.read_located_package_field("test-import-all", "a boolean", path, dsl)?;
     let proof_enabled =
         options.read_located_package_field("proof_enabled", "a boolean", path, dsl)?;
-    let targets = options.read("targets", None)?;
+    let targets = options.read_package_object("targets", path, dsl)?;
     let pre_build = options.read_package_field("pre_build")?;
     let local_rules: Option<Vec<MoonModRule>> = options.read("rule", None)?;
     let supported_targets = options.read_package_field("supported_targets")?;
