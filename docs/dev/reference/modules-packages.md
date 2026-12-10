@@ -147,12 +147,8 @@ expects an unsigned 32-bit integer. Invalid values produce E4192 at the written
 value in terminal and JSON diagnostics. Labels preserve the spelling in
 `options(...)`, including `warn-list`, `proof-enabled`, `is-main`, and
 `max-concurrent-tests`.
-E4192 also covers invalid configuration objects for `pkgtype`, `formatter`,
-and `virtual` (also spelled `virtual_pkg` in `options`). For example,
-`pkgtype()` reports a missing `kind`, an unknown kind lists the accepted
-package kinds, and `formatter(ignore: [true])` reports that the array element
-must be a string. Calls label the declaration key. Assignments and direct
-`options` members label the written value.
+For invalid `pkgtype`, `formatter`, or `virtual` objects, E4192 highlights the
+call name or the assigned value, including values in `options(...)`.
 Legacy `moon.pkg.json` files use their own `MoonPkgJSON` converter. Both converters
 share package-kind resolution, import warnings, formatter defaults, and rule
 validation. Both readers collect unknown option keys, including nested keys.
