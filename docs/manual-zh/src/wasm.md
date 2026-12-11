@@ -31,5 +31,5 @@ WAT 按二进制 `name` 段中保留的名称显示符号。旧版由 `moonc` �
 ## 异步测试
 
 `moon test --target wasm-gc` 会将选中的每个 `async test` 计为 `unsupported`。
-可以使用 `--target wasm` 运行普通异步测试。所有后端都会将名称以 `panic`
-开头的异步测试计为 `unsupported`。
+可以使用 `--target wasm` 运行普通异步测试。所有后端都会将带有 `#panic` 注解
+或名称以 `panic` 开头的异步测试计为 `unsupported`。

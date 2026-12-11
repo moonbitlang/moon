@@ -216,8 +216,12 @@ The transport payload is intentionally minimal:
   Moon recognizes it by the matching marked start. An untagged result
   without that start cannot establish that a synchronous case panicked.
 
-On JS, Wasm and WasmGC, a synchronous test whose name starts with `panic`
-passes only on a `panic` outcome. Examples include `None.unwrap()`,
+Moon recognizes a panic test by the `#panic` entry in its compiler-produced
+`attrs`, including on unnamed tests. During migration, a test whose name
+starts with `panic` also expects a panic.
+
+On JS, Wasm and WasmGC, a synchronous panic test passes only on a `panic`
+outcome. Examples include `None.unwrap()`,
 out-of-bounds `FixedArray` indexing, and a synchronous JS throw or Wasm trap
 from FFI. A normal return, `raise`, a failed assertion, or an `inspect`
 mismatch fails the panic test. A Node process exit or an explicit Wasm guest
@@ -227,7 +231,7 @@ A failure during module initialization
 or finalization produces no per-case panic outcome. Ordinary
 tests report backend failures with their diagnostics.
 
-Moon records a selected async test whose name starts with `panic`
+Moon records a selected async panic test
 as `unsupported` before launching the driver on any backend. The async
 scheduler cannot attribute a panic to an individual test. WasmGC has no async test scheduler and reports
 every selected async test as `unsupported`, including unnamed tests.
@@ -333,7 +337,7 @@ drivers additionally expand ranges into individual test entries, as before.
 ### Native and LLVM
 
 - The compiled executable is run directly.
-- Moon counts selected tests whose names start with `panic` as `unsupported`
+- Moon counts selected panic tests as `unsupported`
   before launching any test executable.
 - Direct callers of the executable select cases by file and index. A panic
   can terminate that process. Native profiling and benchmarks omit panic cases
