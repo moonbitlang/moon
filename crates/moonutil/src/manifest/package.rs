@@ -542,6 +542,7 @@ impl ManifestOptions {
     fn read_package_list<T: serde::de::DeserializeOwned>(
         &mut self,
         name: &str,
+        expected: &str,
         path: &Path,
         dsl: &moon_pkg::Dsl,
     ) -> Result<Option<Vec<T>>, ManifestFieldError> {
@@ -551,7 +552,7 @@ impl ManifestOptions {
             Some(Value::Array(values)) => values,
             Some(_) => {
                 return Err(ManifestFieldError::invalid_type(
-                    path, dsl, spelling, "an array",
+                    path, dsl, spelling, expected,
                 ));
             }
         };
@@ -732,8 +733,13 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let proof_enabled =
         options.read_located_package_field("proof_enabled", "a boolean", path, dsl)?;
     let targets = options.read_package_object("targets", path, dsl)?;
-    let pre_build = options.read_package_list("pre_build", path, dsl)?;
-    let local_rules: Option<Vec<MoonModRule>> = options.read("rule", None)?;
+    let pre_build = options.read_package_list("pre_build", "an array", path, dsl)?;
+    let local_rules: Option<Vec<MoonModRule>> = options.read_package_list(
+        "rule",
+        r#"an array in `options`, e.g. `[{"name": "gen", "command": "generate"}]`"#,
+        path,
+        dsl,
+    )?;
     let supported_targets_spelling = options.package_field_spelling("supported_targets");
     let supported_targets = options
         .read(supported_targets_spelling, None)

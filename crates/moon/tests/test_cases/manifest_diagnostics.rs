@@ -631,6 +631,22 @@ fn invalid_package_values_are_check_json_diagnostics() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
         (
+            "options(rule: 42)",
+            r#"`rule` must be an array in `options`, e.g. `[{"name": "gen", "command": "generate"}]`"#,
+            "1:15-1:17",
+        ),
+        (
+            r#"rule(name: "ok", command: "generate")
+rule(name: "bad")"#,
+            "invalid `rule`: missing field `command`",
+            "2:1-2:5",
+        ),
+        (
+            r#"options(rule: [{"name":"ok","command":"generate"}, {"name":"bad"}])"#,
+            "invalid `rule`: missing field `command`",
+            "1:15-1:67",
+        ),
+        (
             r#"options("pre-build": 42)"#,
             "`pre-build` must be an array",
             "1:22-1:24",
