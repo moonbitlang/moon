@@ -21,3 +21,8 @@ test "ordinary failure" {
 test "panic with skip attribute" {
   panic()
 }
+
+#panic
+test {
+  panic()
+}
