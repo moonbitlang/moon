@@ -631,6 +631,16 @@ fn invalid_package_values_are_check_json_diagnostics() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
         (
+            r#"options(link: "true")"#,
+            "`link` must be a boolean or an object",
+            "1:15-1:21",
+        ),
+        (
+            r#"options(link: { "js": { "exports": 42 } })"#,
+            "invalid `link`: invalid type: integer `42`, expected a sequence",
+            "1:15-1:42",
+        ),
+        (
             r#"supported_targets = 42"#,
             "`supported_targets` must be a backend expression string or an array of backend names",
             "1:21-1:23",
