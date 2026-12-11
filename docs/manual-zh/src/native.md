@@ -16,8 +16,8 @@ Moon 会回退到生成 C 代码的方式。
 
 ## Panic 测试
 
-在 native 和 LLVM 后端，如果选中的测试名称以 `panic` 开头，`moon test` 会跳过测试体，
-并将该用例计为 `unsupported`。
+在 native 和 LLVM 后端，`moon test` 会跳过选中的 panic 测试，并将其计为
+`unsupported`。带有 `#panic` 注解的测试和名称以 `panic` 开头的测试都适用。
 
 ## C 编译缓存
 

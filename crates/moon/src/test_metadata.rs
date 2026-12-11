@@ -67,9 +67,12 @@ impl MooncGenTestInfo {
 
 impl MbtTestInfo {
     pub(crate) fn expects_panic(&self) -> bool {
-        self.name
-            .as_deref()
-            .is_some_and(|name| name.starts_with("panic"))
+        // TODO: Remove the name fallback once panic tests have migrated to #panic.
+        self.attrs.iter().any(|attr| attr == "#panic")
+            || self
+                .name
+                .as_deref()
+                .is_some_and(|name| name.starts_with("panic"))
     }
 
     pub(crate) fn has_skip(&self) -> bool {

@@ -39,4 +39,4 @@ text output. Release optimization can also remove local variable names.
 
 `moon test --target wasm-gc` counts every selected `async test` as
 `unsupported`. Use `--target wasm` to run ordinary async tests. Async tests
-whose names start with `panic` are unsupported on every backend.
+marked with `#panic` or whose names start with `panic` are unsupported on every backend.

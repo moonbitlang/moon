@@ -20,7 +20,7 @@ use super::*;
 use snapbox::IntoData;
 
 #[test]
-fn test_panic() {
+fn panic_annotation_and_legacy_names_both_expect_a_panic() {
     let dir = TestDir::new("panic.in");
     let data = moon_cmd(&dir)
         .args(["test"])
@@ -35,7 +35,7 @@ fn test_panic() {
         expect![[r#"
             ordinary test ran
             [username/hello] test lib/hello_wbtest.mbt:3 ("panic") failed: panic is expected
-            Total tests: 5, passed: 2, failed: 1, skipped: 2.
+            Total tests: 6, passed: 3, failed: 1, skipped: 2.
         "#]],
     );
 }
@@ -97,12 +97,12 @@ fn native_panic_tests_are_unsupported() {
         #[cfg(not(windows))]
         "llvm",
     ] {
-        // One panic case returns and another aborts. Only the ordinary sibling runs.
+        // The named and anonymous panic cases are unsupported. Only the ordinary sibling runs.
         moon_cmd(&dir)
             .args(["test", "--target", target])
             .assert()
             .success()
-            .stdout_eq("ordinary test ran\nTotal tests: 5, passed: 1, failed: 0, skipped: 2, unsupported: 2.\n");
+            .stdout_eq("ordinary test ran\nTotal tests: 6, passed: 1, failed: 0, skipped: 2, unsupported: 3.\n");
         moon_cmd(&dir)
             .args([
                 "test",

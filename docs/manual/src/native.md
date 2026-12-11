@@ -18,8 +18,9 @@ to generated C.
 
 ## Panic tests
 
-On native and LLVM, `moon test` counts selected tests whose names start with
-`panic` as `unsupported` and skips their bodies.
+On native and LLVM, `moon test` skips selected panic tests and counts them as
+`unsupported`. This includes tests marked with `#panic` and tests whose names
+start with `panic`.
 
 ## C compiler caching
 
