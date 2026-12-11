@@ -461,11 +461,12 @@ impl RegistryClient {
         validate_asset_package_path(name, package_path)?;
         let url = self.endpoints.wasm_asset(name, version, package_path);
         let checksum_url = self.endpoints.wasm_checksum(name, version, package_path);
+        let artifact_name = wasm_artifact_name(name, package_path);
         let cache_path = self.home.registry_executable_artifact_path(
             name,
             version,
             package_path,
-            &wasm_artifact_name(name, package_path),
+            &artifact_name,
         );
 
         ensure_cached_wasm(&cache_path, user_log, async |staged| {
@@ -480,10 +481,14 @@ impl RegistryClient {
             {
                 bail!("Prebuilt artifacts are not available for restricted modules");
             }
-            let checksum_bytes = download(&checksum_url).await?;
+            let checksum_bytes = download(&checksum_url).await.with_context(|| {
+                format!("failed to download `{artifact_name}.sha256` for `{module}`")
+            })?;
             let expected_checksum = parse_sha256_checksum(&checksum_bytes)
                 .with_context(|| format!("invalid SHA-256 checksum from {checksum_url}"))?;
-            let bytes = download(&url).await?;
+            let bytes = download(&url)
+                .await
+                .with_context(|| format!("failed to download `{artifact_name}` for `{module}`"))?;
             let actual_checksum = sha256_hex(&bytes);
             if actual_checksum != expected_checksum {
                 bail!(
@@ -568,7 +573,7 @@ async fn download_registry_asset(
         .with_context(|| format!("timed out downloading registry asset from {url}"))?
         .with_context(|| format!("failed to download registry asset from {url}"))?;
     if response.status() == StatusCode::NOT_FOUND {
-        bail!("Prebuilt wasm asset does not exist");
+        bail!("registry returned HTTP 404 (Not Found)");
     }
     let response = response
         .error_for_status()
@@ -2612,6 +2617,42 @@ mod tests {
                 "https://download.mooncakes.io/prebuild/moonbitlang/parser@0.3.3/cmd/moonfmt/moonfmt.wasm",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn missing_wasm_files_report_the_resolved_version_and_filename() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let registry = api_test_registry(
+            sandbox.path(),
+            &format!("http://{}", listener.local_addr().unwrap()),
+        );
+        let index = registry.home.registry_index_file(&parser_module());
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        std::fs::write(index, r#"{"version":"0.3.3","checksum":"unused"}"#).unwrap();
+        let server = api_test_server(
+            listener,
+            vec![
+                (404, String::new(), String::new()),
+                (200, String::new(), sha256_hex(b"wasm")),
+                (404, String::new(), String::new()),
+            ],
+        );
+
+        // On the second run the checksum is available, so the missing file changes.
+        for filename in ["moonfmt.wasm.sha256", "moonfmt.wasm"] {
+            let error = registry
+                .acquire_executable_wasm("moonbitlang/parser/cmd/moonfmt", &quiet_user_log())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                format!("{error:#}"),
+                format!(
+                    "failed to download `{filename}` for `moonbitlang/parser@0.3.3`: registry returned HTTP 404 (Not Found)"
+                )
+            );
+        }
+        server.join().unwrap();
     }
 
     #[tokio::test]
