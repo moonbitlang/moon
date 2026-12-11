@@ -20,6 +20,9 @@
 #[path = "common/test_init.rs"]
 mod test_init;
 
+#[path = "common/moon.rs"]
+mod moon;
+
 use moonrun::{Engine, RunOptions, RunOutcome, WorkingDirectory};
 
 #[cfg(unix)]
@@ -577,17 +580,12 @@ fn compiler_produced_guest_uses_bulk_environment_abi() {
         "test_core_environment.in",
         false,
     );
-    let moon = escargot::CargoBuild::new()
-        .manifest_path(manifest.join("../moon/Cargo.toml"))
-        .bin("moon")
-        .current_release()
-        .run()
-        .expect("build moon");
+    let moon = moon::moon_bin();
     let cwd = directory.join("工作目录");
     std::fs::create_dir(&cwd).unwrap();
     let cwd = dunce::canonicalize(cwd).unwrap();
     for (profile, flag) in [("debug", "--debug"), ("release", "--release")] {
-        snapbox::cmd::Command::new(moon.path())
+        snapbox::cmd::Command::new(moon)
             .current_dir(&directory)
             .args(["build", "--target", "wasm", flag])
             .assert()

@@ -31,30 +31,17 @@ mod sqlite;
 mod stack_traces;
 mod stdio;
 
-use std::{path::PathBuf, sync::OnceLock};
+use std::path::PathBuf;
+
+#[path = "../common/moon.rs"]
+mod moon;
+use moon::moon_bin;
 
 const MOONBIT_ASYNC_CHECK_FD_LEAK: &str = "MOONBIT_ASYNC_CHECK_FD_LEAK";
 
 fn moon_cmd() -> snapbox::cmd::Command {
     snapbox::cmd::Command::new(moon_bin())
         .env("MOONRUN_OVERRIDE", snapbox::cmd::cargo_bin!("moonrun"))
-}
-
-fn moon_bin() -> &'static PathBuf {
-    static MOON_BIN: OnceLock<PathBuf> = OnceLock::new();
-    MOON_BIN.get_or_init(|| {
-        let manifest_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../moon/Cargo.toml");
-        // `moon` is a host tool. Keep Cargo's default target layout so it can
-        // reuse artifacts from the outer Cargo invocation.
-        escargot::CargoBuild::new()
-            .manifest_path(manifest_path)
-            .bin("moon")
-            .current_release()
-            .run()
-            .expect("failed to build moon")
-            .path()
-            .to_owned()
-    })
 }
 
 #[test]

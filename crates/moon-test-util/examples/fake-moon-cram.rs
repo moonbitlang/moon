@@ -19,6 +19,12 @@
 use std::io::Write;
 
 fn main() {
+    if let Some(trace) = std::env::var_os("FAKE_MOON_CRAM_TRACE") {
+        let bytes = std::fs::read(trace).expect("read trace at delegation");
+        let events: Vec<serde_json::Value> =
+            serde_json::from_slice(&bytes).expect("trace must be complete when moon-cram starts");
+        assert!(!events.is_empty(), "expected trace events at delegation");
+    }
     if let Some(marker) = std::env::var_os("FAKE_MOON_CRAM_MARKER") {
         let mut file = std::fs::File::create(marker).expect("failed to create marker file");
         writeln!(file, "ran").expect("failed to write marker file");

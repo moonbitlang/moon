@@ -20,6 +20,9 @@
 #[path = "common/test_init.rs"]
 mod test_init;
 
+#[path = "common/moon.rs"]
+mod moon;
+
 use moonrun::{Engine, RunOptions, RunOutcome};
 
 #[test]
@@ -520,15 +523,10 @@ fn compiler_produced_time_and_exit_use_legacy_imports() {
         "test_engine_backend.in",
         false,
     );
-    let moon = escargot::CargoBuild::new()
-        .manifest_path(manifest.join("../moon/Cargo.toml"))
-        .bin("moon")
-        .current_release()
-        .run()
-        .expect("build moon");
+    let moon = moon::moon_bin();
     for target in ["wasm", "wasm-gc"] {
         for (profile, flag) in [("debug", "--debug"), ("release", "--release")] {
-            snapbox::cmd::Command::new(moon.path())
+            snapbox::cmd::Command::new(moon)
                 .current_dir(&directory)
                 .args(["build", "--target", target, flag])
                 .assert()
