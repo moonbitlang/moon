@@ -1,7 +1,18 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::LazyLock};
 
 use super::path_with_fake_bin;
 use crate::{TestDir, get_err_stderr_with_envs, get_stdout, get_stdout_with_envs, moon_cmd};
+
+static FAKE_CRAM: LazyLock<PathBuf> = LazyLock::new(|| {
+    escargot::CargoBuild::new()
+        .manifest_path(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml"))
+        .example("fake-moon-cram")
+        .current_release()
+        .run()
+        .expect("build fake moon-cram")
+        .path()
+        .to_owned()
+});
 
 #[test]
 fn test_cram_dry_run_builds_native_release_and_prints_delegation() {
@@ -33,16 +44,11 @@ fn test_cram_dry_run_builds_native_release_and_prints_delegation() {
 #[test]
 fn test_cram_delegates_with_built_binary_dirs_on_path() {
     let dir = TestDir::new("hello");
-    let fake_bin_dir = tempfile::TempDir::new().expect("failed to create fake bin dir");
-    let fake_cram = compile_fake_cram_fixture(fake_bin_dir.path());
 
     let stdout = get_stdout_with_envs(
         &dir,
         ["cram", "test", "--shell", "bash"],
-        [(
-            "MOON_CRAM_OVERRIDE",
-            fake_cram.to_string_lossy().into_owned(),
-        )],
+        [("MOON_CRAM_OVERRIDE", FAKE_CRAM.as_os_str())],
     );
 
     assert!(
@@ -58,11 +64,9 @@ fn test_cram_delegates_with_built_binary_dirs_on_path() {
 #[test]
 fn test_cram_flushes_trace_before_delegation() {
     let dir = TestDir::new("hello");
-    let fake_bin_dir = tempfile::TempDir::new().expect("failed to create fake bin dir");
-    let fake_cram = compile_fake_cram_fixture(fake_bin_dir.path());
 
     moon_cmd(&dir)
-        .env("MOON_CRAM_OVERRIDE", fake_cram)
+        .env("MOON_CRAM_OVERRIDE", FAKE_CRAM.as_os_str())
         .args(["--trace", "cram", "test", "--shell", "bash"])
         .assert()
         .success();
@@ -111,16 +115,11 @@ fn test_cram_parent_help_shows_wrapper_subcommands() {
 #[test]
 fn test_cram_parent_flag_delegates_to_moon_cram() {
     let dir = TestDir::new_empty();
-    let fake_bin_dir = tempfile::TempDir::new().expect("failed to create fake bin dir");
-    let fake_cram = compile_fake_cram_fixture(fake_bin_dir.path());
 
     let stdout = get_stdout_with_envs(
         &dir,
         ["cram", "--version"],
-        [(
-            "MOON_CRAM_OVERRIDE",
-            fake_cram.to_string_lossy().into_owned(),
-        )],
+        [("MOON_CRAM_OVERRIDE", FAKE_CRAM.as_os_str())],
     );
 
     assert!(
@@ -217,16 +216,11 @@ fn test_cram_bare_override_on_relative_path_resolves_after_change_directory() {
 #[test]
 fn test_cram_parent_flag_after_moon_global_delegates_to_moon_cram() {
     let dir = TestDir::new_empty();
-    let fake_bin_dir = tempfile::TempDir::new().expect("failed to create fake bin dir");
-    let fake_cram = compile_fake_cram_fixture(fake_bin_dir.path());
 
     let stdout = get_stdout_with_envs(
         &dir,
         ["-q", "cram", "--version"],
-        [(
-            "MOON_CRAM_OVERRIDE",
-            fake_cram.to_string_lossy().into_owned(),
-        )],
+        [("MOON_CRAM_OVERRIDE", FAKE_CRAM.as_os_str())],
     );
 
     assert!(
@@ -238,16 +232,11 @@ fn test_cram_parent_flag_after_moon_global_delegates_to_moon_cram() {
 #[test]
 fn test_cram_trace_ownership_follows_delegation_point() {
     let dir = TestDir::new_empty();
-    let fake_bin_dir = tempfile::TempDir::new().expect("failed to create fake bin dir");
-    let fake_cram = compile_fake_cram_fixture(fake_bin_dir.path());
 
     let stderr = get_err_stderr_with_envs(
         &dir,
         ["--trace", "cram", "--version"],
-        [(
-            "MOON_CRAM_OVERRIDE",
-            fake_cram.to_string_lossy().into_owned(),
-        )],
+        [("MOON_CRAM_OVERRIDE", FAKE_CRAM.as_os_str())],
     );
     assert!(
         stderr.contains("`--trace` is not supported before delegated command `cram`"),
@@ -258,10 +247,7 @@ fn test_cram_trace_ownership_follows_delegation_point() {
     let stdout = get_stdout_with_envs(
         &dir,
         ["cram", "--trace"],
-        [(
-            "MOON_CRAM_OVERRIDE",
-            fake_cram.to_string_lossy().into_owned(),
-        )],
+        [("MOON_CRAM_OVERRIDE", FAKE_CRAM.as_os_str())],
     );
     assert!(
         stdout.contains("fake-moon-cram-args=--trace"),
@@ -272,16 +258,11 @@ fn test_cram_trace_ownership_follows_delegation_point() {
 #[test]
 fn test_cram_non_test_subcommand_delegates_to_moon_cram() {
     let dir = TestDir::new_empty();
-    let fake_bin_dir = tempfile::TempDir::new().expect("failed to create fake bin dir");
-    let fake_cram = compile_fake_cram_fixture(fake_bin_dir.path());
 
     let stdout = get_stdout_with_envs(
         &dir,
         ["cram", "list", "--json"],
-        [(
-            "MOON_CRAM_OVERRIDE",
-            fake_cram.to_string_lossy().into_owned(),
-        )],
+        [("MOON_CRAM_OVERRIDE", FAKE_CRAM.as_os_str())],
     );
 
     assert!(
@@ -293,16 +274,11 @@ fn test_cram_non_test_subcommand_delegates_to_moon_cram() {
 #[test]
 fn test_cram_build_path_error_does_not_delegate_to_moon_cram() {
     let dir = TestDir::new_empty();
-    let fake_bin_dir = tempfile::TempDir::new().expect("failed to create fake bin dir");
-    let fake_cram = compile_fake_cram_fixture(fake_bin_dir.path());
 
     let stderr = get_err_stderr_with_envs(
         &dir,
         ["build", "cram", "--bad-flag"],
-        [(
-            "MOON_CRAM_OVERRIDE",
-            fake_cram.to_string_lossy().into_owned(),
-        )],
+        [("MOON_CRAM_OVERRIDE", FAKE_CRAM.as_os_str())],
     );
 
     assert!(
@@ -375,22 +351,14 @@ pkgtype(kind: "executable")
     std::fs::write(dir.join("main/main.mbt"), "fn main { missing }\n")
         .expect("failed to write invalid source");
 
-    let fake_bin_dir = tempfile::TempDir::new().expect("failed to create fake bin dir");
-    let fake_cram = compile_fake_cram_fixture(fake_bin_dir.path());
-    let marker = fake_bin_dir.path().join("moon-cram-ran");
+    let marker = dir.join("moon-cram-ran");
 
     let _stderr = get_err_stderr_with_envs(
         &dir,
         ["cram", "test"],
         [
-            (
-                "MOON_CRAM_OVERRIDE",
-                fake_cram.to_string_lossy().into_owned(),
-            ),
-            (
-                "FAKE_MOON_CRAM_MARKER",
-                marker.to_string_lossy().into_owned(),
-            ),
+            ("MOON_CRAM_OVERRIDE", FAKE_CRAM.as_os_str()),
+            ("FAKE_MOON_CRAM_MARKER", marker.as_os_str()),
         ],
     );
 
@@ -398,19 +366,4 @@ pkgtype(kind: "executable")
         !marker.exists(),
         "moon-cram should not run after build failure"
     );
-}
-
-fn compile_fake_cram_fixture(fake_bin_dir: &std::path::Path) -> PathBuf {
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_moon_cram.rs");
-    let executable = fake_bin_dir.join(format!("fake-moon-cram{}", std::env::consts::EXE_SUFFIX));
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let status = std::process::Command::new(rustc)
-        .arg("--edition=2021")
-        .arg(&source)
-        .arg("-o")
-        .arg(&executable)
-        .status()
-        .expect("failed to compile fake moon-cram");
-    assert!(status.success(), "failed to compile fake moon-cram");
-    executable
 }

@@ -1,4 +1,5 @@
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 use crate::{TestDir, moon_cmd};
 
@@ -64,14 +65,26 @@ exec "$@"
             .success();
         let calls = std::fs::read_to_string(&log).expect("the compiler wrapper must run");
         assert!(!calls.contains("invalid invocation"), "{calls}");
+        let root = dunce::canonicalize(&dir).unwrap();
+        let build_dir = root.join("_build");
+        let sources: Vec<_> = calls.lines().map(Path::new).collect();
         assert!(
-            calls.lines().any(|line| line.ends_with(generated_source)),
+            sources
+                .iter()
+                .any(|path| path.starts_with(&build_dir) && path.ends_with(generated_source)),
             "{calls}"
         );
-        assert!(
-            calls.lines().any(|line| line.ends_with("stub.c")),
-            "{calls}"
-        );
+        let stubs: &[&str] = if fixture == "native_foreign_library" {
+            &["lib/lib.c", "dep/lib.c"]
+        } else {
+            &["main/stub.c"]
+        };
+        for stub in stubs {
+            assert!(
+                sources.contains(&root.join(stub).as_path()),
+                "missing {stub}:\n{calls}"
+            );
+        }
         assert!(
             calls
                 .lines()
