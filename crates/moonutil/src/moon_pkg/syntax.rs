@@ -131,12 +131,12 @@ pub(crate) struct ImportSpans {
     pub alias: Option<Span>,
 }
 
-/// Source ranges for a declaration or a direct member of `options`.
+/// Source ranges for a declaration or a member decoded as a package setting.
 #[derive(Debug)]
 pub(crate) struct FieldLocation {
     pub name: String,
     pub key: Span,
-    /// The right-hand expression for an assignment or an option member.
+    /// The right-hand expression for an assignment or member.
     pub value: Option<Span>,
     /// Removing an option includes its following comma, or its whole single-entry declaration.
     pub removal: Option<Span>,
@@ -152,9 +152,8 @@ pub struct Dsl {
 }
 
 impl Dsl {
-    /// Top-level declaration keys and direct keys inside `options`, in source
-    /// order. Repeated declarations retain separate spans. Import entries point
-    /// to the `import` keyword, including when preceded by `#cfg`.
+    /// Declaration and package-setting keys in source order. Repeated declarations
+    /// retain separate spans. Import entries point to the `import` keyword, including after `#cfg`.
     pub fn field_keys(&self) -> impl Iterator<Item = (&str, &Span)> {
         self.field_locations
             .iter()

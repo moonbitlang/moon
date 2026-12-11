@@ -631,6 +631,16 @@ fn invalid_package_values_are_check_json_diagnostics() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
         (
+            "options(implement: 42)",
+            "`implement` must be a string",
+            "1:20-1:22",
+        ),
+        (
+            "virtual(implement: false)",
+            "`implement` must be a string",
+            "1:20-1:25",
+        ),
+        (
             "options(rule: 42)",
             r#"`rule` must be an array in `options`, e.g. `[{"name": "gen", "command": "generate"}]`"#,
             "1:15-1:17",
