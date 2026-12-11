@@ -1390,9 +1390,18 @@ impl<'a> BuildPlanConstructor<'a> {
             .map(NativeLinkArg::Opaque)
             .collect();
 
-        let mut link_pkgs: Vec<PackageId> = targets.iter().map(|x| x.package).collect();
-        if !link_pkgs.contains(&target.package) {
-            link_pkgs.push(target.package);
+        // Several build targets may belong to the same package (e.g. the
+        // source and blackbox-test targets). Apply each package's prebuild
+        // link configuration only once, keeping dependency order.
+        let mut link_pkgs: Vec<PackageId> = Vec::new();
+        for pkg in targets
+            .iter()
+            .map(|x| x.package)
+            .chain(std::iter::once(target.package))
+        {
+            if !link_pkgs.contains(&pkg) {
+                link_pkgs.push(pkg);
+            }
         }
 
         if let Some(prebuild) = self.prebuild_config {

@@ -92,6 +92,7 @@ mod package_testing;
 mod packages;
 mod prebuild;
 mod prebuild_config_script;
+mod prebuild_link_config_dedup;
 mod prebuild_link_config_self;
 mod query_symbol;
 mod registry_search;
