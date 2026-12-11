@@ -493,9 +493,6 @@ fn normalize_pkg_dsl(
     if map.contains_key("supported-targets") {
         warnings.push(PackageManifestWarning::DeprecatedSupportedTargets);
     }
-    if let Some(value) = map.remove("dev_build") {
-        map.insert(String::from("pre_build"), value);
-    }
     // Both import decoders preserve item order. Pair occurrences before backend selection
     // so identical paths in separate #cfg blocks keep distinct locations.
     for (name, group) in [
@@ -542,12 +539,38 @@ impl ManifestOptions {
             .unwrap_or(name)
     }
 
-    fn read_package_field<T: serde::de::DeserializeOwned>(
+    fn read_package_list<T: serde::de::DeserializeOwned>(
         &mut self,
         name: &str,
-    ) -> anyhow::Result<Option<T>> {
+        path: &Path,
+        dsl: &moon_pkg::Dsl,
+    ) -> Result<Option<Vec<T>>, ManifestFieldError> {
         let spelling = self.package_field_spelling(name);
-        self.read(spelling, None)
+        let values = match self.fields.remove(spelling) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::Array(values)) => values,
+            Some(_) => {
+                return Err(ManifestFieldError::invalid_type(
+                    path, dsl, spelling, "an array",
+                ));
+            }
+        };
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| {
+                T::deserialize(value).map_err(|error| {
+                    ManifestFieldError::at_package_declaration(
+                        path,
+                        dsl,
+                        spelling,
+                        index,
+                        format!("invalid `{spelling}`: {error}"),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
     }
 
     fn read_located_package_field<T: serde::de::DeserializeOwned>(
@@ -629,12 +652,25 @@ impl ManifestFieldError {
 
     /// Look up the written spelling after declaration checks have established uniqueness.
     fn at_package_field(path: &Path, dsl: &moon_pkg::Dsl, spelling: &str, message: String) -> Self {
+        Self::at_package_declaration(path, dsl, spelling, 0, message)
+    }
+
+    fn at_package_declaration(
+        path: &Path,
+        dsl: &moon_pkg::Dsl,
+        spelling: &str,
+        index: usize,
+        message: String,
+    ) -> Self {
         use super::ManifestFieldLabel::{Key, Value};
 
+        // Repeated declarations have one location per item. An option array has one for the whole value.
         let declarations = dsl
             .field_locations
             .iter()
-            .find(|field| field.name == spelling)
+            .filter(|field| field.name == spelling)
+            .take(index + 1)
+            .last()
             .map(|field| match &field.value {
                 Some(span) => (Value(field.name.clone()), span.clone()),
                 None => (Key(field.name.clone()), field.key.clone()),
@@ -696,7 +732,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let proof_enabled =
         options.read_located_package_field("proof_enabled", "a boolean", path, dsl)?;
     let targets = options.read_package_object("targets", path, dsl)?;
-    let pre_build = options.read_package_field("pre_build")?;
+    let pre_build = options.read_package_list("pre_build", path, dsl)?;
     let local_rules: Option<Vec<MoonModRule>> = options.read("rule", None)?;
     let supported_targets_spelling = options.package_field_spelling("supported_targets");
     let supported_targets = options

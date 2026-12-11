@@ -631,6 +631,22 @@ fn invalid_package_values_are_check_json_diagnostics() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
         (
+            r#"options("pre-build": 42)"#,
+            "`pre-build` must be an array",
+            "1:22-1:24",
+        ),
+        (
+            r#"options(pre_build: [{"input": "a", "output": "b"}])"#,
+            "invalid `pre_build`: expected `command` or `rule`",
+            "1:20-1:51",
+        ),
+        (
+            r#"dev_build(input: "a", output: "b", command: "ok")
+dev_build(input: "b", output: "c")"#,
+            "invalid `dev_build`: expected `command` or `rule`",
+            "2:1-2:10",
+        ),
+        (
             r#"options(link: "true")"#,
             "`link` must be a boolean or an object",
             "1:15-1:21",
