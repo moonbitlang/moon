@@ -219,7 +219,7 @@ pub(crate) async fn run_tests(
         filter,
         include_skipped,
         bench,
-        PanicTestSupport::for_test_run(build_meta.target_backend()),
+        PanicTestSupport::SynchronousTests,
     )?;
 
     let mut panic_invocations = Vec::new();
@@ -231,13 +231,11 @@ pub(crate) async fn run_tests(
             "isolated each benchmark into its own run"
         );
         invocations
-    } else if build_meta.target_backend().is_native() {
-        invocations
-            .into_iter()
-            .filter_map(|invocation| invocation.extract_native_panics(&mut panic_invocations))
-            .collect()
     } else {
         invocations
+            .into_iter()
+            .filter_map(|invocation| invocation.extract_panics(&mut panic_invocations))
+            .collect()
     };
 
     let parallelism = resolve_test_parallelism(no_parallelize, parallelism, bench);
@@ -808,7 +806,7 @@ impl TestInvocation {
     /// Give each selected synchronous panic its own process. All other cases
     /// keep sharing the original driver, including across gaps in a file.
     #[allow(clippy::single_range_in_vec_init)]
-    fn extract_native_panics(mut self, isolated: &mut Vec<Self>) -> Option<Self> {
+    fn extract_panics(mut self, isolated: &mut Vec<Self>) -> Option<Self> {
         for (file, ranges) in &mut self.args.file_and_index {
             let tests = &self.meta[file.as_str()];
             let mut ordinary = Vec::new();
@@ -892,13 +890,14 @@ async fn run_one_test_executable(
     let cmd = prepared.command_mut().current_dir(module_root);
     let mut cov_cap = mk_coverage_capture();
     let mut test_cap = make_test_capture();
-    let mut diagnostics = if test.isolated_panic.is_some() {
-        // An expected native panic may print a full backtrace. Spool arbitrary
-        // child stderr until we know whether to show it, without holding it in RAM.
-        Some(tokio::fs::File::from_std(tempfile::tempfile()?))
-    } else {
-        None
-    };
+    let mut diagnostics =
+        if test.isolated_panic.is_some() && ctx.build_meta.target_backend().is_native() {
+            // An expected native panic may print a full backtrace. Spool arbitrary
+            // child stderr until we know whether to show it, without holding it in RAM.
+            Some(tokio::fs::File::from_std(tempfile::tempfile()?))
+        } else {
+            None
+        };
     if ctx.user_log.is_enabled(log::Level::Info) {
         ctx.user_log
             .info(crate::dry_run::format_dry_run_command(cmd, &ctx.source_dir));

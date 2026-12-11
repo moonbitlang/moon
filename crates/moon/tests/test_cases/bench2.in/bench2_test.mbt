@@ -23,3 +23,8 @@ test "sum" {
 test (b : @bench.T) {
   b.bench(fn() { b.keep(fib(20)) }, count=20)
 }
+
+///|
+test "panic before measurement" (_b : @bench.T) {
+  fail("panic benchmark body ran")
+}

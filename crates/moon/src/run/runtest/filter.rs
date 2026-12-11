@@ -24,7 +24,6 @@ use moonbuild_rupes_recta::{
     cond_comp::FileTestKind,
     model::{BuildTarget, PackageId, TargetKind},
 };
-use moonutil::target::TargetBackend;
 
 #[derive(Debug, Clone, Copy, Hash)]
 pub(crate) struct TestIndexRange {
@@ -404,18 +403,8 @@ fn indices_to_ranges(mut indices: Vec<u32>) -> Vec<std::ops::Range<u32>> {
 #[derive(Clone, Copy)]
 pub(crate) enum PanicTestSupport {
     All,
-    Synchronous,
+    SynchronousTests,
     Unsupported,
-}
-
-impl PanicTestSupport {
-    pub(crate) fn for_test_run(backend: TargetBackend) -> Self {
-        if backend.is_native() {
-            Self::Unsupported
-        } else {
-            Self::Synchronous
-        }
-    }
 }
 
 #[derive(Default)]
@@ -425,8 +414,8 @@ pub(super) struct TestSelection {
     pub unsupported: Vec<(String, MbtTestInfo)>,
 }
 
-/// An outline selects every matching case. An execution also checks whether
-/// Moon can recognize a panic from that test on the requested backend.
+/// An outline selects every matching case. Execution also checks whether the
+/// selected kind of case can satisfy a panic expectation.
 pub(super) fn apply_filter(
     file_filt: Option<&FileFilter>,
     meta: &MooncGenTestInfo,
@@ -449,7 +438,7 @@ pub(super) fn apply_filter(
                       ranges: &mut Vec<Range<u32>>| {
         let supports_panic = match panic_support {
             PanicTestSupport::All => true, // Outlines list all selected tests.
-            PanicTestSupport::Synchronous => !is_async,
+            PanicTestSupport::SynchronousTests => !bench && !is_async,
             PanicTestSupport::Unsupported => false,
         };
         let indices = tests.iter().filter_map(|test| {
@@ -458,7 +447,7 @@ pub(super) fn apply_filter(
             {
                 return None;
             }
-            // Explicit indices override #skip, but still require backend support.
+            // Explicit indices override #skip, but still require panic support.
             if index_filter.is_none() && !include_skipped && test.has_skip() {
                 selection.skipped += 1;
                 return None;
