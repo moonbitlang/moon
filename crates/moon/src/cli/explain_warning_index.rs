@@ -38,7 +38,7 @@ Warning name: `{mnemonic}`
     }
 }
 
-// Snapshot generated from `moonc check -warn-help` on 2026-12-02.
+// Snapshot generated from `moonc check -warn-help` on 2026-12-11.
 // Update this file manually when the compiler's warning table changes.
 const WARNING_ENTRIES: &[WarningEntry] = &[
     WarningEntry {
@@ -505,6 +505,11 @@ const WARNING_ENTRIES: &[WarningEntry] = &[
         mnemonic: "unsafe_operation",
         description: "usage of an API marked `#unsafe`",
         id: 101,
+    },
+    WarningEntry {
+        mnemonic: "pub_struct_all_private",
+        description: "Public struct with only private fields.",
+        id: 102,
     },
 ];
 
