@@ -226,8 +226,9 @@ Registry packages run as linear-memory Wasm artifacts:
 3. On a cache miss, download and verify the asset under a per-artifact lock.
 4. Publish it atomically and execute it with `moonrun`.
 
-A missing published Wasm asset is an error. Version 1 does not fall back to
-downloading source and building Wasm locally.
+If a Wasm or checksum download returns HTTP 404, the error identifies the
+resolved module version and the missing filename. Version 1 does not fall
+back to downloading source and building Wasm locally.
 
 The registry client owns asset URLs, checksum verification, and publication
 under `$MOON_HOME/registry/cache/assets`. Once a version is resolved, an artifact
