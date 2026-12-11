@@ -1,0 +1,39 @@
+name: Profile Windows integration tests
+on:
+  push:
+    branches: [codex/profile-windows-integration-tail-20261211]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: 0
+jobs:
+  measure:
+    runs-on: windows-latest
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+      - uses: ./.github/actions/setup-debug-cache
+      - uses: ./.github/actions/setup-rusty-v8
+      - name: Install nightly MoonBit
+        run: |
+          $env:MOONBIT_INSTALL_VERSION="nightly"
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
+          irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
+          "$env:USERPROFILE\.moon\bin" >> $env:GITHUB_PATH
+          "$env:GITHUB_WORKSPACE\target\debug" >> $env:GITHUB_PATH
+      - name: Prepare the tools and fixtures
+        run: |
+          cargo build --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo run --bin moon -- -C "$env:USERPROFILE\.moon\lib\core" bundle --all --target llvm
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo run --bin moon -- update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build -p xtask
+      - name: Measure parallel tests, then repeat the slowest serially
+        env:
+          RUSTC_BOOTSTRAP: '1'
+        run: python .github/scripts/profile-windows-integration-tail.py
