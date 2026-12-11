@@ -149,6 +149,13 @@ fn option_import_spans(field: &Field) -> Vec<ImportSpans> {
     }
 }
 
+fn rule_name_span(fields: &[Field]) -> Option<Span> {
+    fields
+        .iter()
+        .find(|field| field.key.inner == "name")
+        .map(|field| field.value.span.clone())
+}
+
 fn option_locations(source: &str, declaration: &Span, fields: &[Field]) -> Vec<FieldLocation> {
     fields
         .iter()
@@ -217,6 +224,19 @@ fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl
             } => {
                 if key.inner == "options" {
                     members = option_locations(source, &declaration.span, &fields);
+                    if let Some(Expr::Array(rules)) = fields
+                        .iter()
+                        .find(|field| field.key.inner == "rule")
+                        .map(|field| &field.value.inner)
+                    {
+                        dsl.rule_names
+                            .extend(rules.iter().filter_map(|rule| match &rule.inner {
+                                Expr::Object(fields) => rule_name_span(fields),
+                                _ => None,
+                            }));
+                    }
+                } else if key.inner == "rule" {
+                    dsl.rule_names.extend(rule_name_span(&fields));
                 } else if key.inner == "virtual"
                     && let Some(field) = fields.iter().find(|field| field.key.inner == "implement")
                 {

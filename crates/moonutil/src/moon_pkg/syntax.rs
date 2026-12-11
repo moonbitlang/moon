@@ -149,6 +149,8 @@ pub(crate) struct FieldLocation {
 pub struct Dsl {
     pub(super) entries: Vec<(String, serde_json_lenient::Value)>,
     pub(crate) field_locations: Vec<FieldLocation>,
+    /// Written rule names in decode order, for repeated declarations or a single option array.
+    pub(crate) rule_names: Vec<Span>,
 }
 
 impl Dsl {

@@ -1088,9 +1088,9 @@ rule(name: "rule1", command: "exe2")
 "#;
 
     let err = convert_test_pkg_dsl(source).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("Duplicate rule name `rule1` found in moon.pkg.")
+    assert_eq!(
+        ManifestFieldError::in_chain(&err).unwrap().message,
+        "Duplicate rule name `rule1`"
     );
 }
 

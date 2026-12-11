@@ -478,20 +478,27 @@ rule(name: "duplicate", command: "second")
             serde_json::from_slice(&result.get_output().stdout).unwrap();
         assert_eq!(report["status"], "failure");
         let diagnostics = report["diagnostics"].as_array().unwrap();
-        assert_eq!(diagnostics.len(), 1);
-        assert_eq!(diagnostics[0]["error_code"], 27);
-        assert_eq!(diagnostics[0]["loc"], "1:9-1:13");
+        assert_eq!(diagnostics.len(), 2);
+        let link = diagnostics.iter().find(|d| d["error_code"] == 27).unwrap();
+        assert_eq!(link["loc"], "1:9-1:13");
+        let duplicate = diagnostics
+            .iter()
+            .find(|d| d["error_code"] == 4192)
+            .unwrap();
+        assert_eq!(duplicate["level"], "error");
+        assert_eq!(duplicate["message"], "Duplicate rule name `duplicate`");
+        assert_eq!(duplicate["loc"], "3:12-3:23");
+        assert_eq!(duplicate["children"][0]["loc"], "2:12-2:23");
         assert_eq!(
             report["summary"]["diagnostic_warnings"],
             usize::from(!denied)
         );
-        assert_eq!(report["summary"]["diagnostic_errors"], usize::from(denied));
-        assert!(report["messages"].as_array().unwrap().iter().any(|entry| {
-            entry["message"]
-                .as_str()
-                .unwrap()
-                .contains("Duplicate rule name `duplicate`")
-        }));
+        assert_eq!(
+            report["summary"]["diagnostic_errors"],
+            1 + usize::from(denied)
+        );
+        assert_eq!(report["summary"]["moon_errors"], 0);
+        assert_eq!(report["messages"], serde_json::json!([]));
     }
 }
 
@@ -630,6 +637,31 @@ fn invalid_package_values_are_check_json_diagnostics() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
+        (
+            r#"options(rule: [{"name": "copy", "command": "a"}, {"name": "copy", "command": "b"}])"#,
+            "Duplicate rule name `copy`",
+            "1:59-1:65",
+        ),
+        (
+            r#"virtual(implement: "example/lib", has_default: true)"#,
+            "`virtual(implement: ...)` cannot also set `has_default`",
+            "1:35-1:46",
+        ),
+        (
+            r#"options("import": 42)"#,
+            "invalid `import` in `options`: expected an array of imports or an object mapping package paths to aliases",
+            "1:19-1:21",
+        ),
+        (
+            r#"options(wbtest_import: [{"alias":"lib"}])"#,
+            r#"invalid `wbtest_import` in `options`: expected package path strings or import objects such as `{"path": "example/lib", "alias": "lib"}`"#,
+            "1:24-1:41",
+        ),
+        (
+            r#"options("test-import": {"example/lib": true})"#,
+            "invalid `test-import` in `options`: expected a string alias for each package path",
+            "1:24-1:45",
+        ),
         (
             "options(implement: 42)",
             "`implement` must be a string",

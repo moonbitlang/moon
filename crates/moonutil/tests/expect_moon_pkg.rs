@@ -64,8 +64,10 @@ rule(name: "duplicate", command: "second")"#;
     let mut warnings = Vec::new();
     let error = parse_package(source, std::path::Path::new("moon.pkg"), &mut warnings).unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "Duplicate rule name `duplicate` found in moon.pkg."
+        moonutil::manifest::ManifestFieldError::in_chain(&error)
+            .unwrap()
+            .message,
+        "Duplicate rule name `duplicate`"
     );
     let [
         PackageManifestWarning::DeprecatedImportAll { package },
@@ -904,8 +906,9 @@ fn expect_virtual_implement() {
     let actual = run(r#"
       virtual(has_default: true, implement: "path/to/virtual")
     "#);
-    expect_test::expect![
-        "Error: `virtual(implement: ...)` cannot take other arguments in moon.pkg."
-    ]
+    expect_test::expect![[r#"
+        Error: [E4192] `virtual(implement: ...)` cannot also set `has_default` in moon.pkg.
+          `has_default` at moon.pkg:2:15
+          `implement` at moon.pkg:2:34"#]]
     .assert_eq(&actual);
 }

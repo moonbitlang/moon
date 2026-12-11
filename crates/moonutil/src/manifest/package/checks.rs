@@ -132,10 +132,27 @@ pub(super) fn check_declarations<'a>(
             }
             "virtual" => {
                 record(Name::Group(name), name, &key.span, false)?;
-                let key = fields
-                    .iter()
-                    .find(|field| field.key.inner == "implement")
-                    .map_or(key, |field| &field.key);
+                let key =
+                    if let Some(implement) = fields.iter().find(|f| f.key.inner == "implement") {
+                        if let Some(extra) = fields.iter().find(|f| f.key.inner != "implement") {
+                            return Err(ManifestFieldError {
+                                error_code: INVALID_MOON_PKG_CONFIG,
+                                message: format!(
+                                    "`virtual(implement: ...)` cannot also set `{}`",
+                                    extra.key.inner
+                                ),
+                                path: path.into(),
+                                source_text: None,
+                                declarations: vec![
+                                    (Key(extra.key.inner.clone()), extra.key.span.clone()),
+                                    (Key(implement.key.inner.clone()), implement.key.span.clone()),
+                                ],
+                            });
+                        }
+                        &implement.key
+                    } else {
+                        key
+                    };
                 record(Name::Setting(&key.inner), &key.inner, &key.span, false)?;
             }
             name if is_repeatable_setting(name) => {

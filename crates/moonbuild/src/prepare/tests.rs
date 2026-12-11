@@ -104,9 +104,12 @@ rule(name: "duplicate", command: "second")"#,
                 &log,
             )
             .unwrap_err();
-            assert_eq!(
-                error.root_cause().to_string(),
-                "Duplicate rule name `duplicate` found in moon.pkg."
+            assert!(
+                error
+                    .root_cause()
+                    .to_string()
+                    .contains("Duplicate rule name `duplicate`"),
+                "{error:#}"
             );
             let warnings: Vec<_> = capture
                 .take()
