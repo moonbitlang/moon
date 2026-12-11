@@ -64,8 +64,10 @@ rule(name: "duplicate", command: "second")"#;
     let mut warnings = Vec::new();
     let error = parse_package(source, std::path::Path::new("moon.pkg"), &mut warnings).unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "Duplicate rule name `duplicate` found in moon.pkg."
+        moonutil::manifest::ManifestFieldError::in_chain(&error)
+            .unwrap()
+            .message,
+        "Duplicate rule name `duplicate`"
     );
     let [
         PackageManifestWarning::DeprecatedImportAll { package },

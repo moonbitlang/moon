@@ -20,11 +20,11 @@
 //! The package module owns the data; this module owns how declarations become it.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use serde::Deserialize;
 use serde_json_lenient::{Map, Value};
 
@@ -824,7 +824,23 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
                 error.to_string(),
             )
         })?;
-    validate_local_rules(local_rules.as_deref().unwrap_or_default())?;
+    validate_local_rules(local_rules.as_deref().unwrap_or_default()).map_err(|error| {
+        // Successfully decoded rules each have a written name, in declaration order.
+        ManifestFieldError {
+            error_code: crate::diagnostic::INVALID_MOON_PKG_CONFIG,
+            message: format!("Duplicate rule name `{}`", error.name),
+            path: path.into(),
+            source_text: None,
+            declarations: [error.duplicate, error.first]
+                .map(|index| {
+                    (
+                        super::ManifestFieldLabel::Value("name".into()),
+                        dsl.rule_names[index].clone(),
+                    )
+                })
+                .into(),
+        }
+    })?;
 
     let package = MoonPkg {
         experimental: experimental.unwrap_or(false),
@@ -944,11 +960,23 @@ fn resolve_package_kind(
     Ok((is_main, force_link))
 }
 
-fn validate_local_rules(rules: &[MoonModRule]) -> anyhow::Result<()> {
-    let mut names = HashSet::new();
-    for rule in rules {
-        if !names.insert(rule.name.as_str()) {
-            bail!("Duplicate rule name `{}` found in moon.pkg.", rule.name);
+#[derive(Debug, thiserror::Error)]
+#[error("Duplicate rule name `{name}` found in moon.pkg.")]
+struct DuplicateLocalRule {
+    name: String,
+    first: usize,
+    duplicate: usize,
+}
+
+fn validate_local_rules(rules: &[MoonModRule]) -> Result<(), DuplicateLocalRule> {
+    let mut names = HashMap::new();
+    for (index, rule) in rules.iter().enumerate() {
+        if let Some(first) = names.insert(rule.name.as_str(), index) {
+            return Err(DuplicateLocalRule {
+                name: rule.name.clone(),
+                first,
+                duplicate: index,
+            });
         }
     }
     Ok(())
