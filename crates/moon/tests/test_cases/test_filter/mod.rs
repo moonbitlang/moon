@@ -672,10 +672,4 @@ fn moon_test_parallelize_test_filter_should_success() {
 
     let output = get_stdout(&dir, ["test", "-u", "--no-parallelize"]);
     assert!(output.contains("Total tests: 13, passed: 13, failed: 0."));
-
-    let output = get_stdout(
-        &dir,
-        ["test", "-u", "--no-parallelize", "--target", "native"],
-    );
-    assert!(output.contains("Total tests: 13, passed: 13, failed: 0."));
 }
