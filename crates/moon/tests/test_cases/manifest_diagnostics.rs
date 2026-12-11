@@ -631,6 +631,11 @@ fn invalid_package_values_are_check_json_diagnostics() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
         (
+            r#"virtual(implement: "example/lib", has_default: true)"#,
+            "`virtual(implement: ...)` cannot also set `has_default`",
+            "1:35-1:46",
+        ),
+        (
             r#"options("import": 42)"#,
             "invalid `import` in `options`: expected an array of imports or an object mapping package paths to aliases",
             "1:19-1:21",

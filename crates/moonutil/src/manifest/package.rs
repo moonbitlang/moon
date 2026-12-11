@@ -469,9 +469,10 @@ fn normalize_pkg_dsl(
     if let Some(Value::Object(args)) = map.get_mut("virtual")
         && let Some(target) = args.remove("implement")
     {
-        if !args.is_empty() {
-            bail!("`virtual(implement: ...)` cannot take other arguments in moon.pkg.");
-        }
+        debug_assert!(
+            args.is_empty(),
+            "declaration checks exclude other arguments"
+        );
         map.remove("virtual");
         map.insert(String::from("implement"), target);
     }

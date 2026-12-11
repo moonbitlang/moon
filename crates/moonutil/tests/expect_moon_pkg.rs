@@ -904,8 +904,9 @@ fn expect_virtual_implement() {
     let actual = run(r#"
       virtual(has_default: true, implement: "path/to/virtual")
     "#);
-    expect_test::expect![
-        "Error: `virtual(implement: ...)` cannot take other arguments in moon.pkg."
-    ]
+    expect_test::expect![[r#"
+        Error: [E4192] `virtual(implement: ...)` cannot also set `has_default` in moon.pkg.
+          `has_default` at moon.pkg:2:15
+          `implement` at moon.pkg:2:34"#]]
     .assert_eq(&actual);
 }
