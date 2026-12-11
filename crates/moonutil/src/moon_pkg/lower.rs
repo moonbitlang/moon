@@ -199,7 +199,7 @@ impl Dsl {
 fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl, ParseError> {
     let mut dsl = Dsl::default();
     for declaration in declarations {
-        let mut options = Vec::new();
+        let mut members = Vec::new();
         let mut imports = Vec::new();
         let value_span = match &declaration.inner {
             Declaration::Assign { value, .. } => Some(value.span.clone()),
@@ -216,7 +216,18 @@ fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl
                     },
             } => {
                 if key.inner == "options" {
-                    options = option_locations(source, &declaration.span, &fields);
+                    members = option_locations(source, &declaration.span, &fields);
+                } else if key.inner == "virtual"
+                    && let Some(field) = fields.iter().find(|field| field.key.inner == "implement")
+                {
+                    // Package decoding consumes this argument as the `implement` setting.
+                    members.push(FieldLocation {
+                        name: field.key.inner.clone(),
+                        key: field.key.span.clone(),
+                        value: Some(field.value.span.clone()),
+                        removal: None,
+                        imports: Vec::new(),
+                    });
                 }
                 (key, object(fields)?)
             }
@@ -264,7 +275,7 @@ fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl
             removal: None,
             imports,
         });
-        dsl.field_locations.extend(options);
+        dsl.field_locations.extend(members);
         dsl.entries.push((key.inner, val));
     }
     Ok(dsl)

@@ -493,9 +493,6 @@ fn normalize_pkg_dsl(
     if map.contains_key("supported-targets") {
         warnings.push(PackageManifestWarning::DeprecatedSupportedTargets);
     }
-    if let Some(value) = map.remove("dev_build") {
-        map.insert(String::from("pre_build"), value);
-    }
     // Both import decoders preserve item order. Pair occurrences before backend selection
     // so identical paths in separate #cfg blocks keep distinct locations.
     for (name, group) in [
@@ -542,12 +539,39 @@ impl ManifestOptions {
             .unwrap_or(name)
     }
 
-    fn read_package_field<T: serde::de::DeserializeOwned>(
+    fn read_package_list<T: serde::de::DeserializeOwned>(
         &mut self,
         name: &str,
-    ) -> anyhow::Result<Option<T>> {
+        expected: &str,
+        path: &Path,
+        dsl: &moon_pkg::Dsl,
+    ) -> Result<Option<Vec<T>>, ManifestFieldError> {
         let spelling = self.package_field_spelling(name);
-        self.read(spelling, None)
+        let values = match self.fields.remove(spelling) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::Array(values)) => values,
+            Some(_) => {
+                return Err(ManifestFieldError::invalid_type(
+                    path, dsl, spelling, expected,
+                ));
+            }
+        };
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| {
+                T::deserialize(value).map_err(|error| {
+                    ManifestFieldError::at_package_declaration(
+                        path,
+                        dsl,
+                        spelling,
+                        index,
+                        format!("invalid `{spelling}`: {error}"),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
     }
 
     fn read_located_package_field<T: serde::de::DeserializeOwned>(
@@ -629,12 +653,25 @@ impl ManifestFieldError {
 
     /// Look up the written spelling after declaration checks have established uniqueness.
     fn at_package_field(path: &Path, dsl: &moon_pkg::Dsl, spelling: &str, message: String) -> Self {
+        Self::at_package_declaration(path, dsl, spelling, 0, message)
+    }
+
+    fn at_package_declaration(
+        path: &Path,
+        dsl: &moon_pkg::Dsl,
+        spelling: &str,
+        index: usize,
+        message: String,
+    ) -> Self {
         use super::ManifestFieldLabel::{Key, Value};
 
+        // Repeated declarations have one location per item. An option array has one for the whole value.
         let declarations = dsl
             .field_locations
             .iter()
-            .find(|field| field.name == spelling)
+            .filter(|field| field.name == spelling)
+            .take(index + 1)
+            .last()
             .map(|field| match &field.value {
                 Some(span) => (Value(field.name.clone()), span.clone()),
                 None => (Key(field.name.clone()), field.key.clone()),
@@ -673,7 +710,15 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     )?;
     let is_main = options.read_located_package_field("is_main", "a boolean", path, dsl)?;
     let pkgtype: Option<PkgType> = options.read_package_object("pkgtype", path, dsl)?;
-    let link = options.read("link", None)?;
+    let link = if matches!(options.fields.get("link"), Some(Value::Object(_))) {
+        options
+            .read_package_object("link", path, dsl)?
+            .map(BoolOrLink::Link)
+    } else {
+        options
+            .read_located_package_field("link", "a boolean or an object", path, dsl)?
+            .map(BoolOrLink::Bool)
+    };
     let formatter: Option<MoonPkgFormatterJSON> =
         options.read_package_object("formatter", path, dsl)?;
     let spelling = options.package_field_spelling("warn_list");
@@ -688,8 +733,13 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let proof_enabled =
         options.read_located_package_field("proof_enabled", "a boolean", path, dsl)?;
     let targets = options.read_package_object("targets", path, dsl)?;
-    let pre_build = options.read_package_field("pre_build")?;
-    let local_rules: Option<Vec<MoonModRule>> = options.read("rule", None)?;
+    let pre_build = options.read_package_list("pre_build", "an array", path, dsl)?;
+    let local_rules: Option<Vec<MoonModRule>> = options.read_package_list(
+        "rule",
+        r#"an array in `options`, e.g. `[{"name": "gen", "command": "generate"}]`"#,
+        path,
+        dsl,
+    )?;
     let supported_targets_spelling = options.package_field_spelling("supported_targets");
     let supported_targets = options
         .read(supported_targets_spelling, None)
@@ -704,7 +754,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let native_stub =
         options.read_located_package_field("native_stub", "an array of file paths", path, dsl)?;
     let virtual_pkg = options.read_package_object("virtual_pkg", path, dsl)?;
-    let implement = options.read("implement", None)?;
+    let implement = options.read_located_package_field("implement", "a string", path, dsl)?;
     let overrides =
         options.read_located_package_field("overrides", "an array of package names", path, dsl)?;
     let max_concurrent_tests = options.read_located_package_field(

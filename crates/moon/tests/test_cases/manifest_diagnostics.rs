@@ -631,6 +631,58 @@ fn invalid_package_values_are_check_json_diagnostics() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
         (
+            "options(implement: 42)",
+            "`implement` must be a string",
+            "1:20-1:22",
+        ),
+        (
+            "virtual(implement: false)",
+            "`implement` must be a string",
+            "1:20-1:25",
+        ),
+        (
+            "options(rule: 42)",
+            r#"`rule` must be an array in `options`, e.g. `[{"name": "gen", "command": "generate"}]`"#,
+            "1:15-1:17",
+        ),
+        (
+            r#"rule(name: "ok", command: "generate")
+rule(name: "bad")"#,
+            "invalid `rule`: missing field `command`",
+            "2:1-2:5",
+        ),
+        (
+            r#"options(rule: [{"name":"ok","command":"generate"}, {"name":"bad"}])"#,
+            "invalid `rule`: missing field `command`",
+            "1:15-1:67",
+        ),
+        (
+            r#"options("pre-build": 42)"#,
+            "`pre-build` must be an array",
+            "1:22-1:24",
+        ),
+        (
+            r#"options(pre_build: [{"input": "a", "output": "b"}])"#,
+            "invalid `pre_build`: expected `command` or `rule`",
+            "1:20-1:51",
+        ),
+        (
+            r#"dev_build(input: "a", output: "b", command: "ok")
+dev_build(input: "b", output: "c")"#,
+            "invalid `dev_build`: expected `command` or `rule`",
+            "2:1-2:10",
+        ),
+        (
+            r#"options(link: "true")"#,
+            "`link` must be a boolean or an object",
+            "1:15-1:21",
+        ),
+        (
+            r#"options(link: { "js": { "exports": 42 } })"#,
+            "invalid `link`: invalid type: integer `42`, expected a sequence",
+            "1:15-1:42",
+        ),
+        (
             r#"supported_targets = 42"#,
             "`supported_targets` must be a backend expression string or an array of backend names",
             "1:21-1:23",
