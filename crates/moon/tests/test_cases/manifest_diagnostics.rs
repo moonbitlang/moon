@@ -631,6 +631,21 @@ fn invalid_package_values_are_check_json_diagnostics() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
         (
+            r#"options("import": 42)"#,
+            "invalid `import` in `options`: expected an array of imports or an object mapping package paths to aliases",
+            "1:19-1:21",
+        ),
+        (
+            r#"options(wbtest_import: [{"alias":"lib"}])"#,
+            r#"invalid `wbtest_import` in `options`: expected package path strings or import objects such as `{"path": "example/lib", "alias": "lib"}`"#,
+            "1:24-1:41",
+        ),
+        (
+            r#"options("test-import": {"example/lib": true})"#,
+            "invalid `test-import` in `options`: expected a string alias for each package path",
+            "1:24-1:45",
+        ),
+        (
             "options(implement: 42)",
             "`implement` must be a string",
             "1:20-1:22",

@@ -480,7 +480,23 @@ fn normalize_pkg_dsl(
             .map_err(|_| ManifestFieldError::invalid_type(path, dsl, "options", "an object"))?;
         for (k, v) in options {
             if let Some(imports) = imports.get_mut(checks::setting_name(&k)) {
-                let value = Option::<PkgJSONImport>::deserialize(v)?;
+                let expected = match &v {
+                    Value::Array(_) => {
+                        r#"expected package path strings or import objects such as `{"path": "example/lib", "alias": "lib"}`"#
+                    }
+                    Value::Object(_) => "expected a string alias for each package path",
+                    _ => {
+                        "expected an array of imports or an object mapping package paths to aliases"
+                    }
+                };
+                let value = Option::<PkgJSONImport>::deserialize(v).map_err(|_| {
+                    ManifestFieldError::at_package_field(
+                        path,
+                        dsl,
+                        &k,
+                        format!("invalid `{k}` in `options`: {expected}"),
+                    )
+                })?;
                 if let Some(value) = &value {
                     collect_unknown_fields(value.unknown_fields(&k), path, warnings);
                 }
