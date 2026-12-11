@@ -22,6 +22,9 @@
 #[path = "common/test_init.rs"]
 mod test_init;
 
+#[path = "common/moon.rs"]
+mod moon;
+
 use moonrun::{Engine, RunOptions, RunOutcome, WorkingDirectory};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, Write};
@@ -39,15 +42,10 @@ fn recursive_moon_processes() {
         return;
     }
     let Ok(moon) = std::env::var("MOONRUN_RECURSIVE_TEST_MOON") else {
-        let moon = escargot::CargoBuild::new()
-            .manifest_path(Path::new(env!("CARGO_MANIFEST_DIR")).join("../moon/Cargo.toml"))
-            .bin("moon")
-            .current_release()
-            .run()
-            .unwrap();
+        let moon = moon::moon_bin();
         snapbox::cmd::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "recursive_moon_processes", "--nocapture"])
-            .env("MOONRUN_RECURSIVE_TEST_MOON", moon.path())
+            .env("MOONRUN_RECURSIVE_TEST_MOON", moon)
             .timeout(Duration::from_secs(120))
             .assert()
             .success();

@@ -16,7 +16,11 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-// Shared by the Unix and Windows CLI tests, using their already-built guest.
+//! Shared by the Unix and Windows CLI tests, using their already-built guest.
+
+#[path = "moon.rs"]
+mod moon;
+
 use std::{
     fs,
     io::{Read, Seek},
@@ -25,15 +29,10 @@ use std::{
 };
 
 pub fn assert_execution_options(project: &Path, wasm: &Path, policy: &Path) {
-    let moon = escargot::CargoBuild::new()
-        .manifest_path(Path::new(env!("CARGO_MANIFEST_DIR")).join("../moon/Cargo.toml"))
-        .bin("moon")
-        .current_release()
-        .run()
-        .unwrap();
+    let moon = moon::moon_bin();
     let moonx = project.join(format!("moonx{}", std::env::consts::EXE_SUFFIX));
-    fs::hard_link(moon.path(), &moonx).unwrap_or_else(|_| {
-        fs::copy(moon.path(), &moonx).unwrap();
+    fs::hard_link(moon, &moonx).unwrap_or_else(|_| {
+        fs::copy(moon, &moonx).unwrap();
     });
     let moon_home = project.join("moon-home");
     let cache = moon_home.join("registry/cache/assets/test/ipc/0.0.1/main/main.wasm");

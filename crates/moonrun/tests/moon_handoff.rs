@@ -22,6 +22,9 @@
 #[path = "common/test_init.rs"]
 mod test_init;
 
+#[path = "common/moon.rs"]
+mod moon;
+
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, Write};
@@ -49,19 +52,14 @@ fn main {
 #[test]
 fn moon_commands_run_in_virtual_tree() {
     let Ok(moon) = std::env::var("MOONRUN_HANDOFF_TEST_MOON") else {
-        let moon = escargot::CargoBuild::new()
-            .manifest_path(Path::new(env!("CARGO_MANIFEST_DIR")).join("../moon/Cargo.toml"))
-            .bin("moon")
-            .current_release()
-            .run()
-            .expect("build Moon helper");
+        let moon = moon::moon_bin();
         snapbox::cmd::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "moon_commands_run_in_virtual_tree",
                 "--nocapture",
             ])
-            .env("MOONRUN_HANDOFF_TEST_MOON", moon.path())
+            .env("MOONRUN_HANDOFF_TEST_MOON", moon)
             .timeout(Duration::from_secs(120))
             .assert()
             .success();
