@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::LazyLock};
 
 use super::path_with_fake_bin;
-use crate::{TestDir, get_err_stderr_with_envs, get_stdout, get_stdout_with_envs, moon_cmd};
+use crate::{TestDir, get_err_stderr_with_envs, get_stdout, get_stdout_with_envs};
 
 static FAKE_CRAM: LazyLock<PathBuf> = LazyLock::new(|| {
     escargot::CargoBuild::new()
@@ -42,13 +42,16 @@ fn test_cram_dry_run_builds_native_release_and_prints_delegation() {
 }
 
 #[test]
-fn test_cram_delegates_with_built_binary_dirs_on_path() {
+fn test_cram_delegates_with_built_binary_dirs_on_path_and_flushed_trace() {
     let dir = TestDir::new("hello");
 
     let stdout = get_stdout_with_envs(
         &dir,
-        ["cram", "test", "--shell", "bash"],
-        [("MOON_CRAM_OVERRIDE", FAKE_CRAM.as_os_str())],
+        ["--trace", "cram", "test", "--shell", "bash"],
+        [
+            ("MOON_CRAM_OVERRIDE", FAKE_CRAM.as_os_str()),
+            ("FAKE_MOON_CRAM_TRACE", dir.join("trace.json").as_os_str()),
+        ],
     );
 
     assert!(
@@ -59,21 +62,6 @@ fn test_cram_delegates_with_built_binary_dirs_on_path() {
         stdout.contains("fake-moon-cram-path=$ROOT/_build/native/debug/build/main"),
         "moon-cram PATH should include the built executable directory:\n{stdout}"
     );
-}
-
-#[test]
-fn test_cram_flushes_trace_before_delegation() {
-    let dir = TestDir::new("hello");
-
-    moon_cmd(&dir)
-        .env("MOON_CRAM_OVERRIDE", FAKE_CRAM.as_os_str())
-        .args(["--trace", "cram", "test", "--shell", "bash"])
-        .assert()
-        .success();
-
-    let trace = std::fs::read_to_string(dir.join("trace.json")).unwrap();
-    let events: serde_json::Value = serde_json::from_str(&trace).unwrap();
-    assert!(events.as_array().is_some_and(|events| !events.is_empty()));
 }
 
 #[test]
