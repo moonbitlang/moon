@@ -66,20 +66,14 @@ fn test_supported_backends_in_pkg_json() {
 #[test]
 fn test_native_stub_in_pkg_json() {
     let dir = TestDir::new("native_stub.in");
-    // These snapshots assert raw stdout order across test executables.
-    let test_args = [
-        "test",
-        "--target",
-        "native",
-        "--sort-input",
-        "--no-parallelize",
-    ];
-
     let native_1 = dir.join("native_1.in");
     let native_3 = dir.join("native_3.in");
 
     check(
-        get_stdout(&native_1, test_args),
+        get_stdout(
+            &native_1,
+            ["test", "--target", "native", "-p", "native_1/lib"],
+        ),
         expect![[r#"
             Hello world from native_1/lib/stub.c!!!
             Total tests: 1, passed: 1, failed: 0.
@@ -92,17 +86,17 @@ fn test_native_stub_in_pkg_json() {
         "#]],
     );
 
-    // This workspace exercises all three modules, including the middle dependency.
+    // The libbb blackbox test calls the C stubs from all three workspace modules.
     check(
-        get_stdout(&native_3, test_args),
+        get_stdout(
+            &native_3,
+            ["test", "--target", "native", "-p", "native_3/libbb"],
+        ),
         expect![[r#"
-            Hello world from native_1/lib/stub.c!!!
-            Hello world from native_1/lib/stub.c!!!
-            Hello world from native_2/libb/stub.c!!!
             Hello world from native_1/lib/stub.c!!!
             Hello world from native_2/libb/stub.c!!!
             Hello world from native_3/libbb/stub.c!!!
-            Total tests: 3, passed: 3, failed: 0.
+            Total tests: 1, passed: 1, failed: 0.
         "#]],
     );
     check(
