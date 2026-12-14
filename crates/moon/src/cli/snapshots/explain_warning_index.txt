@@ -92,3 +92,4 @@
 0100	mixed_multiline_string	Mixed `$|` and `#|` prefixes in a multiline string.
 0101	unsafe_operation	usage of an API marked `#unsafe`
 0102	pub_struct_all_private	Public struct with only private fields.
+0103	based_int_float_literal	Based integer literal overloaded as Float, Double, or Json.
