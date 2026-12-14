@@ -1,4 +1,4 @@
 interface:
   display_name: "Snapbox Testing"
-  short_description: "Use Snapbox for robust Rust test snapshots"
-  default_prompt: "Use $snapbox-testing to convert these Rust command-output tests to snapbox 0.6+ assertions with minimal, stable wildcarding."
+  short_description: "Check CLI exit status and output with snapbox"
+  default_prompt: "Use $snapbox-testing to check this command's exit status and output while keeping diagnostic text and path suffixes visible."

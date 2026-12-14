@@ -1,30 +1,19 @@
 # How a MoonBit package is built
 
-> This document reflects the state of the repository around 2025.12.
-> Please use the actual implementation as the ultimate source of truth.
-
-This documentation describes how each package is built.
-For the overview of the architecture, pipeline and vocabulary, see [Architecture](./arch.md).
+For an overview of the pipeline and vocabulary, see [Architecture](arch.md).
 
 ## Anatomy of a package
 
-There are a lot of knobs to tweak within a package,
-but we will focus on those related to how it is compiled in this section.
-
-This document assumes non-virtual packages.
-For virtual packages, see [Virtual Packages](./virtual-pkg.md).
+This page covers ordinary packages. [Virtual packages](virtual-pkg.md)
+have separate rules for compiling interfaces and choosing implementations.
 
 ### Source files
 
-There are 4 kinds of source files within each package:
-
-- **Source**. These are the regular `.mbt` files within a package.
-  All files in the current package with `.mbt` extension
-  and does not to any below belong to this kind.
-- **Whitebox test**. These files are suffixed `_wbtest.mbt`.
-- **Blackbox test**. These files are suffixed `_test.mbt`.
-- **C stub**. These are C files manually specified in `moon.pkg`,
-  and recognized by the build system to be built.
+- **Source** files are regular `.mbt` files without a test suffix.
+- **Whitebox tests** use `_wbtest.mbt`.
+- **Blackbox tests** include `_test.mbt` and Markdown `.mbt.md` files.
+- **Proof inputs** use `.mbtp` and participate in checks and proof generation.
+- **C stubs** are C files declared in `moon.pkg`.
 
 Standalone inputs are represented as synthetic single-file packages. Their
 source format is recorded while resolving the input. In particular, an
@@ -90,65 +79,50 @@ distinguish these downstream failures from MoonBit compiler output creation.
 
 ### Build targets
 
-Source files may also be conditionally included into the build --
-see [Conditional Compilation](./cond-comp.md) for more information.
+A package can have up to four build targets.[^subpkg] Each has its own
+set of MoonBit sources after [conditional compilation](cond-comp.md).
+Native [C stubs](#c-stubs) are compiled once per package.
 
-There are 4 build targets (see [Architecture][])[^subpkg] for each package,
-each with its own list of source files (and thus acting like an actual "package" to build with):
+| Target | MoonBit sources | Test driver |
+| --- | --- | --- |
+| Source | Regular sources | No |
+| Inline test | Regular sources | Yes |
+| Whitebox test | Regular sources and whitebox tests | Yes |
+| Blackbox test | Blackbox tests and doctests | Yes |
 
-| Build target kind | Source | Whitebox | Blackbox | C stub | Enable test | Note               |
-| ----------------- | ------ | -------- | -------- | ------ | ----------- | ------------------ |
-| **Source**        | ☑️     |          |          | ☑️     | no          | The package itself |
-| **Inline test**   | ☑️     |          |          | ☑️     | yes         |                    |
-| **Whitebox test** | ☑️     | ☑️       |          | ☑️     | yes         |                    |
-| **Blackbox test** |        |          | ☑️       |        | yes         |                    |
-
-The detailed semantics of tests are in [the corresponding section](#building-tests).
+See [Building tests](#building-tests) for import and visibility rules.
 
 [^subpkg]: The internal `SubPackage` target kind is reserved for future work on
     dependency cycles. Package manifests no longer expose `sub-package`
     declarations or import flags; these are ignored like other unknown fields.
     Source-subset selection and linking are not implemented.
 
-[architecture]: ./arch.md
-
 ### Imports
 
-The imported packages are specified in `import { ... }` blocks in `moon.pkg`,
-and are available to all three build targets.
-Test targets (whitebox and blackbox) can also have imports that are not used in regular targets,
-specified in `import { ... } for "wbtest"` and `import { ... } for "test"` blocks.
+Declare regular imports in `import { ... }` blocks in `moon.pkg`.
+Whitebox and blackbox tests can declare additional imports with
+`import { ... } for "wbtest"` and `import { ... } for "test"`.
 
-Executable packages (`pkgtype(kind: "executable")`) are on a stricter migration path:
-
-- Release N warns when another package depends on a main package through
-  regular, whitebox-test, or blackbox-test imports.
-- Release N+1 will reject such dependencies as hard errors.
-
-The intended structure is to keep a main package as an entrypoint only,
-and move reusable APIs into a non-main package that other packages may import.
+[Package verification](../../../crates/moonbuild-rupes-recta/src/pkg_solve/verify.rs)
+warns when another package imports an executable package, including through
+test imports. Moon plans to reject these imports in a future release.
+Keep reusable APIs in library packages.
 
 ## Build pipeline
 
-There are two build commands that are used to build the source files,
-both working on the source code of a **single** package (more precisely, a build target).
+Two compiler commands operate on a single build target.
 
-- **`moonc build-package` (build plan node `BuildPackage`)**
-  is _the_ command used to compile source file.
-  It reads the interface files of dependency packages,
-  and compiles the source code of a package into
-  an intermediate representation called CoreIR, and the package interface file
-  (see [below](#build-package-outputs) for details about file types).
-- **`moonc check` (build plan node `Check`)**
-  is used for typecheck source files without compiling.
-  It only outputs the package interface, not the CoreIR.
+- `BuildCore` runs `moonc build-package` to compile source files into CoreIR
+  and, when needed, a [package interface](#build-package-outputs).
+- `Check` runs `moonc check` to typecheck source files and produce an
+  interface without compiling CoreIR.
 
 ### Default CLI profiles
 
 Unless the user explicitly passes `--debug` or `--release`, Moon resolves the
 default optimization profile by subcommand:
 
-- `moon build`, `moon run`, `moon test`, `moon fmt`, and `moon check` use the
+- `moon build`, `moon run`, `moon test`, and `moon check` use the
   debug profile.
 - `moon bench` and `moon bundle` use the release profile.
 
@@ -172,9 +146,8 @@ A debug-profile `moon run --strip` still requests native runtime backtrace
 support, without requesting program debug information. The CLI captures that distinction
 in `DebugInfoRequest`; planning and lowering do not infer it again from the run
 mode or profile. Backend Plan owns the MoonBit compiler's debug-information
-decision. C-stub and executable action metadata each own their native compiler
-debug and optimization settings; selecting generated C does not enable C-stub
-debug information. Runtime build metadata owns whether to enable the reporter,
+decision. Generated-C compilation and executable linking share package
+settings. C stubs have independent debug and optimization settings. Runtime build metadata owns whether to enable the reporter,
 and `GenerateDsym` action membership records any required macOS symbol generation.
 Lowering consumes these planned decisions without a separate debug option.
 See [native compiler debug information and optimization](native-c-toolchain-resolution.md#debug-information-and-optimization)
@@ -182,10 +155,10 @@ for the distinct compiler and linker flags.
 
 When actually building a package, the pipeline depends on the backend:
 
-1. **Build** each individual package, via `moonc build-package` / `BuildPackage` node, into CoreIR.
-2. **Link** into executable, via `moonc link-core` / `LinkCore` node.
+1. **Build** each individual package, via `moonc build-package` / `BuildCore` node, into CoreIR.
+2. **Link** the CoreIR inputs with `moonc link-core` (`LinkCore`).
    This step reads in all CoreIR files produced by the package and all its transitive dependencies,
-   and links into an executable output.
+   and produces a backend-specific output.
    For JS and WasmGC this produces the final output. Linear-memory Wasm
    applies the [Wasm post-link steps](#wasm-post-link-steps).
    When the prebuilt standard library is injected, the stdlib packages reached
@@ -234,28 +207,19 @@ Other requested artifacts, such as a library package's CoreIR, are build
 intermediates and are not listed. A dry run lists commands instead, and a
 failed build lists nothing.
 
-A package needs all its transitive dependencies' interface files to be built
-before running `BuildPackage` for any of its build targets.
-In the build plan, this means each `BuildPackage` node depends only on:
-
-- the interface files (`.mi`) of its direct dependency build targets
-  (the build graph executor tracks transitive dependencies), and
-- any toolchain/backend preparation nodes.
-
-There are no other hidden cross-package dependencies.
-Once those prerequisites are satisfied,
-each build target's `BuildPackage` node can be scheduled in any order
-or in parallel with other `BuildPackage` nodes.
-
 ### Build-package outputs
 
-The `BuildPackage` node produces two main output files.
+`BuildCore` provides the target's compiled code (`.core`) and, for an
+ordinary source target, its public interface (`.mi`). Test targets and
+bodies checked against a virtual contract do not provide a separate `BuildMi`.
 
-- **`.core` / CoreIR**:
-  This is the intermediate representation the code in this package compiles to.
-- **`.mi` / Interface file**:
-  This is the binary representation of the public interface of the package.
-  This file is passed to the compiler when other packages import this package.
+For each ordinary direct dependency built in the plan,
+[`require_build_outputs_of_dep`](../../../crates/moonbuild-rupes-recta/src/build_plan/builders.rs)
+requires **both** files. The compiler imports the `.mi`. Tracking the
+`.core` as well lets an implementation change rebuild a dependent even
+when the interface is unchanged. `Check` needs only the check interface.
+See [artifact dependencies](build-plan-artifact-dependencies.md#planning-ir)
+for the provider rules.
 
 ### Link-core outputs
 
@@ -352,35 +316,29 @@ module.
 
 ### Example
 
-Assume we have a dependency graph as following (edge point from one item to its dependency):
+Suppose A imports B and C, both of which import D. E also imports C.
+For a generated-C Native build of A and E, the following edges point from
+each action to its dependencies. Runtime and toolchain inputs are omitted.
 
 ```mermaid
-graph BT;
+graph BT
+    bp_a[BuildCore A] -->|mi and core| bp_b[BuildCore B]
+    bp_a -->|mi and core| bp_c[BuildCore C]
+    bp_b -->|mi and core| bp_d[BuildCore D]
+    bp_c -->|mi and core| bp_d
+    bp_e[BuildCore E] -->|mi and core| bp_c
 
-A --> B --> D
-A --> C --> D
-E --> C
+    lc_a[LinkCore A] -->|core| bp_a & bp_b & bp_c & bp_d
+    cc_a[CompileGeneratedC A] -->|C| lc_a
+    me_a[MakeExecutable A] -->|object| cc_a
+
+    lc_e[LinkCore E] -->|core| bp_e & bp_c & bp_d
+    cc_e[CompileGeneratedC E] -->|C| lc_e
+    me_e[MakeExecutable E] -->|object| cc_e
 ```
 
-If we're building the executable for A and E, the build plan will look like:
-
-```mermaid
-graph BT;
-
-bp_a[BuildPackage A] --mi--> bp_b[BuildPackage B] --mi--> bp_d[BuildPackage D]
-bp_a --mi--> bp_c[BuildPackage C] --mi--> bp_d
-bp_e[BuildPackage E] --mi--> bp_c
-
-lc_a[LinkCore A] --core--> bp_a & bp_b & bp_c & bp_d
-me_a[MakeExecutable A] --c--> lc_a
-
-lc_e[LinkCore E] --core--> bp_e & bp_c & bp_d
-me_e[MakeExecutable E] --c--> lc_e
-```
-
-The edges still point from dependents to dependencies.
-The text on the edge represent the files needed between nodes.
-As you may be able to see, `BuildPackage` of C and D s shared between the two builds.
+The executables share the `BuildCore` actions for C and D. Each executable
+has its own link and generated-C compilation steps.
 
 ## Extra tasks
 
@@ -399,9 +357,9 @@ Compiling C stubs of a package involves 3 steps:
    directives. Dot-prefixed directories, ignored generated directories, and
    nested module or package roots are outside the Package File Set, so headers
    under those boundaries are not discovered automatically.
-2. `ArchiveOrLinkCStubs` -- All C stubs in a package are archived using AR.
-3. For every package that transitively depends on this package with C stubs,
-   the archived compilation output is added to the input list of `MakeExecutable`.
+2. `ArchiveOrLinkCStubs` uses the selected archiver to collect the package's
+   stub objects into a static library.
+3. `MakeExecutable` links the stub archives needed by the executable.
 
 ### Native runtime
 
@@ -452,17 +410,14 @@ link arguments, system libraries, and, for builds with runtime backtraces,
 
 ### Reading and writing MBTI interfaces
 
-**A `.mbti` file** is the textural representation of `.mi`.
-It is used for users to ensure compatibility of the public API of the package,
-as well as the input of virtual packages' interfaces.
-(See virtual package info in [Virtual packages](./virtual-pkg.md)).
+A `.mbti` file describes a package's public API in text form.
 
-A `.mbti` file can be losslessly transform to and from a `.mi` file
-given the package configuration (mainly, the import list for it to resolve imports).
-Two build plan nodes are responsible for this:
-
-- `GenerateMbti`, via `mooninfo`, converts a `.mi` file to `.mbti` file.
-- `BuildVirtual`, via `moonc build-interface`, converts a `.mbti` file to `.mi` file.
+- `GenerateMbti` runs `mooninfo` on a binary interface (`.mi`). See
+  [canonical interface publication](supported-targets.md#command-behavior-matrix)
+  for when Moon writes `pkg.generated.mbti`.
+- `BuildVirtual` runs `moonc build-interface` on a
+  [virtual package's `pkg.mbti`](virtual-pkg.md#contract-selection) to
+  produce its contract `.mi`.
 
 ### Prebuild tasks
 
@@ -477,41 +432,19 @@ dependencies. See [Prebuild](prebuild.md) for the detailed lifecycle.
 
 ## Building tests
 
-There are three types of tests in a MoonBit package.
-In detail:
+- **Inline tests** live alongside the source code and share its imports.
+- **Whitebox tests** in `_wbtest.mbt` files compile with the source and
+  can use private symbols. They can add `for "wbtest"` imports.
+- **Blackbox tests** include `_test.mbt` files, `.mbt.md` files and doctests
+  in source comments. They compile separately, can use the package's public
+  symbols without qualification and can add `for "test"` imports.
 
-- **Inline tests** are tests written alongside the source code.
-  They don't get their own imports.
-
-- **Whitebox tests** are tests written in files suffixed with `_wbtest`.
-  These tests are compiled alongside the source code,
-  and can see the package-private symbols in the source code.
-  They get additional imports from `import { ... } for "wbtest"` blocks.
-
-- **Blackbox tests** are tests written in files suffixed with `_test`,
-  as well as in the doc comments in the source code.
-  These tests can only see the public symbols exported from the package.
-  They get additional imports from `import { ... } for "test"` blocks.
-
-  Implementation-wise, they form a package that depend on the source package,
-  but gets special treatments to be able to import symbols in the source package
-  without qualification.
-
-  Main packages are being tightened here as well:
-
-  - Release N warns if a main package still declares blackbox test inputs such
-    as `_test.mbt`, doctests, `.mbt.md`, or `test-import`.
-  - Release N+1 will stop generating blackbox test targets for main packages.
-
-  If you need blackbox tests for public behavior, move that behavior into a
-  non-main package and keep the main package focused on wiring and process
-  entry.
-
-All three test targets are compiled to an executable in the corresponding backend.
-
-For now, the build graph still models main-package blackbox tests so release N
-can warn users before the behavior is removed. Release N+1 will make main
-packages an exception and only generate inline/whitebox tests for them.
+Moon still plans blackbox targets for executable packages. The
+[planner](../../../crates/moonbuild-rupes-recta/src/build_plan/builders.rs)
+warns when it finds `_test.mbt` or `.mbt.md` inputs for such a target.
+The warning anticipates removal of blackbox tests for executable packages.
+Move public behavior and its tests into a library package. See the
+[executable package tests](../../../crates/moon/tests/test_cases/main_package/mod.rs).
 
 The different build targets have the following dependency relationship:
 
@@ -531,54 +464,43 @@ bb --> source
 
 ### Generating test driver
 
-To run tests, one must first know what _are_ the tests to run.
-In MoonBit, this is done by scanning the source code for tests,
-and then generate a test driver and related metadata.
-
-- The **test driver** is a MoonBit source file
-  containing the mapping between test identifiers and the test blocks (test functions),
-  and the entry point to tests.
-- The **test metadata** is a JSON file containing metadata of the test cases.
-  It is used by `moon` itself to get the list of tests,
-  and determine the tests to run based on user request.
-
-For each test target, `moonc gen-test-info -json -o` writes the metadata from the
-selected sources and optional patch. Long commands use the compiler response-file
-transport. `moon generate-test-driver` reads that metadata and writes the driver
-source consumed by `BuildPackage`. Selecting individual test cases reuses the
-same artifacts.
+`moonc gen-test-info -json -o` extracts metadata from the selected sources
+and optional patch. `moon test --outline` can read this JSON directly.
+For execution, `moon generate-test-driver` reads it and writes the MoonBit
+entrypoint and test dispatch code consumed by `BuildCore`. Selecting
+[individual cases](tests.md#individual-test-indices) reuses those artifacts.
 
 ## Glossary of major Build Plan actions
 
-Backend build-plan nodes and package prebuild actions are peer action kinds.
-`TargetKind` appears only inside backend nodes for which it has meaning.
+[`BuildPlanNode`](../../../crates/moonbuild-rupes-recta/src/model.rs)
+identifies backend actions. The table lists their main inputs and outputs.
+[Package prebuild](prebuild.md) actions have a separate `PackagePrebuildKey`
+with the package and declaration index.
 
-| Build plan node                     | Command                     | Outputs               | Dependencies                               | Note                                           |
-| ----------------------------------- | --------------------------- | --------------------- | ------------------------------------------ | ---------------------------------------------- |
-| `Check(BuildTarget)`                | `moonc check`               | `.mi`                 | source files, `.mi` of dependency packages | Typecheck the target                           |
-| `BuildPackage(BuildTarget)`         | `moonc build-package`       | `.mi`, `.core`        | same as above                              | Build the target                               |
-| `LinkCore(BuildTarget)`             | `moonc link-core`           | backend-specific      | `.core` of all transitive deps             | Links all transitive deps into output          |
-| `BuildWasmObject(WasmObject)`       | `moonc link-core`           | wasm1 object          | `.core` of the target and its deps         | Main or library object (separate compilation)  |
-| `LinkWasmObjects(BuildTarget)`      | `moonc wasm-ld`             | executable            | wasm1 main object, library objects         | Links Wasm objects (separate compilation)      |
-| `OptimizeWasm(BuildTarget)`         | `moon-wasm-opt`             | optimized Wasm binary | linked Wasm module                         | Optimizes linear-memory Wasm release builds    |
-| `PrintWat(BuildTarget)`             | `moon tool print-wat`       | WAT                   | final Wasm binary                          | Disassembles the requested module              |
-| `MakeExecutable(BuildTarget)`       | C compiler                  | executable            | `LinkCore` outputs, C stubs, runtime       | Compiles/links the final executable (optional) |
-| `GenerateDsym(BuildTarget)`         | `dsymutil`                  | `.dSYM` bundle        | executable                                 | Generates macOS debug symbols (optional)       |
-| `CompileGeneratedC(BuildTarget)`    | C compiler                  | object file           | generated-C `LinkCore` output              | Compiles a foreign library's payload           |
-| `ArchiveForeignLibrary(PackageId)` | archiver                 | static library        | payload, C stub and runtime objects        | Builds a native foreign library                |
-| `BuildCStub(PackageId, int)`    | C compiler                  | object file           | N/A                                        | Builds a single C stub file                    |
-| `ArchiveOrLinkCStub(PackageId)` | C compiler                  | archive file          | `BuildCStub` outputs                       | Collect C stub output                          |
-| `BuildRuntimeObject(int)`       | C compiler                  | object file           | N/A                                        | Builds one runtime translation unit            |
-| `BuildRuntimeLib`               | archiver or C compiler      | runtime library       | runtime objects, release SIMDUTF objects    | Collects the native runtime                    |
-| `GenerateMbti(BuildTarget)`     | `mooninfo`                  | `.mbti`               | `.mi`                                      | Get text repr of `.mi`                         |
-| `GenerateTestInfo(BuildTarget)` | `moonc gen-test-info` | test metadata | source and doctest files, optional patch | Extract tests for the selected backend |
-| `GenerateTestDriver(BuildTarget)` | `moon generate-test-driver` | test driver | test metadata | Render the test entry point |
-| `GenerateNodeTestPackageConfig(PackageId)` | `moon tool generate-node-test-package-config` | `package.json` | N/A | Create a type-neutral Node package boundary |
-| `BuildVirtual(PackageId)`       | `moonc build-interface`     | `.mi`                 | `.mbti`                                    | Get interface from `.mbti`                     |
-
-`PackagePrebuildKey` identifies custom actions by their manifest declaration
-position because a valid command may have no output or the same outputs as
-another command.
+| Build plan node | Command | Main inputs | Outputs |
+| --- | --- | --- | --- |
+| `Check(BuildTarget)` | `moonc check` | Sources and dependency interfaces | `.mi` |
+| `BuildCore(BuildTarget)` | `moonc build-package` | Sources, dependency `.mi` and `.core` files | `.core`, optional `.mi` |
+| `BuildVirtual(PackageId)` | `moonc build-interface` | `pkg.mbti` and imported interfaces | Contract `.mi` |
+| `EmitProof(BuildTarget)` | `moonc-prove -emit-only` | Sources, proof inputs and interfaces | Proof `.mi` and `.mlw` |
+| `LinkCore(BuildTarget)` | `moonc link-core` | Target and transitive `.core` files | Backend-specific payload |
+| `BuildWasmObject(WasmObject)` | `moonc link-core` | CoreIR for separate compilation | Main or library wasm1 object |
+| `LinkWasmObjects(BuildTarget)` | `moonc wasm-ld` | Main and library objects | Linked Wasm module |
+| `OptimizeWasm(BuildTarget)` | `moon-wasm-opt` | Linked linear-memory Wasm module | Optimized binary |
+| `PrintWat(BuildTarget)` | `moon tool print-wat` | Final Wasm binary | WAT |
+| `CompileGeneratedC(BuildTarget)` | C compiler | Generated C and headers | Payload object |
+| `BuildCStub(PackageId, u32)` | C compiler | C source and package headers | Stub object |
+| `ArchiveOrLinkCStubs(PackageId)` | Archiver | Stub objects | Stub archive |
+| `BuildRuntimeObject(u32)` | C compiler | Runtime source | Runtime object |
+| `BuildRuntimeLib` | Archiver | Runtime and applicable SIMDUTF objects | Runtime library |
+| `MakeExecutable(BuildTarget)` | Native linker driver | Payload object, stub archives and runtime | Executable |
+| `ArchiveForeignLibrary(PackageId)` | Archiver | Payload, stub and runtime objects | Static library |
+| `GenerateDsym(BuildTarget)` | `dsymutil` | macOS executable | `.dSYM` bundle |
+| `GenerateMbti(BuildTarget)` | `mooninfo` | `.mi` | `.mbti` |
+| `GenerateTestInfo(BuildTarget)` | `moonc gen-test-info` | Sources, doctests and optional patch | Test metadata |
+| `GenerateTestDriver(BuildTarget)` | `moon generate-test-driver` | Test metadata | Driver source |
+| `GenerateNodeTestPackageConfig(PackageId)` | `moon tool generate-node-test-package-config` | Package location | `package.json` |
+| `BuildDocs(ModuleId)` | `moondoc` | Module sources, `packages.json` and interfaces | Documentation directory |
 
 ## Solving import loops
 

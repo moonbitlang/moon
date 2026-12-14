@@ -1,8 +1,5 @@
 # Architecture and overview
 
-> This document reflects the state of the repository around 2025.12.
-> Please use the actual implementation as the ultimate source of truth.
-
 ## Scope
 
 MoonBuild, i.e. `moon`, is the build system for MoonBit.
@@ -66,9 +63,8 @@ We will use these terms in the document:
   each artifact.
 
 - The **execution plan** is the executor-neutral concrete graph. It contains
-  commands, input paths, external file observations, and declared physical
-  outputs. Execution actions have process-local IDs; physical outputs are
-  identified by their concrete paths.
+  commands, input paths, and declared physical outputs. Execution actions
+  have process-local IDs. Concrete paths identify physical outputs.
 
 - The **n2 graph** is the [Ninja][]-like executor projection of an execution
   plan. Its node is called a **build node**.
@@ -80,17 +76,17 @@ We will use these terms in the document:
 The timing and ownership of configuration selection are recorded in
 [ADR 0008](../../adr/0008-select-build-configuration-before-package-resolution.md).
 
-In a broad sense, `moon` subcommands follows this order when executing project-build commands.
+Project builds follow four stages.
 
 1. Resolve project layout
-   - Discover module root.
+   - Select a module or workspace.
    - Sync module-level dependencies into the `.mooncakes` directory when needed.
    - Resolve module-level dependencies from the synced dependency result.
    - Discover packages within modules.
    - Select the requested Build Configurations: backend (using module preferences when implicit)
      and the command's effective debug/release profile.
    - Resolve complete package relationships for each requested backend; fail if any fails.
-2. Generate build graph based on the intent of the user [^graph]
+2. Construct the Build Plan and lower it to an Execution Plan
    - Determine the user intent ("build package X to executable", "check package Y", etc.)
    - Prepare compiler options for the selected configuration and consume its backend's
      already-resolved dependency relationship. Do not select the profile again at this stage.
@@ -166,21 +162,10 @@ Implementation-wise:
   with its existing output directory, without selecting a build configuration.
 - Step 4 is handled separately in each individual subcommand.
 
-[^graph]:
-    Unless stated otherwise, "build graph generation" refers to the RR pipeline (`moonbuild-rupes-recta`).
-    The legacy pipeline (`moonbuild`) eagerly determines the packages to build,
-    generates a full Ninja-style command graph for the project
-    and relies on the executor to select the subset of commands to run for a given invocation.
-
-    The legacy pipeline does not model logical build nodes or user intent:
-    it only materializes concrete commands and manually concatenates paths.
-    The "subset of command" is frequently just all commands within the build graph.
-    These limit the ability for it to precisely (or sometimes, correctly) determine the commands to run.
-
 [rr_home]: /crates/moonbuild-rupes-recta/src/lib.rs
 [n2]: https://github.com/moonbitlang/n2
 
-Rupes Recta executions in one target directory share the n2 database at
+Builds in one target directory share the n2 database at
 `<target-dir>/.moon_db`. Target backend, profile, and run mode are represented
 by concrete output paths and build hashes rather than separate database files.
 Both ordinary projects and standalone scripts execute one complete graph per
@@ -322,72 +307,13 @@ without acquiring dependency sources, so it does not use this acquisition path.
 
 ## Project discovery and layout
 
-Currently, most subcommands in `moon` still work on a single input module [^input_module]
-and all packages within it.
-The meanings and layouts of modules and packages
-are described in [Modules and Packages][mod-pkg].
+Moon selects a module or workspace before discovering packages. A
+`moon.work` file lists member modules. A member-scoped operation also needs
+one selected module. See [Workspace selection](workspace.md#selection) for
+ancestor precedence, colocated manifests, and `MOON_WORK` overrides.
+[Modules and packages](modules-packages.md) describes the manifest formats.
 
-For single-module commands, the input module is the module that contains the working directory.
-In other words, it is the module represented by the closest ancestor directory (including CWD)
-that contains a `moon.mod` or `moon.mod.json` file.
-
-`moon build`, `moon check`, `moon test`, `moon fmt`, and `moon info` additionally support an
-explicit workspace root via `moon.work`. Moon's discovery is order-sensitive:
-
-- Search the current directory and its ancestors for `moon.work` and module
-  manifests (`moon.mod` or `moon.mod.json`).
-- If a `moon.work` is found before any module manifest, use it.
-- If a module manifest is found first, keep it as the current module root and
-  continue searching ancestors for `moon.work`.
-- An ancestor workspace manifest found after that only applies if it explicitly lists that module.
-- Otherwise, fall back to that module manifest.
-
-Unlike Go, Moon does not unconditionally select the nearest ancestor workspace
-manifest. Once Moon finds a module boundary, an unrelated ancestor workspace
-does not capture that module.
-
-After selecting a workspace, Moon exposes a selected module to member-scoped
-commands only when that workspace explicitly lists the module.
-
-If `moon.work` and a module manifest are colocated, the workspace takes
-precedence. If the workspace lists `.` as a member, member-scoped commands
-select that colocated module. Otherwise, Moon warns that the workspace does not
-list its colocated module; workspace-wide commands still use the workspace,
-while member-scoped commands cannot infer a target module from that directory.
-This warning is a User Log and is suppressed by `--quiet`.
-
-`MOON_WORK` can override this selection:
-
-- unset, empty, or `auto`: use the discovery rules above
-- `off`: disable workspace mode and stay in single-module mode
-- a path to `moon.work`: pin selection to that workspace
-
-`MOON_NO_WORKSPACE` remains as a deprecated alias for `MOON_WORK=off`.
-
-The workspace manifest is intentionally small. `moon.work` currently supports:
-
-- `members = ["./app", "./lib"]` to list workspace roots.
-
-`preferred_target` in `moon.work` is deprecated. Commands warn when they read
-it, but they do not use it for backend selection. `moon fmt` removes it. Set
-`preferred_target` in each module manifest instead.
-
-When Moon writes `use` entries, relative paths are normalized with `/` separators. Absolute paths
-are kept as absolute OS-specific paths and are not made portable.
-
-[mod-pkg]: ./modules-packages.md
-
-[^input_module]:
-    The dependency resolver is designed around a set of input/root modules.
-    In Go terms, these are the "main modules"; in this document we usually call
-    them "workspace roots" to avoid confusion with executable `main` packages.
-    Much of the CLI still assumes there is only one such root, but `moon build`,
-    `moon check`, `moon test`, `moon fmt`, and `moon info` now handle multiple
-    workspace roots when they come from `moon.work`.
-
-The packages to work with are specified through the command-line arguments.
-The accepted formats slightly varies between subcommands due to historical reasons,
-but they may be one of these:
+The accepted package selectors vary by command.
 
 - A fully-qualified package name.
 - A fuzzy-match against fully-qualified package names.
@@ -399,11 +325,8 @@ happens after discovering all relevant modules and packages and before resolving
 their package imports. The selected project's root modules bound the default
 package scope; explicit selector rules remain command-specific.
 
-If no input module can be found, some subcommands of `moon` enters a "single-file mode",
-which treats the input file (if specified) as the content of a synthesized input module and package.
-The concrete declaration of the synthesized module/package is out of scope for this document,
-please consult the relevant code for the actual implementation.
-Subcommands that do not support single-file mode simply fails with an error.
+Commands that support standalone files can synthesize a module and package
+from the file when no enclosing module exists.
 
 An explicit `.mbtx` file path selects single-file mode for `moon build`,
 `moon check`, and `moon test` even when the path is inside an ordinary package.
@@ -499,9 +422,9 @@ Manifests specify full [SemVer][] version numbers, not version ranges.
 The resolver uses Go-style compatibility buckets:
 versions below `2.0.0` are treated as one compatible set, and versions `>= 2.0.0`
 are split by major version.
-See details in [Modules and packages][mod-pkg].
+See details in [Modules and packages](modules-packages.md).
 
-Current registry configuration behavior today is:
+Registry configuration follows these rules.
 
 - `RegistryClient` selects either `GitIndex` or `HttpMetadata` for metadata
   queries. HTTP storage is encapsulated by its internal `MetadataCache`, while
@@ -595,7 +518,7 @@ The compilation of a package is controlled by a number of axes:
 - The properties of the package itself.
   For example, a package can optionally be _virtual_ to be overridable.
 
-The detailed description of these concepts can be found in [Modules and packages][mod-pkg].
+The detailed description of these concepts can be found in [Modules and packages](modules-packages.md).
 
 The dependency between packages is resolved after the module dependency relationship is resolved.
 
@@ -610,55 +533,29 @@ returning `ResolvedProject`. Module resolution and package discovery run once;
 virtual-package relationships belong to each backend's relationship alongside
 its import graph.
 
-Main packages are being tightened relative to ordinary packages:
+Moon warns about [imports of executable packages](build.md#imports) and
+[blackbox test files in those packages](build.md#building-tests). Keep
+reusable APIs in library packages.
 
-- Release N warns when a package depends on a main package.
-- Release N+1 will reject dependencies on main packages.
-- Release N also warns when a main package still relies on blackbox-test-only
-  inputs; release N+1 will stop generating blackbox test targets for main
-  packages.
-
-This follows the intended model that a main package is an entrypoint, not a
-reusable library package.
-
-Each dependency of a package must either be:
-
-- in the same module as the package itself, or
-- from a (direct) dependency of the containing module of the package.
-
-In particular,
-a package cannot import packages from its module's _transitive dependency_ [^transitive].
-
-[^transitive]:
-    This has been allowed in the legacy pipeline for historical reasons.
-    It's currently a hard error in the RR pipeline.
+An imported package must belong to the importer's module or one of its direct
+dependencies. Package Resolution rejects imports from modules that are only
+transitive dependencies.
 
 The dependency relationship between build targets is captured in
 [the package dependency graph](/crates/moonbuild-rupes-recta/src/pkg_solve/mod.rs).
 
 ## User intent
 
-The RR pipeline uses the **user intent** as an intermediate layer between the
-CLI subcommand and the Build Artifact requests passed to Build Plan construction.
+[`UserIntent`](../../../crates/moonbuild-rupes-recta/src/intent.rs) translates
+a command's selection into logical artifact requests. Most intents name a
+package. `Bundle` and `Doc` name a module. The planner chooses the provider
+for each requested artifact.
 
-User intents are the normalized, high-level constructs that allow CLI
-subcommands to describe the results they want from packages without committing
-to the provider actions that produce those results.
-
-User intents are specified on individual packages.
-For project-wide subcommands like `moon check` and `moon build`, an intent is
-emitted for each individual package.
-Filtering packages in subcommands operate by only emitting the intents of the target packages,
-instead of emitting for every (applicable) package in the project.
-
-The design of intents allows a single intent to request multiple artifacts,
-and also different artifact sets based on the properties of the package.
-
-For example, for a `Check(package)` intent (`moon check -p package`),
-it will map into "check package source", "check package whitebox text" and "check package blackbox test".
-However, if the package does not contain whitebox test files,
-the whitebox Check MI artifact will be omitted.
-If the package is virtual, its virtual-contract MI artifact is requested instead.
+For example, `Check(package)` requests `CheckMi` for the source target.
+For a local package it also checks supported blackbox tests and, when
+declared, supported whitebox tests. Separate implementations of virtual
+packages get only the source check. A pure virtual package has no body
+and requests `VirtualContractMi` alone.
 
 For `moon check` and `moon build` without an explicit `--target`, CLI planning
 may first split selected packages into multiple backend groups using
@@ -677,13 +574,6 @@ not trigger this fallback.
 The build workflow resolves all requested backend imports before planning any
 request, then passes these completed requests to the build session. It does not
 reinterpret paths, package names, or default scope after package resolution.
-
-This mapping is also on a migration path for main packages: release N keeps the
-current artifacts so warnings can be surfaced, while release N+1 will omit
-blackbox check/test artifacts for `is-main` packages.
-
-The details of how a user intent is mapped to requested artifacts
-is described in [its module](/crates/moonbuild-rupes-recta/src/intent.rs).
 
 ## Build Plan actions
 
@@ -708,16 +598,15 @@ Here are some examples:
 - `Check(BuildTarget)` performs check on the given build target.
 - `BuildCore(BuildTarget)` builds the given build target to an intermediate format (CoreIR).
 - `LinkCore(BuildTarget)` links all dependencies of a build target into the compiled form.
-- `BuildVirtual(PackageId)` builds the virtual package interface of the given package
-  (build targets don't make sense on virtual packages).
+- `BuildVirtual(PackageId)` compiles the [virtual contract](virtual-pkg.md)
+  shared by the default body and any overrides.
 - `BuildRuntimeObject(u32)` compiles one shipped runtime C translation unit.
 - `BuildRuntimeLib` collects the runtime objects into the single static runtime
   library used globally by all consumers in the project.
 
-The full list of backend build-plan nodes is available in
-[its module](/crates/moonbuild-rupes-recta/src/model.rs). Package prebuild keys
-and actions are defined in
-[`package_prebuild.rs`](/crates/moonbuild-rupes-recta/src/build_plan/package_prebuild.rs).
+See [`BuildPlanNode`](../../../crates/moonbuild-rupes-recta/src/model.rs) for the full list.
+Package prebuild keys and actions are defined in
+[`package_prebuild.rs`](../../../crates/moonbuild-rupes-recta/src/build_plan/package_prebuild.rs).
 
 ### Action dependency
 
@@ -745,7 +634,7 @@ This process of adding dependencies has the following properties:
 - Monotonic. The process never deletes planned actions or artifact requirements.
 - Terminating. Because the dependency graph is finite, there can only be a finite number of nodes.
 
-The concrete rules of adding dependencies is available in [its module](/crates/moonbuild-rupes-recta/src/build_plan/mod.rs).
+See the [planning module](../../../crates/moonbuild-rupes-recta/src/build_plan/mod.rs) for the dependency rules.
 You may also consult the [How a package is built](./build.md) page for a closer view of the rules.
 
 ## Lowering to the execution plan
@@ -754,7 +643,7 @@ The build plan is only a logical description of the build. It is lowered into
 a concrete, executor-neutral **execution plan**. Each execution action carries:
 
 - a command line to execute,
-- input paths and external file observations,
+- input file paths,
 - declared physical outputs, and
 - execution metadata such as cwd, environment, diagnostics, and cache policy.
 
@@ -768,17 +657,11 @@ During lowering:
   that are not produced by another execution action.
 - Each execution action receives a process-local `ActionId`; each declared
   output is registered by its concrete path.
-- The private `moonbuild::execution::n2` module adapts the complete
-  Execution Plan to n2 build nodes. Execution callers select roots by output path.
 
-Each semantic action currently maps to exactly one execution action and n2
-build node.
-Backend differences are represented while planning the provider action rather
-than by dropping no-op actions during lowering. Lowering a single action to
-multiple concrete nodes is not supported (hence the `index` field in the node
-declaration).
-
-The concrete rules of lowering is performed in [its module](/crates/moonbuild-rupes-recta/src/build_lower/mod.rs).
+[Lowering](../../../crates/moonbuild-rupes-recta/src/build_lower/mod.rs)
+produces one Execution Action per planned action. Planning selects the
+provider for each backend before lowering. Execution callers select roots
+by output path.
 
 Lightweight commands that do not select logical Build Artifacts do not need a
 synthetic Build Plan. `moon fmt` performs its lightweight project discovery and

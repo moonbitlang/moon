@@ -20,8 +20,9 @@ Source and tests establish current behavior. References describe that behavior;
 designs and migrations may describe work still to do. Call out conflicts with
 accepted decisions or references when proposing a change.
 
-Rupes Recta is the default build engine. Inspect legacy `moonbuild` paths when
-they own the behavior being changed or compatibility is part of the task.
+Rupes Recta (`moonbuild-rupes-recta`) resolves packages, constructs the Build
+Plan, and lowers it to an Execution Plan. `moonbuild` coordinates these stages,
+prepares external inputs, and executes the plan.
 
 | When changing | Start here | Follow when needed |
 | --- | --- | --- |

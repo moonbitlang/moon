@@ -1,379 +1,132 @@
-# Workspace Design
+# Workspace selection and command scope
 
-This document describes Moon's current workspace model: manifest formats,
-project selection, command categories, and the boundaries of what workspace
-mode does and does not support.
+Moon selects a project first. A command that operates on one module also
+needs a selected member. This lets a command such as `moon tree` target one
+member while using the workspace's dependency resolution and build layout.
 
-The implementation lives mainly in:
+## Manifest model
 
-- `crates/moonutil/src/dirs.rs`
-- `crates/moonutil/src/workspace.rs`
-- `crates/mooncake/src/pkg/mod.rs`
-- `crates/mooncake/src/pkg/sync.rs`
-- `crates/moon/src/cli/mooncake_adapter.rs`
-- `crates/moonbuild-rupes-recta/src/discover/mod.rs`
-- `crates/moonbuild-rupes-recta/src/fmt.rs`
+A [workspace manifest](../../../crates/moonutil/src/workspace.rs) is a
+`moon.work` file with a single supported field, `members`.
 
-## Goals
+```moonbit
+members = ["./app", "./lib"]
+```
 
-Workspace support is meant to provide one consistent model for:
+Member paths are relative to the workspace root unless absolute. Moon
+canonicalizes and deduplicates them. When writing the manifest, Moon uses
+`/` separators for relative paths and preserves platform-specific absolute paths.
 
-1. selecting the effective project for a command
-2. deciding whether that project is a single module or a workspace
-3. deciding whether the command needs one selected member module or the whole
-   selected project
-
-The selected project is represented explicitly. A module selection carries its
-module manifest path; a workspace selection carries one completed workspace
-layout.
-
-## Manifest Model
-
-Moon accepts one workspace manifest format:
-
-- `moon.work`
-  - the current DSL form
-
-A module manifest may use either supported form:
-
-- `moon.mod`
-  - the current DSL form
-- `moon.mod.json`
-  - the legacy JSON form
-
-A workspace manifest defines:
-
-- `members`
-  - the module directories contained by the workspace
-
-Workspace members are canonicalized relative to the workspace root and deduped.
-Project discovery reads the selected `moon.work` and resolves its members once;
-dependency sync, package discovery, and workspace maintenance receive that
-completed layout instead of reopening the manifest. Set `preferred_target` in
-each module manifest to choose its default backend.
-
-The workspace root may or may not also contain a module manifest.
-
-## Selection Result
-
-`ProjectQuery` resolves command input into a `SelectedProject` containing:
-
-- a `ProjectContext`, with:
-  - `project_manifest_path`: one of `moon.mod`, `moon.mod.json`, or `moon.work`
-  - `project_root`: the parent directory of `project_manifest_path`
-  - `module_dir`: `Some(member_dir)` when the selected workspace explicitly
-    lists the module containing the command's start point, including a
-    colocated root module; otherwise `None`
-- a completed workspace layout when `project_manifest_path` is `moon.work`,
-  containing the parsed manifest and canonical member directories
-
-When commands create `PackageDirs`, this becomes a `ProjectManifest` value:
-
-- `ProjectManifest::Module(path)`
-  - single-module behavior
-- `ProjectManifest::Workspace(layout)`
-  - workspace behavior
-
-`WorkspaceEnv` is consumed during project selection. Build preparation and
-dependency synchronization use the selected `ProjectManifest` directly, without
-another workspace-mode flag that could contradict it.
-
-`module_dir` is orthogonal:
-
-- it does not decide whether workspace mode is enabled
-- it only tells member-scoped commands which member they should act on
-
-## Command Model
-
-Workspace behavior is easier to understand if commands are split into three
-categories.
-
-The list below focuses on the current workspace-specific command split. Other
-commands still use the same project-selection layer, but are less important to
-the workspace model itself.
-
-### Project-Scoped Commands
-
-These commands operate on the selected project as a whole.
-
-Representative examples:
-
-- `moon build`
-- `moon check`
-- `moon test`
-- `moon fmt`
-- `moon info`
-- `moon update` with `MOON_REGISTRY_API=1` (registry metadata only)
-
-When the selected manifest is a workspace manifest, these commands operate on
-the whole workspace. They can be run from:
-
-- the workspace root
-- a workspace member directory
-- a nested non-module directory under the workspace
-- `-C <member>`
-
-They do not need an implicit default member.
-
-Within this category, it helps to distinguish two subgroups:
-
-- **Workspace-wide planning commands**:
-  `moon build`, `moon check`
-- **Workspace-wide inspection or transformation commands**:
-  `moon test`, `moon fmt`, `moon info`
-
-All of them operate on the selected project rather than a single member, but
-`build` and `check` now have a more explicit workspace-wide planning model:
-
-- they accept package/path selectors across the selected project,
-- they may split one invocation into multiple backend-specific runs when
-  `--target` is omitted,
-- and they use `module preferred_target -> default backend` to decide those
-  runs.
-
-That makes them more than just "project-scoped"; they are the current
-workspace-wide target-planning commands.
-
-### Member-Scoped Commands
-
-These commands need one concrete module even when the selected project is a
-workspace.
-
-Current examples:
-
-- `moon add`
-- `moon remove`
-- `moon tree`
-- `moon package`
-- `moon publish`
-- `moon doc`
-- `moon prove`
-
-These commands are still workspace-aware:
-
-- they keep workspace-local dependency resolution
-- they keep workspace-local build layout
-- they use the selected member as the operation target
-
-Machine-readable `moon tree --json` output derives each `workspace_member`
-value from the selected workspace layout, including workspaces with one member.
-The human tree preserves its historical display convention and adds
-`[workspace member]` only when the resolution has multiple workspace roots;
-that text marker is not the authoritative membership signal.
-
-But they are not workspace-wide commands.
-
-At a workspace root, they fail unless Moon can determine a member module from
-context. In practice, that means:
-
-- running them directly at the workspace root is supported when that root also
-  contains a module manifest and `moon.work` explicitly lists `.` as a member
-- running them at any other workspace root is not supported
-- running them from a member directory is supported
-- passing `-C <member>` is supported
-
-This is why `publish`, `package`, `doc`, and `prove` only work for one selected
-module at a time today. There is no "publish the whole workspace" or "generate
-docs for the whole workspace" mode in the current design.
-
-In workspaces with multiple members, proof outputs use
-`_build/verif/<module>/<package>/`. For example, the root packages of `a/b` and
-`a/b/v2` write their reports to `_build/verif/a/b/b.proof.json` and
-`_build/verif/a/b/v2/b.proof.json`. Generated WhyML files, proof interfaces, and
-dependency search paths use the same package directory.
-
-`moon doc` also selects its Target Backend from that member module's
-`preferred_target`, falling back to the default backend when it is absent.
-Preferences from unrelated workspace members do not affect documentation
-planning.
-
-### Workspace Maintenance Commands
-
-These commands manage the workspace manifest itself:
-
-- `moon work init`
-- `moon work use`
-- `moon work sync`
-
-Their model is different from normal project commands:
-
-- `work init`
-  - creates a `moon.work`
-- `work use`
-  - updates an existing applicable workspace if one already applies
-  - otherwise stays local and creates/updates a workspace rooted at the current
-    module or directory
-- `work sync`
-  - requires a workspace manifest
-  - syncs workspace-local dependency versions into member manifests
-
-`work sync` is workspace-only. It is not meaningful in plain single-module mode.
-
-## Supported And Unsupported Behaviors
-
-The current design supports:
-
-- workspace roots that contain only `moon.work`
-- workspace roots that also contain a module manifest
-- selecting a colocated root module when `moon.work` explicitly lists `.`
-- selecting a member module from inside the member directory
-- selecting a member module with `-C <member>`
-- whole-workspace `build` / `check` / `test` / `fmt` / `info`
-- member-scoped `package` / `publish` / `doc` / `prove` while still using
-  workspace-local dependency resolution
-- nested discovery from non-module directories inside a workspace
-
-The current design does not support:
-
-- an implicit default member at workspace root for member-scoped commands;
-  selecting a colocated root module requires an explicit `.` member
-- workspace-wide `publish`
-- workspace-wide `package`
-- workspace-wide `doc`
-- workspace-wide `prove`
-- workspace-wide `add` / `remove` / `tree`
-
-Those commands need a selected member. At a workspace root without a colocated
-module explicitly listed as `.`, they fail with the "cannot infer a target
-module in workspace" error.
-
-## Selection Inputs
-
-Project selection depends on:
-
-- the working directory after `-C`
-- `MOON_WORK`
-- `MOON_NO_WORKSPACE` (deprecated fallback)
-
-## `MOON_WORK`
-
-`MOON_WORK` is Moon's workspace-selection switch, intentionally close to
-`GOWORK` in Go.
-
-Accepted values:
-
-- unset, empty, or `auto`
-  - use normal ancestor-based workspace discovery
-- `off`
-  - disable workspace mode entirely
-- a path to `moon.work`
-  - pin selection to that workspace manifest
-
-With `MOON_WORK=off`:
-
-- implicit workspace discovery is disabled
-- commands behave as if workspace mode does not exist
-
-With `MOON_WORK=<path-to-moon.work>`:
-
-- project-scoped commands use that workspace even outside the workspace tree
-- if the module selected from the current directory is not a workspace member,
-  Moon fails instead of silently falling back
-
-## `MOON_NO_WORKSPACE`
-
-`MOON_NO_WORKSPACE` is deprecated.
-
-- when `MOON_WORK` is unset, it is treated as a legacy alias for
-  `MOON_WORK=off`
-- when both are set, `MOON_WORK` wins
+Each member has a `moon.mod` or `moon.mod.json`. Set `preferred_target` in
+the module manifest. In `moon.work` it is an unknown field and parsing fails.
+See the [workspace CLI tests](../../../crates/moon/tests/test_cases/workspace_basic/mod.rs).
 
 ## Selection
 
-Most commands start from the current directory after `-C`.
+Most project commands start from the working directory after `-C`.
+For a project path, `moon run` starts from the selector location, so
+`moon run path/to/app` can find the project from outside it.
+[Standalone inputs](arch.md#project-discovery-and-layout) have separate selection rules.
 
-`moon run` is the exception: it resolves its positional selector path first,
-then discovers the project from that selector location. That lets
-`moon run path/to/pkg` and `moon run path/to/file.mbt` work even when invoked
-outside the target project.
+### `MOON_WORK`
 
-The algorithm is:
-
-1. Canonicalize the current directory.
-2. If `MOON_WORK=off` is enabled:
-   - find the nearest ancestor containing `moon.mod` or `moon.mod.json`
-   - if found, select that module manifest
-   - otherwise, fail because workspace mode is disabled and no module exists
-3. If `MOON_WORK` points to a `moon.work` file:
-   - select that workspace manifest
-   - if the nearest ancestor module exists and is not a workspace member, fail
-4. Otherwise, walk ancestors from nearest to farthest and look for applicable
-   workspace manifests.
-5. If an applicable workspace manifest is found, select that workspace
-   manifest.
-6. If no applicable workspace is found, fall back to the nearest ancestor
-   module manifest.
-7. If neither exists, fail with "not in a Moon project".
-
-## How Moon Decides Whether A Workspace Applies
-
-Workspace applicability is order-sensitive.
-
-Moon walks ancestors from nearest to farthest. While walking, it derives the
-current module boundary from the same ancestor order instead of precomputing one
-outer module root before the walk.
-
-This preserves the intended precedence:
-
-- a nearer applicable workspace should win
-- a farther workspace may still apply later if it explicitly lists the selected
-  module as a member
-- an unrelated outer module manifest must not make Moon skip a nearer workspace
-  that should still apply
-
-This differs from Go workspace discovery. Go selects the nearest ancestor
-`go.work` whenever workspace mode is enabled, even when the module containing
-the working directory is not listed. Moon instead lets a module boundary reject
-unrelated ancestor workspaces.
-
-After selecting a workspace, Moon exposes a selected module to member-scoped
-commands only when that workspace explicitly lists the module.
-
-This matters for layouts like:
-
-```text
-outer/
-  moon.mod
-  ws/
-    moon.work
-    app/
-      moon.mod
-```
-
-From `outer/ws`, the nearer workspace should win while workspace mode is
-enabled.
-
-With `MOON_WORK=off`, the workspace is ignored and selection falls back to
-the nearest ancestor module, which is `outer/moon.mod`.
-
-## Colocated `moon.work` And A Module Manifest
-
-If a directory contains both:
-
-- with workspace mode enabled, Moon selects the workspace manifest
-- if the workspace lists the colocated module, that module is also selected for
-  member-scoped commands
-- otherwise, Moon warns that the module is not a workspace member; workspace-wide
-  commands still use the workspace, while member-scoped commands cannot infer a
-  target module from that directory; the warning is a User Log and is suppressed
-  by `--quiet`
-- with `MOON_WORK=off`, Moon must select the colocated module manifest instead
-
-This was the bug shape that motivated the recent cleanup of workspace
-selection.
-
-## Examples
-
-| Start point / flags | Result |
+| Value | Selection |
 | --- | --- |
-| workspace root + `build` / `check` / `test` / `fmt` / `info` | operate on the whole workspace |
-| workspace root with a module manifest whose `moon.work` lists `.` + member-scoped command | target the colocated module and keep workspace context |
-| any other workspace root + member-scoped command | error: no target member can be inferred |
-| member directory + member-scoped command | target that member and keep workspace context |
-| `-C app` | start from `app`, then allow workspace promotion |
-| `-C app` + member-scoped command | act on `app`, but keep workspace-local deps/layout if a workspace applies |
-| `moon run path/to/app` from outside the project | discover the project from `path/to/app` |
-| inside workspace member + `MOON_WORK=off` | ignore the workspace and use the nearest ancestor module manifest |
-| workspace root with no module + `MOON_WORK=off` | error: workspace mode is disabled and no module is available |
-| anywhere + `MOON_WORK=/abs/path/to/moon.work` | pin selection to that workspace |
-| `moon work sync` outside a workspace | error: requires `moon.work` |
+| Unset, empty or `auto` | Use automatic discovery below, subject to the deprecated fallback when unset. |
+| `off` | Use the nearest enclosing module, even if its directory contains `moon.work`. Fail if there is no module. |
+| Path to a `moon.work` file | Select that workspace, including from outside its tree. A directory is invalid. |
+
+Setting `MOON_NO_WORKSPACE` emits a deprecation warning. An explicit
+`MOON_WORK` takes precedence. When `MOON_WORK` is unset, any value of
+`MOON_NO_WORKSPACE` other than `0` disables workspace discovery.
+
+Pinning a workspace rejects a starting module outside its member list.
+There is one exception. When the start point is inside the pinned workspace
+and its nearest module encloses the entire workspace, Moon ignores that
+outer module and selects the workspace without a member.
+
+### Automatic discovery
+
+Walk from the start directory towards the filesystem root, checking for
+`moon.work` before a module manifest at each level.
+
+1. If a workspace appears before any module boundary, select it.
+2. Once a module is found, remember the nearest one. Skip ancestor workspaces
+   that omit it and keep looking for one that lists it.
+3. If no workspace applies, select the nearest module. If neither exists,
+   project selection fails.
+
+When `moon.work` and a module manifest share a root, automatic discovery
+from that root selects the workspace. Listing `.` makes the root module
+available to member-scoped commands. Otherwise Moon warns about the unlisted
+module, and only project-scoped operations can proceed there. `--quiet`
+suppresses the warning.
+
+For example, suppose `outer/moon.mod` encloses `outer/ws/moon.work`, whose
+only member is `./app`.
+
+| Start point and settings | Selected project | Selected module |
+| --- | --- | --- |
+| `outer/ws`, automatic | `ws` workspace | None |
+| `outer/ws/app`, automatic | `ws` workspace | `app` |
+| `outer/ws`, pinned to its own `moon.work` | `ws` workspace | None |
+| `outer/ws`, `MOON_WORK=off` | `outer` module | `outer` |
+
+## Selection result
+
+[`ProjectQuery::select`](../../../crates/moonutil/src/dirs.rs) returns a
+`SelectedProject` with the target directory override, a `ProjectContext`, and
+the completed `WorkspaceLayout` for a workspace. Both context variants carry
+the root and manifest path.
+
+- `ProjectContext::Module` selects the module itself.
+- `ProjectContext::Workspace` carries `selected_module: Option<ModuleRef>`.
+  Only a listed member can be selected. A workspace can have no selected
+  member even if it has just one member.
+
+`SelectedProject::package_dirs` passes `ProjectManifest::Module(path)` or
+`ProjectManifest::Workspace(layout)` to build preparation and dependency sync.
+The layout already contains the parsed manifest and canonical members.
+Downstream code uses that selection without reopening the workspace manifest
+or consulting the environment again.
+
+## Command model
+
+### Project-scoped commands
+
+`moon build`, `moon check`, `moon test`, `moon fmt`, and `moon info` can
+operate across the workspace from the root, a member, or a nested directory
+without its own module. Starting from a member does not limit project scope.
+Package and path selectors can narrow the operation.
+
+Without `--target`, `build` and `check` can group packages by their modules'
+preferred backends. See [backend selection and execution](supported-targets.md#command-behavior-matrix).
+
+With `MOON_REGISTRY_API=1`, `moon update` refreshes registry metadata for
+the selected project. The Git index update also works outside a project.
+
+### Member-scoped commands
+
+`moon add`, `moon remove`, `moon tree`, `moon package`, `moon publish`,
+project documentation generation with `moon doc`, and `moon prove` need a
+selected module. Run them from a member or use `-C <member>`. A workspace
+root without a selected member cannot supply an implicit default.
+
+- `moon tree --json` derives `workspace_member` from the selected layout,
+  including for a single member. The text tree shows `[workspace member]`
+  only when resolution has multiple workspace roots.
+- `moon doc` uses the selected module's preferred target or the default
+  backend. Other members' preferences have no effect.
+- In multi-member workspaces, proof reports, WhyML files, proof interfaces,
+  and dependency search paths use `_build/verif/<module>/<package>/`.
+  The root packages of `a/b` and `a/b/v2` write reports to
+  `_build/verif/a/b/b.proof.json` and `_build/verif/a/b/v2/b.proof.json`.
+
+### Workspace maintenance commands
+
+- `moon work init` creates a workspace manifest.
+- `moon work use` adds members to the applicable workspace. Without one, it
+  edits or creates a manifest at the current module root or directory.
+  This includes editing an existing local `moon.work` with `MOON_WORK=off`.
+- `moon work sync` requires a workspace and synchronizes dependency versions
+  into member manifests without acquiring dependency sources.

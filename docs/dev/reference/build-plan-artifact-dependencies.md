@@ -17,33 +17,18 @@ as the context needed to realize the artifact's physical path.
 
 ## Backend configuration
 
-Once the project is resolved, the CLI adapter selects the Target Backend and
-constructs `CompileConfig` directly from the original flags and captured
-environment inputs. Commands use its backend to expand user intent to requested
-`ArtifactKey` values. There is no preliminary compilation configuration;
-dependency synchronization and resolution use their own `ProjectPreparationConfig`.
+The CLI selects a `BuildConfiguration` for each requested backend **before
+Package Resolution**. It fixes the backend, profile and, for native artifacts,
+target OS. Package Resolution needs only the selected backends. Dependency
+synchronization uses `ProjectPreparationConfig`. See
+[ADR 0008](../../adr/0008-select-build-configuration-before-package-resolution.md).
 
-Each compilation has one `BackendConfig` value:
-
-```rust
-pub enum BackendConfig {
-    Wasm { use_wat: bool, wasi_link: bool, new_allocator: bool, collect_ref_cycle: bool },
-    WasmGc { use_wat: bool },
-    Js,
-    Native {
-        direct_object_candidate: Option<DirectObjectTarget>,
-        allocator: NativeAllocator,
-        collect_ref_cycle: bool,
-        os: OperatingSystem,
-        compiler_paths: CompilerPaths,
-    },
-    Llvm {
-        allocator: NativeAllocator,
-        os: OperatingSystem,
-        compiler_paths: CompilerPaths,
-    },
-}
-```
+The [CLI adapter](../../../crates/moon/src/cli/build_flags.rs) keeps that
+selection when preparing compiler options.
+[`CompileConfig`](../../../crates/moonbuild-rupes-recta/src/compile/mod.rs)
+checks that the prepared [`BackendConfig`](../../../crates/moonbuild-rupes-recta/src/model.rs)
+and artifact layout agree with the selection. Command intent expands into
+requested artifacts using those settings.
 
 The command adapter captures the Native direct-object candidate from the host
 and environment. Native payload form is derived inside build planning from that
@@ -61,11 +46,13 @@ backend actions, without copying that state into another configuration.
 The CLI also supplies a `DebugInfoRequest`, separating requested symbol detail
 from native runtime backtrace support. After selecting the payload form, Backend
 Plan resolves and stores whether MoonBit compilation emits debug information.
-`BuildCStubsInfo` and `CompileGeneratedCInfo` separately own their native compiler
-debug and optimization settings. A backtrace-only request may require debug
-information for generated C without changing C stubs. Runtime backtrace support
-is resolved into `BuildRuntimeInfo`, and dSYM requirements become `GenerateDsym`
-actions. Lowering consumes these resolved decisions from the plan.
+[`PackageNativeConfig`](../../../crates/moonbuild-rupes-recta/src/build_plan/mod.rs)
+holds the settings shared by `CompileGeneratedC` and `MakeExecutableInfo`.
+`BuildCStubsInfo` owns separate debug and optimization settings for C stubs.
+A backtrace-only request may require debug information for generated C
+without changing C stubs. `BuildRuntimeInfo` records runtime backtrace
+support. dSYM requirements become `GenerateDsym` actions. Lowering consumes
+these resolved decisions from the plan.
 
 `BackendConfig` is the compile-wide source of truth held in `CompileConfig`.
 Planning and lowering borrow that same configuration. Lowering also borrows
@@ -85,38 +72,11 @@ artifact identity before providers can be shared safely.
 
 ## Build Artifact identity
 
-`ArtifactKey` names a logical result independently of its provider action and
-physical output root. The complete enum covers package compilation, proof,
-test generation, linking, native support, and documentation results.
-Representative variants are:
-
-```rust
-pub enum ArtifactKey {
-    CheckMi { package: PackageId, target_kind: TargetKind },
-    BuildMi { package: PackageId, target_kind: TargetKind },
-    CoreIr { package: PackageId, target_kind: TargetKind },
-    VirtualContractMi { package: PackageId },
-
-    ProofMi { package: PackageId, target_kind: TargetKind },
-    ProofWhyml { package: PackageId, target_kind: TargetKind },
-
-    CStubObject { package: PackageId, source: PathBuf },
-    CStubLibrary { package: PackageId },
-    RuntimeObject { source: PathBuf },
-    RuntimeLibrary,
-    GeneratedTestDriver { package: PackageId, target_kind: TargetKind },
-    LinkedCore { package: PackageId, target_kind: TargetKind },
-    LinkedWasm { package: PackageId, target_kind: TargetKind },
-    WasmText { package: PackageId, target_kind: TargetKind },
-    WasmMainObject { package: PackageId, target_kind: TargetKind },
-    WasmLibraryObject { package: PackageId },
-    GeneratedCObject { package: PackageId, target_kind: TargetKind },
-    Executable { package: PackageId, target_kind: TargetKind },
-    ForeignLibrary { package: PackageId },
-
-    // other logical artifacts
-}
-```
+[`ArtifactKey`](../../../crates/moonbuild-rupes-recta/src/build_plan/artifact.rs)
+names a logical result independently of its provider action and physical
+output root. Package targets can have multiple results. For example, a
+test target can request `GeneratedTestMetadata` alone for an outline, or
+request it together with `Executable` to run tests.
 
 `CoreIr` names the compiler IR artifact written with the `.core` extension. It
 is unrelated to the `moonbitlang/core` package.
@@ -191,48 +151,18 @@ consumers track it without exposing it as a caller-requested Build Artifact.
 
 ## Planning IR
 
-`BuildPlan` composes two action-owning subplans with one artifact registry:
+[`BuildPlan`](../../../crates/moonbuild-rupes-recta/src/build_plan/mod.rs)
+retains requested artifacts in order and uses `BuildPlanActionKey` to
+identify actions across two subplans.
 
-```rust
-pub struct BuildPlan {
-    backend: BackendPlan,
-    package_prebuild: PackagePrebuildPlan,
-    artifacts: ArtifactRegistry,
-    requested_artifacts: IndexSet<ArtifactKey>,
-}
+- `BackendPlan` owns backend actions and their lowering metadata.
+  `BuildPlanNode` carries a `BuildTarget` only for target-specific work.
+- `PackagePrebuildPlan` owns custom commands keyed by their declaration
+  position. Their file dependencies are resolved after lowering.
 
-struct BackendPlan {
-    actions: IndexSet<BuildPlanNode>,
-    // metadata required to lower backend actions
-}
-
-struct PackagePrebuildPlan {
-    actions: IndexMap<PackagePrebuildKey, PrebuildInfo>,
-}
-
-enum BuildPlanActionKey {
-    Backend(BuildPlanNode),
-    PackagePrebuild(PackagePrebuildKey),
-}
-
-struct ArtifactRegistry {
-    providers: HashMap<ArtifactKey, BuildPlanNode>,
-    artifacts_by_provider: HashMap<BuildPlanNode, IndexSet<ArtifactKey>>,
-    requirements_by_consumer: HashMap<BuildPlanNode, IndexSet<ArtifactKey>>,
-}
-```
-
-There is no weighted action-edge graph and no `FileDependencyKind`. A provider
-may expose multiple artifacts, but each artifact has at most one provider in a
-plan. At the end of planning, validation requires every requested artifact and
-every Artifact Requirement to have a provider.
-
-`BuildPlanActionKey` is the action union used while lowering the two subplans.
-Backend nodes retain `BuildTarget` and therefore `TargetKind` only where those
-concepts apply. Package prebuild actions are keyed by their declaration
-coordinate: commands use the manifest declaration index. The artifact registry
-currently contains only semantic backend artifacts; concrete package-file
-relationships are resolved after lowering.
+The artifact registry tracks which backend actions provide and require
+each artifact. One action can provide several artifacts. Planning validates
+that every requested or required artifact has exactly one provider.
 
 Builders name only what they consume:
 
@@ -247,15 +177,12 @@ self.require_artifact(
 );
 ```
 
-The central artifact rule maps each key to its provider action and schedules
-that action. Builders do not encode `Check`, `BuildCore`, or another provider
-in a dependency edge.
-
-The same rule handles invocation roots. `UserIntent` names results such as
-`CheckMi`, `CoreIr`, or `Executable`; it does not construct provider actions.
-For example, `Executable` selects `LinkCore` for JS and
-`MakeExecutable` for native/LLVM backends. Proof-surface artifacts select
-`EmitProof`, including those requested by `moon prove`.
+The [planner](../../../crates/moonbuild-rupes-recta/src/build_plan/constructor.rs)
+maps each key to its provider action and schedules that action. The same
+rule handles invocation roots. [`UserIntent`](../../../crates/moonbuild-rupes-recta/src/intent.rs)
+expands into artifact requests. For example, `Executable` selects `LinkCore`
+for JS and `MakeExecutable` for Native and LLVM. Proof interfaces and WhyML
+files select `EmitProof`.
 
 JavaScript test intents also request one `NodeTestPackageConfig` for each
 package. Its dedicated package-scoped `GenerateNodeTestPackageConfig` provider
@@ -264,75 +191,45 @@ lowers to `moon tool generate-node-test-package-config`, which writes the empty
 user's project. Test-driver actions do not own this artifact; whitebox,
 blackbox, and inline test targets share the same package boundary.
 
-Normal downstream `BuildCore` actions require both Build MI and Core IR, so an
-implementation change that leaves the interface stable still rebuilds the
-dependent package. Check actions require Check MI only. `LinkCore` and
-`Bundle` require Core IR, while `BuildDocs` requires Check MI.
+For ordinary dependencies, `BuildCore` requires both `BuildMi` and `CoreIr`,
+so an implementation change can rebuild a dependent even if the interface
+stays the same. `Check` and `BuildDocs` require `CheckMi`. Check and build
+interfaces have distinct providers and cannot substitute for one another.
+[Virtual contracts](virtual-pkg.md#interface-and-body-compilation) choose
+the required interface according to the invocation.
 
-Virtual-contract compilation chooses dependency MI artifacts according to the
-invocation lifecycle:
-
-```rust
-match run_mode {
-    RunMode::Check | RunMode::Prove => ArtifactKey::CheckMi { package, target_kind },
-    RunMode::Build | RunMode::Run | RunMode::Test | RunMode::Bench | RunMode::Bundle => {
-        ArtifactKey::BuildMi { package, target_kind }
-    }
-    RunMode::Format => unreachable!(),
-}
-```
-
-There is no Check-to-Build coalescing. Check MI and Build MI have different
-providers and cannot substitute for one another.
+`LinkCore` consumes `CoreIr` in dependency order. [`moon bundle`](bundle.md)
+requests `CoreIr` directly for every supported package with an implementation,
+including packages with no importers.
 
 ## Package prebuild actions
 
-Each backend-specific `BuildPlan` composes a `BackendPlan` and a
-`PackagePrebuildPlan`. The package-prebuild subplan owns complete custom
-prebuild actions; it is not a second semantic artifact model.
+File Interpretation considers discovered files and outputs of
+[prebuild actions](prebuild.md) in the current plan. An existing file and
+a planned output at the same path have the same identity. Lowering records
+the path in the consumer's inputs and the prebuild action's outputs. This
+also connects pipelines between custom commands.
 
-Package discovery and prebuild declarations contribute concrete paths to the
-package file sets used by Build Target Projection. A path does not gain a
-different identity depending on whether discovery already observed it or a
-prebuild action declares it as an output. Lowering places those paths in the
-consumer's input observations and declares the producing prebuild action's
-outputs. Execution Plan consumers resolve matching input and output paths to
-the same producer relationship, including pipelines between custom commands.
-
-Unconsumed package prebuild actions remain planned under the existing
-semantics. Their outputs become n2 start nodes because no later action consumes
-them.
-
-The prebuild action retains its resolved execution paths and cwd. Its output
-paths are physical execution behavior, not semantic `ArtifactKey` values.
+Prebuild actions retain their resolved paths and working directory. Their
+outputs can be executor roots even when no later action consumes them.
+They need no `ArtifactKey`.
 
 ## Execution Plan
 
-Lowering consumes `BuildPlan` directly and inserts complete `ExecutionAction`
-values into the Execution Plan. A borrowed `BuildAction` value may be hydrated
-on demand while constructing a command, but there is no stored
-`BuildActionPlan`, draft execution action, or second action topology between
-semantic planning and execution lowering.
+Lowering consumes `BuildPlan` directly. It borrows each `BuildAction`
+when constructing its command and inserts a complete `ExecutionAction`
+into the [`ExecutionPlan`](../../../crates/moonbuild-rupes-recta/src/execution_plan/mod.rs).
 
-`ExecutionPlan` assigns an `ActionId` to each concrete `ExecutionAction`.
-Declared outputs are instead keyed by their concrete paths, which are already
-required to be unique within the plan. An execution action has one collection
-of `InputObservation` values. A regular file observation resolves to a
-producer when its path matches a declared output; an unmatched path is
-supplied across the Execution Plan boundary. This distinction is therefore a
-property of the completed graph, not something each command builder must
-classify. Every declared output retains its producer `ActionId` and optional
-`ArtifactKey`, so adapters and identity consumers can follow the relationship
-without another dependency object, output arena, or plan-wide artifact
-registry. One action may provide several Build Artifacts, and a Build Artifact
-may realize to one or several physical outputs.
+An action stores sorted, unique input paths (`Vec<PathBuf>`) and its
+declared output paths. The completed plan indexes each output by path,
+with a producer `ActionId` and an optional `ArtifactKey`. An input matching
+an output depends on that producer. Unmatched inputs come from outside
+the plan. Command builders need no separate classification for them.
 
-The builder's artifact registry exists only while actions are inserted. It
-annotates declared outputs and resolves requested artifacts to output paths for
-command results. Artifact requirements have already been realized as concrete
-input observations before insertion. The final Execution Plan therefore does
-not impose one global `ArtifactKey` namespace on future composition of
-independently scoped Build Plans.
+During insertion the builder also maps requested artifacts to their
+physical paths. One artifact can have several outputs. The finished plan
+retains those results and output annotations, so independently lowered
+plans can compose without sharing an artifact registry.
 
 `moon fmt` is a Lightweight Command with no logical Build Artifact selection,
 so it constructs complete Execution Actions directly after its lightweight
@@ -342,16 +239,16 @@ Execution Plan, n2 adapter, dry-run, and execution path.
 Multi-backend invocations keep one independently scoped Build Plan and
 Execution Plan per backend through lowering. The command layer then composes
 the Execution Plans before n2 adaptation. Action IDs are remapped into the
-combined plan; Build Artifact annotations remain plan-scoped metadata on their
-physical outputs and are not used as a cross-backend namespace.
+combined plan. Build Artifact annotations on physical outputs retain their
+original plan scope.
 
 Concrete output paths are the composition boundary. If two plans declare the
 same physical output, composition shares the provider only when the complete
 Execution Action, its complete output set, all output artifact identities,
 and project/dependency membership agree. Conflicting membership, partial
-overlap, or different execution behavior is rejected before n2 sees the graph. Package prebuild actions therefore collapse naturally without a
-prebuild-specific merge rule, while backend outputs remain separate under
-their backend-specific paths.
+overlap, or different execution behavior is rejected before n2 sees the graph.
+This allows identical package prebuild actions to share a provider while
+backend outputs stay under their backend-specific paths.
 
 Physical-only declared outputs carry `artifact: None`. They still participate
 in executor roots and cache identity, but do not become user-requestable Build
@@ -360,34 +257,23 @@ identity or cache digest. Concrete output paths likewise are not cache digests.
 
 ## Action lowering and n2 adaptation
 
-`build_lower` walks semantic `BuildPlanActionKey` values, hydrates the metadata
-for one action on demand, and resolves every `ArtifactKey` through
-`ArtifactPathResolver`. `ActionArtifacts` realizes outputs with the current
-action as provider context and requirements with the selected provider action as
-context:
-
-```rust
-let outputs = plan
-    .provided_artifacts(node)
-    .map(|artifact| realize(action, artifact));
-
-let dependencies = plan
-    .artifact_dependencies(node)
-    .map(|(provider, artifact)| realize(provider, artifact));
-```
+[`ActionArtifacts`](../../../crates/moonbuild-rupes-recta/src/build_lower/context.rs)
+uses `ArtifactPathResolver` to realize logical artifacts. For outputs the
+provider is the current action. For each requirement the provider comes
+from `BuildPlan::artifact_dependencies`. Both paths use the provider's
+context, so a consumer observes exactly the file its dependency produces.
 
 The `ExecutionPlanBuilder` registers each realized semantic output, assigns
 `ActionId` handles, and rejects duplicate artifact providers or physical-output
-paths. An `ExecutionAction` combines input observations, declared outputs, the
+paths. An `ExecutionAction` combines input paths, declared outputs, the
 concrete process command, diagnostics, and executor/cache policy. Consumers
 resolve a regular input path through the plan's declared-output index. The
 private `moonbuild::execution::n2` module alone registers n2 files and builds;
 Rupes Recta lowering and the Execution Plan expose no n2 projection interface.
 
 Every lowered command retains structured argv. Response files change only its
-execution transport. The first argument's resolved executable path is another
-input observation unless a dependency artifact already supplies that path.
-Input observations are sorted and required to be unique before n2 adaptation.
+execution transport. The resolved executable path is an input
+unless a dependency artifact already supplies that path.
 A realized artifact dependency is the sole input declaration for its physical
 path; command metadata such as `-check-mi` and `-impl-virtual` describes how
 the compiler uses that local path without declaring it again. An installed
@@ -409,10 +295,9 @@ includes proof execution, documentation generation, arbitrary prebuild shell
 commands, and unstructured custom compiler or linker flags. Lowering does not
 infer inputs by parsing those flags.
 
-Dry-run and planner graph snapshots consume `ExecutionPlan` directly. Commands
-retain their structured argv even when execution uses response files. Concrete
-file inputs resolve through the declared-output index to their producers;
-recursive standard-library observations are omitted from the file-edge dump.
+[Dry-run and planner graph snapshots](../../../crates/moon/src/dry_run.rs)
+consume `ExecutionPlan` directly. The graph dump normalizes and sorts each
+action's input paths, including installed standard-library interfaces.
 `default_output_paths` selects unconsumed declared outputs, including auxiliary
 and prebuild outputs. Dry-run also includes explicitly requested artifacts and
 preserves filename-first, dependency-before-consumer ordering.
@@ -507,16 +392,3 @@ For native macOS debug targets, `Executable` remains the requested Build
 Artifact. Planning also includes `GenerateDsym`; its unconsumed concrete output
 is an n2 start node, so ordinary execution and current dry-run still run
 `dsymutil` without exposing the dSYM directory as a caller result.
-
-## Checks
-
-The obsolete upper-layer models should have no matches:
-
-```sh
-rg -n '\bBuildProduct\b|\bFileDependencyKind\b|\bBuildActionPlan\b|\bLoweredAction\b' \
-  crates/moonbuild-rupes-recta/src
-```
-
-The lowering boundary should consume `BuildPlan` and produce `ExecutionPlan`.
-Adapters should consume `ExecutionPlan`; they should not reconstruct semantic
-dependencies from physical path collisions or n2 start-node behavior.

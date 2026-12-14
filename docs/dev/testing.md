@@ -63,7 +63,7 @@ Choose a fixture for its role and execution boundary:
 | [core_dependency](../../crates/moon/src/cli/tests/planner/fixtures/core_dependency/README.md) | Core-specific implicit imports, installed artifact paths, and no local core compilation. Also supplies a fixed environment for ordinary-project package-selection and profile tests. |
 | [core_project](../../crates/moon/tests/test_cases/core_project/README.md) | Core as the root module: module synchronization, coverage source merging and import exceptions, local artifact production, and source/blackbox compiler commands. No compiler execution. |
 | [dummy_core](../../crates/moon/tests/test_cases/dummy_core) | Existing core-project backend matrix: check/build/test planner snapshots, CLI bundle/coverage dry-runs, and package-index paths. Keep these assertions when adding smaller core cases. |
-| [query_symbol.in/core](../../crates/moon/tests/test_cases/query_symbol.in/core) | A compilable core project for the real IDE documentation query. Primitive declarations and `builtin.dummy` keep the queried project small; this is not a generic planner fixture. |
+| [query_symbol.in/lib/core](../../crates/moon/tests/test_cases/query_symbol.in/lib/core) | A minimal core module for real IDE documentation queries. The fixture places it under `lib/core` so the IDE can find it relative to its executable even outside a project. |
 
 Specialized core scenarios, such as blackbox driver rewriting and proof support,
 keep their own fixtures. A declaration-only core cannot replace a scenario that
