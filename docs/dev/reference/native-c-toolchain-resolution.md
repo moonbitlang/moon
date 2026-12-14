@@ -70,9 +70,9 @@ For native-oriented backends, the final artifact may involve multiple inputs:
 - the selected native allocator support object, when required
 - package-level C stubs declared in `moon.pkg`
 
-The high-level build flow is documented in `build.md`:
+The [native executable pipeline](build.md#build-pipeline) uses these actions.
 
-1. `BuildPackage`
+1. `BuildCore`
 2. `LinkCore`
 3. `CompileGeneratedC`, when `LinkCore` emits C
 4. `MakeExecutable`

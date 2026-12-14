@@ -254,19 +254,20 @@ testcli's opaque arguments, and trace placement.
 Managed-child runner tests cover inherited and captured output on both output
 channels, stdin EOF, and success/failure classification.
 
-Public CLI tests cover:
+Public CLI tests cover these cases.
 
-- external and cram delegation with effective `-C` resolution;
+- external and cram delegation with effective `-C` resolution
 - testcli's wasm path, runner separator, argument boundaries, relative runner
   overrides, inherited stdin/stdout/stderr and environment, and exit codes,
-  without a MoonBit project;
-- transparent delegate signal handling;
-- trace ownership around the cram delegation point;
-- complete traces before `cram test` delegation;
-- complete JSON stdout and trace files for successful and failed JSON checks;
+  without a MoonBit project
+- transparent delegate signal handling
+- trace ownership around the cram delegation point
+- complete traces before `cram test` delegation
+- complete JSON stdout and trace files for successful and failed JSON checks
 - complete JSON stdout with empty stderr for successful and failed registry
-  searches;
-- JSON tree capture for successful and failed module and package trees, skipped
-  postadd warnings in JSON check and tree results, and nested binary-dependency
-  builds; and
+  searches
+- JSON tree capture for successful and failed module and package trees
+- skipped postadd warnings in JSON check and tree results
+- [JSON check diagnostics](../../../crates/moon/tests/test_cases/diagnostics_format/check.rs)
+  when a root module declares the removed `bin-deps` option
 - existing `moon run` trace and temporary-project cleanup invariants.

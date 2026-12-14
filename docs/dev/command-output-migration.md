@@ -1,155 +1,70 @@
-# Command Output Migration
+# Command output migration
 
-Status: accepted; CO-1, CO-2, CO-4, and CO-5 complete
+[ADR 0004](../adr/0004-separate-command-results-from-user-logs.md) defines
+channel ownership. This roadmap tracks the remaining migration work. Move
+one command family at a time and preserve its output and default verbosity
+unless the change explicitly describes and tests a new behavior.
 
-## Goal
+## Completed work
 
-Every MoonBuild-authored Command Result and User Log has one explicit owner and follows the same channel, filtering, formatting, and error policy, while Process Passthrough, Progress Displays, and tracing remain explicit separate mechanisms.
+| Slice | What callers can rely on |
+| --- | --- |
+| CO-1 | [`CommandOutput::write_result`](../../crates/moonutil/src/command_output.rs) locks stdout for one logical result and propagates write failures. The `moon info` backend comparison stays visible under `--quiet`. |
+| CO-2 | Dispatch supplies one command-owned `CommandOutput`. Help, argument errors and early failures keep their bootstrap paths. |
+| CO-4 | The command's [`UserLog`](../../crates/moonutil/src/user_log.rs) owns filtered operational messages. `UserDiagnostics` has been removed. |
+| CO-5 | Dry runs and graph reports use writers. Combined command previews share a stdout lock. The test-only graph dump remains a file written after successful rendering. |
 
-The migration must preserve observable command behavior unless a slice names and tests an intentional change. Each slice should be independently reviewable and leave the tree ready for the next slice.
+## Constraints for remaining changes
 
-Splitting stdout from stderr is independent from normalizing default verbosity. The quiet user-log level is error-only, whether selected explicitly or by a command default, but commands such as `moonx` may retain a quieter default until a later slice deliberately changes it.
+- Return data to the CLI or give the renderer a writer. Keep output policy
+  out of build planning. Pass `UserLog` only to operations that emit events.
+- Command Results stay visible under `--quiet`. Quiet logs include only
+  errors. Keep informational messages unlabelled and retain warning and
+  error labels. Apply `--deny-warn` independently of log filtering.
+- Each destination controls its own ANSI styling. Test stdout and stderr
+  redirection independently.
+- Commands promising one complete machine-readable result can capture
+  filtered User Logs after dispatch and include them in order alongside
+  returned diagnostics. Keep stderr empty in that mode by suppressing
+  terminal progress and tracing output. See the
+  [CLI lifecycle](design/cli-execution-lifecycle.md).
 
-## Interface Shape
+## Remaining work
 
-`moonutil` should expose a `CommandOutput` facade constructed from the command's user-log level. Its intentionally small interface is:
+### CO-3 — Self-contained commands
 
-- borrow its `UserLog` for filtered stderr messages;
-- run one closure against locked stdout to render a fallible Command Result.
+Migrate direct result writes in `version`, `whoami`, `explain`, shell
+completion and other leaf commands. Preserve machine-readable bytes and
+classify any remaining direct writes, including child process passthrough.
 
-The stdout operation should preserve the renderer's result type, propagate its `std::io::Write` failures, and hold the lock for the entire logical result. It should not grow methods for every output format.
+### CO-6 — Package management (in progress)
 
-Both standard-stream boundaries are adaptive. Renderers emit ANSI styles, and the stdout or stderr writer retains or strips them according to that destination's terminal and environment policy. Color detection must not consult a different global stream: stdout and stderr may be redirected independently.
+[`moon tree`](../../crates/moon/src/cli/tree.rs) renders text and JSON from
+the resolved graph. [HTTP registry updates](../../crates/moon/src/cli/update.rs)
+also render returned data through `write_result`.
 
-Renderers below the CLI seam should accept a writer. Library operations should return data when the CLI owns presentation. A lower-level operation may accept `UserLog` when emitting a user-facing event is inherently part of that operation, but pure build planning should not depend on `CommandOutput`.
+Finish CO-3 before closing this slice. Move remaining presentation out of
+`mooncake`, including [workspace messages](../../crates/mooncake/src/pkg/work.rs).
+Check add, fetch, install, update and registry notifications for direct
+writes. Classify every remaining stdout and stderr write in `mooncake`.
 
-The facade does not own Process Passthrough, Progress Displays, compiler diagnostics, or tracing. Those paths have different byte-preservation, concurrency, terminal, and configuration contracts and should be migrated only within their own seams.
+### CO-7 — Build execution
 
-## Behavioral Policy
+CO-4 and CO-5 are complete. Route durable build summaries through `UserLog`
+and build reports through result writers. Preserve child output bytes on the
+original channels and keep concurrent progress in its own renderer. Document
+any remaining executor writes as passthrough or progress.
 
-| Communication | Channel | Filtered | Write policy | Initial owner |
-| --- | --- | --- | --- | --- |
-| Command Result | stdout | never | return failures | `CommandOutput` |
-| User Log | stderr | by user-log level | best effort, matching `UserLog` | `UserLog` |
-| Process Passthrough | original child channel | never | preserve bytes and ordering as far as the executor permits | run/build executor |
-| Progress Display | terminal stderr | quiet-aware | renderer-specific lifecycle | progress renderer |
-| tracing | configured tracing sink | `RUST_LOG`/trace configuration | tracing subscriber policy | tracing setup |
+### CO-8 — Final inventory
 
-`UserLog` is the sole owner of filtered user-facing stderr. Informational messages are rendered as bare lines, while warnings and errors retain their canonical labels.
+After CO-6 and CO-7, classify remaining production print macros and direct
+stream handles. Once categories are stable, add a lightweight check or a
+documented allowlist. Record the final rules in the developer reference
+and retire this roadmap.
 
-The quiet user-log level follows `UserLog` and suppresses warnings. Default levels and informational formatting remain command-specific until affected command snapshots make any intended behavior change visible.
+## Verification
 
-After argument parsing selects a command, commands that promise one complete machine-readable result are a scoped exception to the usual channel mapping: the CLI may construct a capturing `UserLog`, preserve its level filtering and event order, and serialize those events inside the stdout Command Result. Help and argument-parse failures remain on the parser's native output path. Build executors return compiler diagnostics as data for the same final render; they do not receive `CommandOutput`. Such a mode must suppress terminal progress and tracing output so stderr remains empty.
-
-## Slices and Blocking Edges
-
-### CO-1: Prove the seam with `moon info`
-
-Status: complete
-
-Blocks: CO-2, CO-3
-
-- Add `moonutil::CommandOutput` composed with `UserLog`.
-- Route the existing `moon info` backend-difference report through one locked stdout writer closure.
-- Make `UserDiagnostics` a compatibility adapter over `UserLog`, without changing which commands default to quiet.
-- Make ANSI styling follow the actual stdout or stderr destination instead of global stdout detection.
-- Keep build execution output on its current paths.
-- Test the public `moon` process seam: backend differences remain on stdout under `--quiet`, while a known warning is filtered on stderr.
-- Unit-test `UserLog` filtering and destination-controlled ANSI rendering.
-- Done when `moon info` contains no direct stdout macro or handle access and its existing output remains compatible.
-
-### CO-2: Establish command-level construction
-
-Status: complete
-
-Blocked by: CO-1
-
-Blocks: CO-4, CO-5
-
-- Construct one `CommandOutput` after universal flags and workspace setup are known.
-- Pass references through command dispatch so migrated commands can receive the command-owned log without reconstructing its policy.
-- Keep early argument/help and pre-dispatch failures on explicit bootstrap output paths.
-- Done when commands can receive the output context without reconstructing output policy.
-
-### CO-3: Migrate self-contained result commands
-
-Blocked by: CO-1
-
-Blocks: CO-6
-
-- Migrate one command family per change: `version`, `whoami`, `explain`, shell completion, and other leaf commands.
-- Keep machine-readable output byte-for-byte stable and add channel assertions where missing.
-- Prefer a renderer taking a writer when a command emits more than one fragment.
-- Done when the selected command family has no unclassified direct stdout writes.
-
-### CO-4: Replace `UserDiagnostics`
-
-Status: complete
-
-Blocked by: CO-2
-
-Blocks: CO-6, CO-7
-
-- Pass the command-owned `UserLog` through every build-facing command family.
-- Preserve each command's current default log level; pin error-only `--quiet` and the bare informational-message policy.
-- Emit operational events through the invocation's `UserLog`. Domain errors and warnings remain data; callers convert them to diagnostics or User Logs instead of capturing log messages to recover results.
-- Keep output policy out of build planning configuration by passing `UserLog` only to operations that emit events.
-- Apply `--deny-warn` as diagnostic policy, independently of User Log filtering. Extending it to previously unnumbered warnings is a separate behavior change.
-- Delete `UserDiagnostics` after its last caller moves; do not keep it as a permanent wrapper over `UserLog`.
-- Done when `UserDiagnostics` is removed and all user-authored log sites use the shared level policy.
-
-### CO-5: Migrate dry-run and graph Command Results
-
-Status: complete
-
-Blocked by: CO-2
-
-Blocks: CO-7
-
-- Route dry-run commands, graph exports, and other build reports through writer-based renderers.
-- Preserve which reports intentionally use stdout versus stderr.
-- Keep planning data independent from CLI output types.
-- Render directly composed graph-plus-command previews, such as `run` and
-  `cram`, under one stdout lock.
-- Keep the test-only graph dump as an explicit file side effect after successful
-  dry-run rendering.
-- Done when dry-run previews remain visible on stdout under `--quiet` and User Logs follow the selected log level.
-
-### CO-6: Move package-manager presentation to the CLI seam
-
-Status: in progress
-
-Blocked by: CO-3, CO-4
-
-- Replace `mooncake` direct result printing with returned report data or writer-based rendering.
-- Pass `UserLog` only to operations whose user-facing events occur during long-running work such as downloads.
-- Migrate add, fetch, tree, work, update, install, and registry notifications in small command-family changes.
-- Done when `mooncake` has no unclassified direct stdout or stderr writes.
-
-`tree` has been migrated: `mooncake::pkg::tree::tree` returns the resolved
-graph, and `moon` renders the text tree and the `--json` command result through
-`CommandOutput` (`crates/moon/src/cli/tree.rs`).
-
-### CO-7: Classify build execution output
-
-Blocked by: CO-4, CO-5
-
-Blocks: CO-8
-
-- Separate durable build summaries from Progress Displays and Process Passthrough.
-- Migrate durable summaries to `UserLog` and build reports to writer-based Command Results.
-- Keep child stdout/stderr forwarding byte-preserving and keep concurrent progress behind its own renderer seam.
-- Done when every executor print site is either migrated or documented as passthrough/progress.
-
-### CO-8: Close the inventory
-
-Blocked by: CO-6, CO-7
-
-- Classify remaining production print macros and direct standard-stream handles.
-- Add a lightweight repository check or documented allowlist only after the categories are stable.
-- Update developer reference documentation with the final ownership rules and remove this migration roadmap.
-- Done when new unclassified MoonBuild-authored output is difficult to introduce accidentally.
-
-## Review and Verification Per Slice
-
-Use the public `moon` process as the primary test seam and assert stdout and stderr separately. Add renderer tests only when formatting logic has meaningful branches that are cheaper to exercise through an injected writer. Every slice should run its focused integration tests, formatting, and the affected crate checks before review; broader workspace verification belongs at milestone boundaries.
+Use the public `moon` process to assert stdout and stderr separately.
+Add writer-based tests for renderers with significant formatting branches.
+Run focused integration tests, formatting and affected crate checks for
+each change. Run workspace checks at milestones.

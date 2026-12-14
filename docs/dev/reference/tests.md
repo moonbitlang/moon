@@ -50,27 +50,24 @@ selection as an ordinary test invocation. Required prebuild steps run before
 `moonc gen-test-info` extracts the metadata. Outline collection reads that JSON directly. A test execution also
 needs the generated driver, which a separate action renders from the same JSON.
 
-1. For test execution, the CLI resolves packages and test targets (via Rupes
-   Recta build planning). Each selected `BuildTarget` produces two artifacts: the
-   executable (`make_executable`) and a JSON metadata file (`generate_test_info`).
+1. For each selected test target, [`UserIntent::Test`](../../../crates/moonbuild-rupes-recta/src/intent.rs)
+   requests `Executable`, `GeneratedTestDriver` and `GeneratedTestMetadata`.
+   JavaScript also needs a package-scoped `NodeTestPackageConfig`. The
+   [planner](../../../crates/moonbuild-rupes-recta/src/build_plan/constructor.rs)
+   chooses the actions that produce these artifacts.
 2. When an invocation selects more than one Target Backend, each backend is
    planned and lowered independently, then their Execution Plans are composed
    into one n2 graph. The entire graph must build successfully before any test
    executable starts. This invocation-wide barrier prevents tests for an early
    backend from running when a later backend fails to build.
-3. `run_tests` (in `runtest.rs`) calls `gather_tests`, which pairs those artifacts and
-   sorts them by executable path (to match legacy ordering). `collect_test_invocations`
-   then turns each pair into a `TestInvocation`: it parses the metadata
-   (`MooncGenTestInfo`) to know which files and indices exist, applies the CLI filter to
-   build the `TestArgs` payload listing the ranges to execute, and drops binaries for
-   which nothing is selected. The payload omits entries with no selected ranges,
-   including empty metadata groups and files excluded by name, index, or skip
-   filtering. Explicit index selections coalesce consecutive indices without
-   changing execution order. Matching cases withheld by `#skip` contribute to
-   the summary even when their binary has no runnable cases. Moon records unsupported
-   panic tests after this selection and omits them from the executable arguments.
-   Build-only output uses the same runnable ranges. Outlines include
-   matching unsupported cases.
+3. `run_tests` calls [`collect_test_invocations`](../../../crates/moon/src/run/runtest.rs).
+   It uses `gather_tests` to pair executables with metadata in executable
+   path order. For each pair it reads `MooncGenTestInfo`, applies the CLI
+   filters and builds `TestArgs` with the [selected ranges](#individual-test-indices).
+   Moon omits files with no selected ranges and skips binaries with no
+   runnable tests. Matching skipped cases still count in the summary, and
+   unsupported panic tests are recorded separately. Build-only output uses
+   the same runnable ranges. Outlines include matching unsupported cases.
 4. Benchmarks are then isolated. When `bench` is true, `isolate_invocations` splits
    every invocation into one invocation per selected case, so no benchmark shares a
    process with another. Cases that share a process share a runtime that the earlier
@@ -138,10 +135,9 @@ measurements. Explicit `-j N` still opts benchmarks into parallel execution, and
 
 ## Expect / snapshot promotion loop
 
-> TODO: this behavior is suboptimal. See:
->
-> - https://github.com/moonbitlang/core/issues/2684
-> - https://github.com/moonbitlang/moon/issues/1310
+For background on promotion, see
+[core issue 2684](https://github.com/moonbitlang/core/issues/2684) and
+[Moon issue 1310](https://github.com/moonbitlang/moon/issues/1310).
 
 `moon test --update` enables an iterative promotion workflow for expect tests and
 snapshot tests. The CLI enforces a single target backend in this mode (updating
@@ -160,9 +156,8 @@ files.
 2. If the filter is empty, promotion stops immediately. Otherwise the runner:
 
    - Checks the `--limit` counter (default 256 passes) to avoid infinite loops.
-   - Rebuilds just the affected test artifacts by cloning the saved build graph
-     and calling `BuildSession::rebuild` with the output paths returned from the
-     filter.
+   - Clones the saved graph and passes `BuildSession::rebuild` all requested
+     artifact paths for the filtered targets, including WAT when requested.
    - Releases the lock before re-running the filtered subset of tests, with the
      `PackageFilter` wrapped inside a temporary `TestFilter`. Only the promoted
      cases are executed, which keeps reruns fast even for large suites.
@@ -377,8 +372,12 @@ Filtering is handled by `TestFilter` (`runtest/filter.rs`). It stores allowed
 - When a positional `PATH` points to a file, the indexes can be provided without an
   explicit `--file`. Otherwise, the CLI requires `--file` whenever `--index` or
   `--doc-index` is used, enforcing the “package → file → index” hierarchy.
-- Each selected index becomes a one-element range (`N..N+1`) inside `TestArgs`, which
-  is why skipped tests can still be forced to run when explicitly targeted.
+
+The [test filter](../../../crates/moon/src/run/runtest/filter.rs) merges
+consecutive explicit indices for a file in metadata traversal order, even
+across test kinds. For example, `7, 8, 11` produces `7..9` and `11..12`
+in `TestArgs`. Explicit selection overrides `#skip` before ranges are built.
+Name filters and backend support still apply.
 
 ### Benchmarks and skips
 
@@ -394,6 +393,3 @@ Filtering is handled by `TestFilter` (`runtest/filter.rs`). It stores allowed
   checks backend support and counts the outcome once. A marked native panic
   test counts as `skipped` by default and `unsupported` when explicitly selected.
 - The summary omits each of `skipped` and `unsupported` when its count is zero.
-
-By understanding the stages above you can reason about how a specific CLI invocation
-translates to concrete commands and why certain combinations of flags are rejected.

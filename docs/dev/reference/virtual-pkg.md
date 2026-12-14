@@ -1,124 +1,82 @@
-# Virtual Packages
+# Virtual packages
 
-Virtual packages publish an overridable API surface. The build system handles them by recognising virtual contracts early, generating interfaces before compiling any body, validating those bodies against the contracts, and substituting the chosen implementation when linking. The sections below describe that behaviour; the code links at the end of each section show how Moon implements it today.
+Consumers compile against a shared contract. Each executable or test root
+can select a different implementation when Moon plans its link inputs.
 
-## Discovery and metadata
+## Contract selection
 
-During Package Declaration and Package File Set discovery, Moon records
-virtual metadata and existing contract files without selecting an invocation's
-final contract input:
+[Discovery](../../../crates/moonbuild-rupes-recta/src/discover/prepare.rs)
+records an existing `pkg.mbti` for a package declaring `virtual(has_default: ...)`.
+[Package resolution](../../../crates/moonbuild-rupes-recta/src/pkg_solve/solve.rs)
+resolves `virtual(implement: ...)` declarations and each consumer's
+`overrides`. See [package declarations](modules-packages.md#high-level-constructs)
+for the equivalent legacy options. Consumers import the virtual package.
+A separate implementation cannot be imported directly.
 
-- Each `moon.pkg` is parsed.
-- If a package declares `virtual_pkg`, discovery records its existing
-  `pkg.mbti`. An absent declared prebuild output is not recorded as an
-  existing file.
-- Packages with `implement = "<virtual>"` are tagged as implementations of that virtual package.
-- Any package that lists `overrides` gets a consumer-local mapping `<virtual> → <implementation>`.
+When a local contract is required, [`build_parse_mbti`](../../../crates/moonbuild-rupes-recta/src/build_plan/builders.rs)
+plans [package prebuild](prebuild.md) first. The package's `pkg.mbti` must
+exist in the Package File Set or be an output of an action in the current
+plan. A declaration for an inactive action cannot supply a missing contract.
+Lowering records the selected path as an input so n2 can connect it to its
+producer.
 
-When `BuildVirtual` is requested, Build Plan construction first plans package
-prebuild for that package. File Interpretation requires `pkg.mbti` from either
-the Package File Set or the outputs of actual actions in the current
-`PackagePrebuildPlan`. If it is unavailable, Build Plan construction reports
-the missing contract. The contract path is stored with the `BuildVirtual`
-action, and n2 connects a prebuild provider through the matching concrete path
-when applicable.
+## Interface and body compilation
 
-This separation keeps Package File Set discovery independent of
-the selected prebuild actions. A declaration alone cannot make an absent
-contract available when no action will generate it.
+`BuildVirtual` runs `moonc build-interface` on `pkg.mbti` and provides
+`VirtualContractMi`. When the contract imports an ordinary local package,
+check and prove plans require its `CheckMi`. Build, run, test, bench and
+bundle plans require its `BuildMi`. Compiling the contract requires no
+imported `.core` files.
 
-When Moon injects a prebuilt standard library, its virtual contracts are
-external compiler inputs rather than artifacts produced by the current Build
-Plan. An implementation is checked against the virtual package's `.mi` in
-the installed bundle; planning does not create a local `BuildVirtual` action
-for that package. Lowering retains that exact contract as an
-ordinary file input, like the installed interfaces passed through `-i`.
-Building the standard library itself does not inject those artifacts and
-therefore uses the ordinary local virtual-package pipeline. An implementation
-check may produce a local `.impl.mi`, but that file is not part of the
-installed bundle: the installed contract remains the single package interface.
+[Compiler command construction](../../../crates/moonbuild-rupes-recta/src/build_lower/lower_build.rs)
+applies contract validation to source targets.
 
-## Build pipeline
+| Source target | Validation |
+| --- | --- |
+| Default body (`has_default: true`) | Check against its own contract with `-check-mi`. `moonc build-package` adds `-no-mi` to preserve the contract. |
+| Separate implementation | Check against the virtual package's contract with `-check-mi` and `-impl-virtual`. |
 
-The build stage adds three behaviours on top of what regular packages already do:
+Importers always use the contract. A local `.impl.mi` from checking an
+implementation does not replace it. Test targets use the same contract
+without repeating the source target's validation flags.
+[`UserIntent::Test`](../../../crates/moonbuild-rupes-recta/src/intent.rs)
+skips pure virtual packages and separate implementation packages as
+direct test roots. See the
+[compiler command snapshots](../../../crates/moon/tests/test_cases/virtual_pkg/mod.rs).
 
-1. **Compile the interface first.** Build Plan construction chooses the available `.mbti` input after package prebuild planning. Moon compiles that file and pulls in the lifecycle-appropriate `.mi` files of its imports: check interfaces for check/prove planning, and build interfaces for build/run/test/bench/bundle planning. This produces the contract other packages must satisfy; compiling the contract never requires an import's `.core`.
-   See [`gen_build::gen_build_interface_item()`](crates/moonbuild/src/gen/gen_build.rs:98) and [`gen_build::gen_build_interface_command()`](crates/moonbuild/src/gen/gen_build.rs:369).
+Two cases affect interface paths.
 
-2. **Validate the default body (if any).** When `virtual_pkg.has_default` is true, Moon compiles the bundled body right after the interface and checks that the resulting `.core` stays compatible with the interface before exposing it.
-   See [`gen_build::gen_build_command()`](crates/moonbuild/src/gen/gen_build.rs:440).
+- With a prebuilt standard library, the installed contract `.mi` is an
+  external input. Moon tracks the exact file used for imports or validation
+  and skips local `BuildVirtual` for that contract. Building the standard
+  library itself uses the local pipeline.
+- In proof builds, `BuildVirtual` writes the contract under the backend's
+  prove directory. `EmitProof` checks the default body against that contract
+  and writes a separate proof interface alongside the `.mlw` under
+  `_build/verif`. The two outputs must have distinct paths.
 
-3. **Validate concrete implementations.** Packages that implement the virtual are compiled with the same compatibility checks and they reuse the virtual package’s `.mi` instead of emitting another one.
-   See [`gen_build::gen_build_build_item()`](crates/moonbuild/src/gen/gen_build.rs:195).
+## Selecting implementations during planning
 
-As long as interface compilation happens first and every body passes those checks, the dependency graph can treat virtual packages like ordinary ones: their `.mi` artifacts feed downstream builds, and consumers will never see an out-of-date interface.
+[`dfs_link_core_sources`](../../../crates/moonbuild-rupes-recta/src/build_plan/builders.rs)
+looks up overrides on the root target's package. When the traversal reaches
+a virtual package, it selects the override **before** visiting dependencies.
+Without an override it uses the default body. If neither is available,
+planning fails before linking.
 
-Proof builds preserve the same ordering while keeping the two interfaces
-distinct. `BuildVirtual` writes the contract `.mi` under the backend-specific
-prove directory. `EmitProof` checks the default body against that contract and
-writes its proof-aware `.mi` alongside the package's `.mlw` under
-`_build/verif`. These are separate Build Artifacts and must not resolve to the
-same output path.
-
-## Overrides at link time
-
-When linking, any consumer that listed overrides swaps the virtual `.core` out for its chosen implementation. The `.core` list is rewritten just before `moonc link-core` runs so the implementation’s artifact replaces the virtual one while keeping the rest of the dependency set intact.
-
-During traversal this also redirects the walk: once a virtual node is matched with an implementation, Moon descends through the implementation’s own dependency graph instead of the virtual package’s. Each package is still compiled separately—an implementation’s `.core` only contains its own code—so its dependencies appear as their own cores under their usual package paths and are linked exactly as any other dependency would be. The substitution remains local to the consumer that requested it.
-
-If a virtual package ships no default body, the build simply errors: dependency traversal stops with “virtual package … has no implementation” if no override is provided, so the failure happens before any link step runs.
-
-See [`gen_build::replace_virtual_pkg_core_with_impl_pkg_core()`](crates/moonbuild/src/gen/gen_build.rs:270) and [`gen::util::topo_from_node()`](crates/moonbuild/src/gen/util.rs:50).
-
-## Consistency across build, check, and test
-
-The same behaviour repeats in every build mode:
-
-- **Check** mode regenerates interfaces, reruns default validation with `-check-mi`, and enforces `-check-mi/-impl-virtual` for implementations so diagnostics match the normal build.
-  See [`gen_check::gen_check()`](crates/moonbuild/src/gen/gen_check.rs:452).
-
-- **Test** mode builds test drivers on top of the same interface/implementation pipeline, then applies overrides before generating runnable artifacts.
-  See [`gen_runtest::gen_runtest()`](crates/moonbuild/src/gen/gen_runtest.rs:966).
-
-Test-only packages that implement a virtual package go through the same validation: their compiled artifacts are checked against the virtual interface before any test harness links them in, so mismatched implementations fail during the test build stage rather than at runtime. Black-box tests do not re-run that check; they import the already-validated package core instead of recompiling it.
-
-## How virtual packages differ from regular packages
-
-| Capability              | Regular package                                           | Virtual package                                                                  |
-| ----------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Interface emission      | `.mi` comes from `moonc build-package` alongside `.core`. | `moonc build-interface` emits `.mi` before any bodies compile.                   |
-| Default implementation  | Not applicable.                                           | Optional body compiled with `-check-mi pkg.mi -no-mi`.                           |
-| Implementations         | No special handling.                                      | Compiled with `-check-mi virtual.mi -impl-virtual -no-mi`.                       |
-| Overrides               | Imports resolve to the declared package.                  | Consumer rewrites the virtual `.core` to its chosen implementation at link time. |
-| Build/check/test parity | Single pipeline.                                          | Same validation logic repeated for every mode.                                   |
-
-## End-to-end example
-
-The following flow shows a virtual package `foo/virtual_math`, its bundled default, and an overriding implementation `bar/sse_math` used by an application:
+For example, in the [transitive dependency test](../../../crates/moon/tests/test_cases/virtual_pkg_test/mod.rs),
+`main` imports `virtual` directly and through `middle`, and overrides it
+with `impl`. The implementation imports `dep`.
 
 ```mermaid
 flowchart LR
-    scan["discover declarations and existing files"]
-    select["plan prebuild and select mbti input"]
-    iface["build interface<br/>→ virtual_math.mi"]
-    default["build default body<br/>interface-checked core"]
-    impl["build override<br/>interface-checked core"]
-    link["link-core (foo/app)<br/>virtual_math.core → sse_math.core"]
-
-    scan --> select --> iface
-    iface --> default
-    iface --> impl
-    default --> link
-    impl --> link
+    main --> middle
+    main --> virtual
+    middle --> virtual
+    virtual -. selected for main .-> impl
+    impl --> dep
 ```
 
-Command summary:
-
-| Step                    | Command (schematic)                                                             | Purpose                                                               |
-| ----------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Interface               | `moonc build-interface foo/virtual_math/virtual_math.mbti -o …/virtual_math.mi` | Emit the contract used for validation.                                |
-| Default body (optional) | `moonc build-package … -check-mi …/virtual_math.mi -no-mi`                      | Keep the default aligned with the contract.                           |
-| Implementation          | `moonc build-package … -check-mi …/virtual_math.mi -impl-virtual -no-mi`        | Ensure each override matches the same contract.                       |
-| Link                    | `moonc link-core …`                                                             | Substitute the consumer’s chosen `.core` in place of the virtual one. |
-
-Following these behaviours guarantees that every implementation satisfies the same interface and that overrides never leak beyond the package that asked for them.
+The link inputs for `main` include both `dep.core` and `impl.core`, with the
+dependency first. Replacing just the virtual package's filename in a finished
+link command would miss `dep.core`. Planning a separate test root for
+`middle` uses that root's own overrides.
