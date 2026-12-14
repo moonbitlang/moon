@@ -206,22 +206,26 @@ fn parse_syntax_region(
         )
     })?;
     parse_tokens(source, lexer::tokenize_region(source, region)?)
+        .map_err(|error| anyhow::anyhow!("Parsing error: {error}"))
 }
 
 pub(crate) fn parse_tokens(
     source: &str,
     mut tokens: Vec<Token>,
-) -> anyhow::Result<Vec<Located<Declaration>>> {
+) -> Result<Vec<Located<Declaration>>, ParseError> {
     let eof = tokens.pop().expect("tokenize always emits EOF").span;
     let input: Tokens<'_> = tokens.as_slice().map(eof, |t: &Token| (&t.kind, &t.span));
     declarations().parse(input).into_result().map_err(|errors| {
         let err = errors.first().expect("failed parse has a diagnostic");
-        let span = err.span();
-        let loc = span.loc.clone();
-        let error = match err.reason() {
+        let span = err.span().clone();
+        match err.reason() {
             RichReason::Custom(message) => ParseError::InvalidCfg {
                 message: message.clone(),
-                loc,
+                span,
+            },
+            _ if err.found() == Some(&T::Cfg) => ParseError::InvalidCfg {
+                message: cfg::IMPORT_ONLY.into(),
+                span,
             },
             _ => ParseError::UnexpectedToken {
                 spelling: if span.bytes.is_empty() {
@@ -230,10 +234,9 @@ pub(crate) fn parse_tokens(
                     &source[span.bytes.clone()]
                 }
                 .to_owned(),
-                loc,
+                span,
             },
-        };
-        anyhow::anyhow!("Parsing error: {error}")
+        }
     })
 }
 

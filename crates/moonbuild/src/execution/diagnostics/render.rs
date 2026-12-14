@@ -86,6 +86,14 @@ pub fn render_manifest_field_error(
         return writeln!(writer, "{error}");
     };
     let path = error.path.to_string_lossy();
+    // Ariadne omits the empty line after a final newline. Expose it for an EOF label.
+    let with_final_line;
+    let text = if primary.bytes.start == text.len() && text.ends_with('\n') {
+        with_final_line = format!("{text}\n");
+        &with_final_line
+    } else {
+        text
+    };
     SourceReport {
         kind: ReportKind::Error,
         config: ariadne::Config::default()

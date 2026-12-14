@@ -633,10 +633,53 @@ fn invalid_package_warning_values_reach_terminal_and_json() {
 }
 
 #[test]
+fn package_syntax_error_at_eof_after_a_newline() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    std::fs::write(dir.join("moon.pkg"), "warnings = // missing value\r\n").unwrap();
+    moon_cmd(&dir)
+        .args(["check", "--quiet"])
+        .assert()
+        .code(1)
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+[E4192] Error: unexpected token <EOF>
+   ╭─[ [..]/moon.pkg:2:1 ]
+   │
+ 2 │[..]
+   │ │[..]
+   │ ╰─ here
+───╯
+
+"#]]);
+}
+
+#[test]
 fn invalid_package_values_are_check_json_diagnostics() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
+        ("options(import: 42)", "unexpected token import", "1:9-1:15"),
+        (
+            r#"import { "e/pkg" as }"#,
+            "unexpected token }",
+            "1:21-1:22",
+        ),
+        (
+            "warnings = // missing value\r\n",
+            "unexpected token <EOF>",
+            "2:1-2:1",
+        ),
+        (
+            "#cfg(true) options()",
+            "`#cfg` can only be used before an import block",
+            "1:1-1:11",
+        ),
+        (
+            "#cfg() import {}",
+            "`#cfg` requires exactly one cfg expression",
+            "1:1-1:5",
+        ),
         ("// hi\r\n  ?", "unrecognized token", "2:3-2:4"),
         (
             r#"warnings = "猫\q""#,

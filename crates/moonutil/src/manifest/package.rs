@@ -196,7 +196,10 @@ pub(super) fn parse_package_dsl(
             };
             ManifestFieldError::syntax(path, span, error.kind.to_string())
         })?;
-        let declarations = moon_pkg::parse_tokens(&source, tokens)?;
+        let declarations = moon_pkg::parse_tokens(&source, tokens).map_err(|error| {
+            let (message, span) = error.message_and_span();
+            ManifestFieldError::syntax(path, span.clone(), message)
+        })?;
         checks::check_declarations(&declarations, path)?;
         let dsl = moon_pkg::Dsl::from_syntax(&source, declarations)?;
         convert_pkg_dsl_to_package_with_supported_targets_decl(&dsl, &source, path, warnings)

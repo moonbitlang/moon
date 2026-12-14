@@ -60,7 +60,7 @@ fn targets(condition: Located<CfgExpr>) -> Result<Vec<TargetBackend>, ParseError
             let target = TargetBackend::str_to_backend(&name.inner).map_err(|err| {
                 ParseError::InvalidCfg {
                     message: err.to_string(),
-                    loc: name.span.loc,
+                    span: name.span,
                 }
             })?;
             // Expand native to LLVM before combining boolean conditions, just as for source files.
@@ -78,7 +78,7 @@ fn targets(condition: Located<CfgExpr>) -> Result<Vec<TargetBackend>, ParseError
             if op.inner == CfgOp::Not && args.len() != 1 {
                 return Err(ParseError::InvalidCfg {
                     message: "`not` requires exactly one cfg expression".into(),
-                    loc: op.span.loc,
+                    span: op.span,
                 });
             }
             Ok(all
