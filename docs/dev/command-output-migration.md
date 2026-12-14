@@ -113,7 +113,7 @@ Blocks: CO-7
   `cram`, under one stdout lock.
 - Keep the test-only graph dump as an explicit file side effect after successful
   dry-run rendering.
-- Done when Rupes Recta and legacy dry-run output share the Command Result policy without sharing renderer implementation unnecessarily.
+- Done when dry-run previews remain visible on stdout under `--quiet` and User Logs follow the selected log level.
 
 ### CO-6: Move package-manager presentation to the CLI seam
 
@@ -139,7 +139,6 @@ Blocks: CO-8
 - Separate durable build summaries from Progress Displays and Process Passthrough.
 - Migrate durable summaries to `UserLog` and build reports to writer-based Command Results.
 - Keep child stdout/stderr forwarding byte-preserving and keep concurrent progress behind its own renderer seam.
-- Cover both Rupes Recta and the legacy engine in each applicable behavior test.
 - Done when every executor print site is either migrated or documented as passthrough/progress.
 
 ### CO-8: Close the inventory

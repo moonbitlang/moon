@@ -90,7 +90,7 @@ In a broad sense, `moon` subcommands follows this order when executing project-b
    - Select the requested Build Configurations: backend (using module preferences when implicit)
      and the command's effective debug/release profile.
    - Resolve complete package relationships for each requested backend; fail if any fails.
-2. Generate build graph based on the intent of the user [^graph]
+2. Construct the Build Plan and lower it to an Execution Plan
    - Determine the user intent ("build package X to executable", "check package Y", etc.)
    - Prepare compiler options for the selected configuration and consume its backend's
      already-resolved dependency relationship. Do not select the profile again at this stage.
@@ -166,21 +166,10 @@ Implementation-wise:
   with its existing output directory, without selecting a build configuration.
 - Step 4 is handled separately in each individual subcommand.
 
-[^graph]:
-    Unless stated otherwise, "build graph generation" refers to the RR pipeline (`moonbuild-rupes-recta`).
-    The legacy pipeline (`moonbuild`) eagerly determines the packages to build,
-    generates a full Ninja-style command graph for the project
-    and relies on the executor to select the subset of commands to run for a given invocation.
-
-    The legacy pipeline does not model logical build nodes or user intent:
-    it only materializes concrete commands and manually concatenates paths.
-    The "subset of command" is frequently just all commands within the build graph.
-    These limit the ability for it to precisely (or sometimes, correctly) determine the commands to run.
-
 [rr_home]: /crates/moonbuild-rupes-recta/src/lib.rs
 [n2]: https://github.com/moonbitlang/n2
 
-Rupes Recta executions in one target directory share the n2 database at
+Builds in one target directory share the n2 database at
 `<target-dir>/.moon_db`. Target backend, profile, and run mode are represented
 by concrete output paths and build hashes rather than separate database files.
 Both ordinary projects and standalone scripts execute one complete graph per
@@ -621,17 +610,9 @@ Main packages are being tightened relative to ordinary packages:
 This follows the intended model that a main package is an entrypoint, not a
 reusable library package.
 
-Each dependency of a package must either be:
-
-- in the same module as the package itself, or
-- from a (direct) dependency of the containing module of the package.
-
-In particular,
-a package cannot import packages from its module's _transitive dependency_ [^transitive].
-
-[^transitive]:
-    This has been allowed in the legacy pipeline for historical reasons.
-    It's currently a hard error in the RR pipeline.
+An imported package must belong to the importer's module or one of its direct
+dependencies. Package Resolution rejects imports from modules that are only
+transitive dependencies.
 
 The dependency relationship between build targets is captured in
 [the package dependency graph](/crates/moonbuild-rupes-recta/src/pkg_solve/mod.rs).

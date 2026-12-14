@@ -1,62 +1,39 @@
 ---
 name: snapbox-testing
-description: Write and maintain Rust CLI/integration tests with snapbox 0.6+ using command assertions, inline snapshots, and minimal wildcard/redaction patterns. Use when replacing manual `get_output` parsing, stabilizing cross-platform snapshots, or refining existing snapbox assertions.
+description: Write or review snapbox assertions for Rust CLI process tests, including exit status, stdout, stderr, and cross-platform path matching. Use when replacing manual output parsing or narrowing snapshot wildcards.
 ---
 
-# Snapbox Testing
+# Snapbox process assertions
 
-Use this skill to make Rust command-output tests simpler, more stable, and easier to review.
+Use the [testing guide](../../../docs/dev/testing.md#make-the-assertion-explain-the-contract)
+to choose the assertion. Keep Cucumber expectations in the feature file.
 
-## Follow This Workflow
+For `moon` integration tests, [`moon_cmd`](../../../crates/moon/tests/mod.rs)
+configures the test binary, environment, and fixture paths. Check status and
+each relevant stream directly. For example, [this test](../../../crates/moon/tests/test_cases/moon_test/mod.rs)
+checks the count because a driver that skips the test can still exit successfully.
 
-1. Replace manual output plumbing with direct snapbox assertions.
-2. Start from empty inline snapshots (`snapbox::str![""]`) for unstable/unknown output.
-3. Run tests with `SNAPSHOTS=overwrite` to capture real output.
-4. Tighten snapshots by keeping stable text exact and wildcarding only volatile parts.
-5. Re-run tests and clippy.
-
-Use:
-
-```bash
-SNAPSHOTS=overwrite cargo test -p <crate> --test <test-target>
+```rust
+let dir = Fixture::readonly("moon_test");
+moon_cmd(&dir)
+    .args(["-C", "async_test_inline", "test"])
+    .assert()
+    .success()
+    .stdout_eq("Total tests: 1, passed: 1, failed: 0.\n");
 ```
 
-## Prefer These Patterns
+- For errors, use `.failure()` and check the intended stream with
+  `.stderr_eq(...)` or `.stdout_eq(...)`. The
+  [driver diagnostics tests](../../../crates/moon/tests/test_cases/test_driver_diagnostics/mod.rs)
+  cover both rendered and raw errors, including the empty stream.
+- Snapbox normalizes path separators and newlines. Use `[..]` within a line
+  (e.g. `[..]/collision.mbt:2:1`) and `...` on its own line for variable lines.
+  Keep diagnostic text, meaningful path suffixes, and ordering visible.
+- Reuse existing [stack trace redactions](../../../crates/moon-test-util/src/stack_trace.rs)
+  before writing custom normalizers. Split platform expectations only when
+  behavior differs.
 
-- Assert command result directly:
-  - `.assert().success().stdout_eq(...)`
-  - `.assert().failure().stderr_eq(...)`
-- Prefer inline snapshots:
-  - `snapbox::str![[r#"...\n"#]]` for multi-line outputs
-  - string literals for short exact lines
-- Keep assertions local and readable:
-  - inline expected value when used once
-  - avoid temporary `expected_*` bindings unless reused
-
-## Minimize Redaction
-
-- Prefer built-in wildcard filters first:
-  - `[..]` for variable substrings within a line
-  - `...` on its own line for variable trailing frames/lines
-- Keep stable semantics visible:
-  - preserve meaningful suffixes like `/_build/.../main.wasm`
-  - avoid over-redacting fixed tokens (for example, exact error kind/message)
-- Add custom `Redactions` only when wildcard patterns cannot express the instability clearly.
-
-## Cross-Platform Guidance
-
-- Rely on snapbox default path normalization before adding platform-specific `cfg` snapshots.
-- Use one snapshot when separator normalization is sufficient.
-- Add `cfg(windows)`/`cfg(not(windows))` split only for truly semantic OS differences.
-
-## Avoid
-
-- Manual `.get_output().stdout/stderr` + UTF-8 parsing when direct assertions work.
-- Hand-written normalization helpers for paths/stack traces when snapbox patterns can express intent.
-- Broad wildcarding that hides behavior regressions.
-
-## Quick Checklist
-
-- `cargo fmt --all`
-- `cargo test -p <crate> --test <target>`
-- `cargo clippy -p <crate> --tests -- -D warnings`
+Edit plain string literals by hand. For updatable inline snapshots, use
+`snapbox::str!` and follow [Run and review](../../../docs/dev/testing.md#run-and-review).
+Limit `SNAPSHOTS=overwrite` to a filtered test after confirming the intended
+change, inspect the diff, and rerun without the variable.

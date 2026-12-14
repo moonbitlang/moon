@@ -1,9 +1,7 @@
 # Rupes Recta Special Cases
 
-Rupes Recta keeps a growing list of hard-coded behaviors so the new build
-pipeline remains byte-for-byte compatible with the legacy engine. The handlers
-live throughout `crates/moonbuild-rupes-recta`, but this page summarizes the
-important ones and why they exist.
+This page describes the special cases in `crates/moonbuild-rupes-recta`,
+the constraints they address, and when they can be removed.
 
 ## Self coverage
 
