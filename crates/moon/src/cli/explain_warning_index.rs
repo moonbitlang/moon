@@ -38,7 +38,7 @@ Warning name: `{mnemonic}`
     }
 }
 
-// Snapshot generated from `moonc check -warn-help` on 2026-12-11.
+// Snapshot generated from `moonc check -warn-help` on 2026-12-14.
 // Update this file manually when the compiler's warning table changes.
 const WARNING_ENTRIES: &[WarningEntry] = &[
     WarningEntry {
@@ -510,6 +510,11 @@ const WARNING_ENTRIES: &[WarningEntry] = &[
         mnemonic: "pub_struct_all_private",
         description: "Public struct with only private fields.",
         id: 102,
+    },
+    WarningEntry {
+        mnemonic: "based_int_float_literal",
+        description: "Based integer literal overloaded as Float, Double, or Json.",
+        id: 103,
     },
 ];
 
