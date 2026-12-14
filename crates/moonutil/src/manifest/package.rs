@@ -202,13 +202,7 @@ pub(super) fn parse_package_dsl(
         };
         let declarations = moon_pkg::parse_tokens(&source, tokens).map_err(syntax_error)?;
         checks::check_declarations(&declarations, path)?;
-        let dsl =
-            moon_pkg::lower_declarations(&source, declarations).map_err(|error| match error {
-                moon_pkg::ParseError::DuplicateKey { .. } => {
-                    anyhow::anyhow!("Parsing error: {error}")
-                }
-                other => syntax_error(other).into(),
-            })?;
+        let dsl = moon_pkg::lower_declarations(&source, declarations).map_err(syntax_error)?;
         convert_pkg_dsl_to_package_with_supported_targets_decl(&dsl, &source, path, warnings)
     })();
     // Attach the input even on failure: declarations and notices may outlive

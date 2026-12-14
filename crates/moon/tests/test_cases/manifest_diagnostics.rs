@@ -660,6 +660,16 @@ fn invalid_package_values_are_check_json_diagnostics() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
         (
+            r#"options(link: {"js": {}, "js": {}})"#,
+            "duplicate key `js`",
+            "1:26-1:30",
+        ),
+        (
+            "formatter(ignore: [], ignore: [])",
+            "duplicate key `ignore`",
+            "1:23-1:29",
+        ),
+        (
             "max_concurrent_tests = 18446744073709551616",
             "integer literal `18446744073709551616` is out of range",
             "1:24-1:44",
