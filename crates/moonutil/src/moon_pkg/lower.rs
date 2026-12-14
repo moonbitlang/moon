@@ -185,16 +185,10 @@ fn option_locations(source: &str, declaration: &Span, fields: &[Field]) -> Vec<F
         .collect()
 }
 
-impl Dsl {
-    pub(crate) fn from_syntax(
-        source: &str,
-        declarations: Vec<Located<Declaration>>,
-    ) -> anyhow::Result<Self> {
-        manifest(source, declarations).map_err(|error| anyhow::anyhow!("Parsing error: {error}"))
-    }
-}
-
-fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl, ParseError> {
+pub(crate) fn lower_declarations(
+    source: &str,
+    declarations: Vec<Located<Declaration>>,
+) -> Result<Dsl, ParseError> {
     let mut dsl = Dsl::default();
     for declaration in declarations {
         let mut members = Vec::new();

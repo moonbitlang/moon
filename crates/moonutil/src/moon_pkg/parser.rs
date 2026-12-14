@@ -251,7 +251,8 @@ pub(crate) fn parse_region(source: &str, region: std::ops::Range<usize>) -> anyh
     let declarations = parse_syntax_region(source, region.clone())?;
     // Lowering may inspect whitespace after a token. Keep absolute offsets
     // valid while preventing that lookahead from leaving the parsed region.
-    Dsl::from_syntax(&source[..region.end], declarations)
+    super::lower_declarations(&source[..region.end], declarations)
+        .map_err(|error| anyhow::anyhow!("Parsing error: {error}"))
 }
 
 #[test]

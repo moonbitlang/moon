@@ -201,7 +201,13 @@ pub(super) fn parse_package_dsl(
             ManifestFieldError::syntax(path, span.clone(), message)
         })?;
         checks::check_declarations(&declarations, path)?;
-        let dsl = moon_pkg::Dsl::from_syntax(&source, declarations)?;
+        let dsl =
+            moon_pkg::lower_declarations(&source, declarations).map_err(|error| match error {
+                moon_pkg::ParseError::InvalidCfg { message, span } => {
+                    ManifestFieldError::syntax(path, span, message).into()
+                }
+                other => anyhow::anyhow!("Parsing error: {other}"),
+            })?;
         convert_pkg_dsl_to_package_with_supported_targets_decl(&dsl, &source, path, warnings)
     })();
     // Attach the input even on failure: declarations and notices may outlive

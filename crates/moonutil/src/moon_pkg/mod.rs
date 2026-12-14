@@ -23,5 +23,6 @@ mod parser;
 mod syntax;
 pub use lexer::*;
 pub use lower::ParseError;
+pub(crate) use lower::lower_declarations;
 pub use parser::*;
 pub use syntax::*;
