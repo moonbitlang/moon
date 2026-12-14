@@ -286,7 +286,8 @@ Optimization can discard local variable names even with `--no-strip`.
 An explicit `-wide-arithmetic` in the module or package link flags bypasses
 this action because the shipped Binaryen 125 cannot decode those instructions.
 
-With `--output-wat`, `PrintWat` disassembles the final binary into
+When preparing compiler options, Moon warns once per process if `--output-wat`
+is set. For compatibility, `PrintWat` still disassembles the final binary into
 `{artifact}.wat` using `moon tool print-wat`. The binary path, linker choice,
 symbol settings, and optimization are identical for binary and text builds.
 This applies to both debug and release. The CLI reports the requested WAT path.

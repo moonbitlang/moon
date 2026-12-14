@@ -19,7 +19,17 @@ MOON_WASM_NEW_ALLOCATOR=1 moon build --target wasm
 以及优化后仍然存在的函数的名称。函数内联可能减少调用栈中的帧数。
 对于显式指定 `-wide-arithmetic` 的构建，随工具链分发的优化器暂时无法读取这类指令，Moon 会直接使用链接结果。
 
-在 `--target wasm` 下，加上 `--output-wat` 会将最终的 `.wasm` 反汇编为同目录下的 `.wat`。
+`wasm` 和 `wasm-gc` 后端均已弃用 `--output-wat`。请在构建时去掉该选项，
+再用 `wasm-tools print` 反汇编生成的二进制文件。
+
+```sh
+wasm-tools print main.wasm -o main.wat
+```
+
+在 `--target wasm-gc` 下，`--output-wat` 仍由编译器直接生成 WAT。
+反汇编无法还原 `source_pos` 等仅存在于编译器文本输出中的注释。
+
+在 `--target wasm` 下，`--output-wat` 仍会将最终的 `.wasm` 反汇编为同目录下的 `.wat`。
 debug、release 和分包编译都从同一次链接生成这两个文件。
 `moon build` 报告请求的 `.wat` 路径。使用同一选项时，
 `moon run`、`moon test` 和 `moon bench` 会执行二进制并额外生成 WAT。
