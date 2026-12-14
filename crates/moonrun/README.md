@@ -2,8 +2,8 @@
 
 # moonrun
 
-Moonrun is the WebAssembly runtime for MoonBit. CI and shipping builds use
-MoonBit's trimmed V8. Local Cargo builds default to upstream V8.
+Moonrun is the WebAssembly runtime for MoonBit. Local Cargo builds, CI, and
+releases default to upstream V8.
 
 ## Platform Support
 
@@ -20,10 +20,10 @@ from the workspace root.
 | Implementation | Command |
 | --- | --- |
 | Upstream V8 | `cargo build --locked -p moonrun` |
-| Trimmed V8 (shipping) | Set the two environment variables below, then run `cargo build --locked --target-dir target/v8-trimmed -p moonrun`. |
+| Trimmed V8 | Set the two environment variables below, then run `cargo build --locked --target-dir target/v8-trimmed -p moonrun`. |
 | Wasmtime | `cargo build --locked -p moonrun --no-default-features --features wasmtime` |
 
-To reproduce the shipping build, download your target's compressed library,
+To use trimmed V8, download your target's compressed library,
 `src_binding_release_<target>.rs`, and `SHA256SUMS` from the
 [Moonrun V8 release](https://github.com/moonbitlang/v8-custom-builds/releases/tag/v137.3.0-moonbit.1).
 Verify the library and bindings against the checksums. Set `RUSTY_V8_ARCHIVE`

@@ -22,7 +22,7 @@ inputs:
   variant:
     description: V8 distribution (upstream or trimmed).
     required: false
-    default: trimmed
+    default: upstream
   target:
     description: Rust target triple; defaults to the active compiler's host.
     required: false
