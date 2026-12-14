@@ -241,6 +241,24 @@ fn test_moon_check_complete_json_success() {
 }
 
 #[test]
+fn check_json_captures_output_wat_deprecation() {
+    let dir = TestDir::new("output_format");
+    let report = parse_complete_json(
+        moon_cmd(&dir)
+            .args(["check", "--json", "--output-wat"])
+            .assert()
+            .success(),
+    );
+    // A deprecated CLI flag is a Moon message, separate from compiler diagnostics.
+    assert_eq!(report["summary"]["moon_warnings"], 1);
+    assert_eq!(report["summary"]["diagnostic_warnings"], 0);
+    assert_eq!(
+        report["messages"][0]["message"],
+        "`--output-wat` is deprecated. Use `wasm-tools print` on the generated .wasm file instead."
+    );
+}
+
+#[test]
 fn test_moon_check_complete_json_flushes_trace_on_success() {
     let dir = TestDir::new("warns/deny_warn");
     let report = parse_complete_json(

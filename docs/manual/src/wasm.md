@@ -23,7 +23,17 @@ inline functions and remove stack frames. Builds that explicitly request
 `-wide-arithmetic` use the linker output because the bundled optimizer cannot
 read those instructions.
 
-For `--target wasm`, add `--output-wat` to disassemble the final `.wasm`
+The `--output-wat` flag is deprecated for both `wasm` and `wasm-gc`. Build
+without it, then use `wasm-tools print` to disassemble the resulting binary.
+
+```sh
+wasm-tools print main.wasm -o main.wat
+```
+
+With `--target wasm-gc`, `--output-wat` still requests text directly from the
+compiler. Disassembly cannot recover compiler-only comments such as `source_pos`.
+
+With `--target wasm`, `--output-wat` still disassembles the final `.wasm`
 into a sibling `.wat` file. Both files come from the same link in debug and
 release builds, including under separate compilation.
 `moon build` reports the requested `.wat` path. With the same flag,

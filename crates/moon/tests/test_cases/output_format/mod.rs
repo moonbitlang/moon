@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn output_wat_warns_once_per_invocation() {
+    let dir = Fixture::readonly("output_format");
+    // Both backends plan WAT output, but the user supplied the flag only once.
+    moon_cmd(&dir)
+        .args(["build", "--target", "wasm,wasm-gc", "--output-wat", "--dry-run"])
+        .assert()
+        .success()
+        .stderr_eq("Warning: `--output-wat` is deprecated. Use `wasm-tools print` on the generated .wasm file instead.\n");
+}
+
+#[test]
 fn test_output_format() {
     let dir = TestDir::new("output_format");
 
@@ -40,7 +51,8 @@ fn test_output_format() {
         .current_dir(&dir)
         .args(["build", "-q", "--output-wat"])
         .assert()
-        .success();
+        .success()
+        .stderr_eq("");
     assert!(
         dir.join(format!(
             "_build/{}/debug/build/main/main.wat",

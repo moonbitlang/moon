@@ -69,8 +69,7 @@ pub(super) struct BuildFlags {
     #[clap(long)]
     pub sort_input: bool,
 
-    /// Output WebAssembly text (the wasm target also keeps the binary)
-    // TODO: we need a more general name, like `--emit-asm` or even `--emit={binary,asm}`
+    /// [Deprecated] Output WebAssembly text. Use `wasm-tools print` on the generated .wasm file instead
     #[clap(long)]
     pub output_wat: bool,
 
@@ -165,6 +164,16 @@ impl BuildFlags {
                 &resolved_project.pkg_dirs,
                 &mut std::fs::File::create(target_dir.join(file_name))?,
             )?;
+        }
+
+        if self.output_wat {
+            // One CLI process can configure multiple targets or rebuild in watch mode.
+            static WARN_OUTPUT_WAT: std::sync::Once = std::sync::Once::new();
+            WARN_OUTPUT_WAT.call_once(|| {
+                user_log.warn(
+                    "`--output-wat` is deprecated. Use `wasm-tools print` on the generated .wasm file instead.",
+                );
+            });
         }
 
         // TODO: remove this once LLVM backend is well supported
