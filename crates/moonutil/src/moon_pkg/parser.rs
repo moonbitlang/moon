@@ -205,7 +205,13 @@ fn parse_syntax_region(
             source.len()
         )
     })?;
-    let mut tokens = lexer::tokenize_region(source, region)?;
+    parse_tokens(source, lexer::tokenize_region(source, region)?)
+}
+
+pub(crate) fn parse_tokens(
+    source: &str,
+    mut tokens: Vec<Token>,
+) -> anyhow::Result<Vec<Located<Declaration>>> {
     let eof = tokens.pop().expect("tokenize always emits EOF").span;
     let input: Tokens<'_> = tokens.as_slice().map(eof, |t: &Token| (&t.kind, &t.span));
     declarations().parse(input).into_result().map_err(|errors| {

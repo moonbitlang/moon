@@ -637,6 +637,17 @@ fn invalid_package_values_are_check_json_diagnostics() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     for (source, message, loc) in [
+        ("// hi\r\n  ?", "unrecognized token", "2:3-2:4"),
+        (
+            r#"warnings = "猫\q""#,
+            "cannot decode string escape",
+            "1:14-1:16",
+        ),
+        (
+            r#"warnings = "abc"#,
+            "unterminated string literal",
+            "1:16-1:16",
+        ),
         (
             r#"options(rule: [{"name": "copy", "command": "a"}, {"name": "copy", "command": "b"}])"#,
             "Duplicate rule name `copy`",
