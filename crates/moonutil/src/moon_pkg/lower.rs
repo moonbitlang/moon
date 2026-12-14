@@ -20,50 +20,41 @@ use super::{
     cfg,
     syntax::{Declaration, Dsl, Expr, Field, FieldLocation, ImportSpans, Located},
 };
-use crate::source::{Loc, Span};
+use crate::source::Span;
 use serde_json_lenient::{Map, Number, Value, json};
 
 #[derive(Debug)]
 pub enum ParseError {
-    UnexpectedToken { spelling: String, loc: Loc },
-    IntegerOutOfRange { literal: String, loc: Loc },
-    DuplicateKey { key: String, loc: Loc },
-    InvalidCfg { message: String, loc: Loc },
+    UnexpectedToken { spelling: String, span: Span },
+    IntegerOutOfRange { literal: String, span: Span },
+    DuplicateKey { key: String, span: Span },
+    InvalidCfg { message: String, span: Span },
+}
+
+impl ParseError {
+    pub(crate) fn message_and_span(&self) -> (String, &Span) {
+        match self {
+            Self::DuplicateKey { key, span } => (format!("duplicate key `{key}`"), span),
+            Self::InvalidCfg { message, span } => (message.clone(), span),
+            Self::UnexpectedToken { spelling, span } => {
+                (format!("unexpected token {spelling}"), span)
+            }
+            Self::IntegerOutOfRange { literal, span } => {
+                (format!("integer literal `{literal}` is out of range"), span)
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ParseError::DuplicateKey { key, loc } => write!(
-                f,
-                "duplicate key `{key}` at line {}, column {}",
-                loc.start.line, loc.start.column
-            ),
-            ParseError::InvalidCfg { message, loc } => write!(
-                f,
-                "{message} at line {}, column {}",
-                loc.start.line, loc.start.column
-            ),
-            ParseError::UnexpectedToken { spelling, loc } => {
-                if spelling == "#cfg" {
-                    f.write_str(cfg::IMPORT_ONLY)?;
-                } else {
-                    write!(f, "unexpected token {spelling}")?;
-                }
-                write!(
-                    f,
-                    " at line {}, column {}",
-                    loc.start.line, loc.start.column
-                )
-            }
-            ParseError::IntegerOutOfRange { literal, loc } => {
-                write!(
-                    f,
-                    "integer literal `{literal}` is out of range at line {}, column {}",
-                    loc.start.line, loc.start.column
-                )
-            }
-        }
+        let (message, span) = self.message_and_span();
+        let start = span.loc.start;
+        write!(
+            f,
+            "{message} at line {}, column {}",
+            start.line, start.column
+        )
     }
 }
 
@@ -78,7 +69,7 @@ fn value(expr: Located<Expr>) -> Result<Value, ParseError> {
                 .or_else(|_| literal.parse::<u64>().map(Number::from))
                 .map_err(|_| ParseError::IntegerOutOfRange {
                     literal,
-                    loc: expr.span.loc,
+                    span: expr.span,
                 })?,
         ),
         Expr::Array(items) => Value::Array(items.into_iter().map(value).collect::<Result<_, _>>()?),
@@ -96,7 +87,7 @@ fn object(fields: Vec<Field>) -> Result<Value, ParseError> {
         if result.insert(key.inner.clone(), val).is_some() {
             return Err(ParseError::DuplicateKey {
                 key: key.inner,
-                loc: key.span.loc,
+                span: key.span,
             });
         }
     }
@@ -194,16 +185,10 @@ fn option_locations(source: &str, declaration: &Span, fields: &[Field]) -> Vec<F
         .collect()
 }
 
-impl Dsl {
-    pub(crate) fn from_syntax(
-        source: &str,
-        declarations: Vec<Located<Declaration>>,
-    ) -> anyhow::Result<Self> {
-        manifest(source, declarations).map_err(|error| anyhow::anyhow!("Parsing error: {error}"))
-    }
-}
-
-fn manifest(source: &str, declarations: Vec<Located<Declaration>>) -> Result<Dsl, ParseError> {
+pub(crate) fn lower_declarations(
+    source: &str,
+    declarations: Vec<Located<Declaration>>,
+) -> Result<Dsl, ParseError> {
     let mut dsl = Dsl::default();
     for declaration in declarations {
         let mut members = Vec::new();

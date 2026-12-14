@@ -21,6 +21,8 @@ Manifest DSL lexer and parser diagnostics use one-based lines and columns. Colum
 count Unicode scalar values. The lexer records both endpoints of each token in
 UTF-8 bytes and in line/column coordinates. Both ranges include the quotes and
 escape spelling of a string literal. EOF follows trailing whitespace and comments.
+In `moon.pkg`, syntax errors produce E4192 at the offending span, which can
+be empty at EOF.
 The syntax tree retains these spans for declarations, field keys, nested values,
 import items, and `#cfg` expressions. Manifest decoding projects the tree into
 ordered entries. This projection retains the spans of top-level declaration

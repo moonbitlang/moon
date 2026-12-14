@@ -76,6 +76,7 @@ pub struct ManifestFieldError {
 
 #[derive(Debug, Clone)]
 pub enum ManifestFieldLabel {
+    Syntax,
     Key(String),
     Value(String),
     ImportPath(String),
@@ -86,6 +87,7 @@ pub enum ManifestFieldLabel {
 impl ManifestFieldLabel {
     pub fn name(&self) -> &str {
         match self {
+            Self::Syntax => "syntax",
             Self::Key(name)
             | Self::Value(name)
             | Self::ImportPath(name)
@@ -98,6 +100,7 @@ impl ManifestFieldLabel {
 impl fmt::Display for ManifestFieldLabel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Syntax => f.write_str("here"),
             Self::Key(name) => write!(f, "`{name}` declared here"),
             Self::Value(name) => write!(f, "value of `{name}`"),
             Self::ImportPath(_) => f.write_str("package imported here"),

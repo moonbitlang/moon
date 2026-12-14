@@ -189,9 +189,20 @@ pub(super) fn parse_package_dsl(
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let first_warning = warnings.len();
     let result = (|| {
-        let declarations = moon_pkg::parse_syntax(&source)?;
+        let tokens = moon_pkg::tokenize(&source).map_err(|error| {
+            let span = crate::source::Span {
+                bytes: error.bytes,
+                loc: error.loc,
+            };
+            ManifestFieldError::syntax(path, span, error.kind.to_string())
+        })?;
+        let syntax_error = |error: moon_pkg::ParseError| {
+            let (message, span) = error.message_and_span();
+            ManifestFieldError::syntax(path, span.clone(), message)
+        };
+        let declarations = moon_pkg::parse_tokens(&source, tokens).map_err(syntax_error)?;
         checks::check_declarations(&declarations, path)?;
-        let dsl = moon_pkg::Dsl::from_syntax(&source, declarations)?;
+        let dsl = moon_pkg::lower_declarations(&source, declarations).map_err(syntax_error)?;
         convert_pkg_dsl_to_package_with_supported_targets_decl(&dsl, &source, path, warnings)
     })();
     // Attach the input even on failure: declarations and notices may outlive
@@ -631,6 +642,16 @@ impl ManifestOptions {
 }
 
 impl ManifestFieldError {
+    fn syntax(path: &Path, span: crate::source::Span, message: String) -> Self {
+        Self {
+            error_code: crate::diagnostic::INVALID_MOON_PKG_CONFIG,
+            message,
+            path: path.into(),
+            source_text: None,
+            declarations: vec![(super::ManifestFieldLabel::Syntax, span)],
+        }
+    }
+
     fn pkgtype_conflict(
         kind: PackageKind,
         flag: &str,
