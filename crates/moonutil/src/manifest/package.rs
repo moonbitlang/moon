@@ -196,17 +196,18 @@ pub(super) fn parse_package_dsl(
             };
             ManifestFieldError::syntax(path, span, error.kind.to_string())
         })?;
-        let declarations = moon_pkg::parse_tokens(&source, tokens).map_err(|error| {
+        let syntax_error = |error: moon_pkg::ParseError| {
             let (message, span) = error.message_and_span();
             ManifestFieldError::syntax(path, span.clone(), message)
-        })?;
+        };
+        let declarations = moon_pkg::parse_tokens(&source, tokens).map_err(syntax_error)?;
         checks::check_declarations(&declarations, path)?;
         let dsl =
             moon_pkg::lower_declarations(&source, declarations).map_err(|error| match error {
-                moon_pkg::ParseError::InvalidCfg { message, span } => {
-                    ManifestFieldError::syntax(path, span, message).into()
+                moon_pkg::ParseError::DuplicateKey { .. } => {
+                    anyhow::anyhow!("Parsing error: {error}")
                 }
-                other => anyhow::anyhow!("Parsing error: {other}"),
+                other => syntax_error(other).into(),
             })?;
         convert_pkg_dsl_to_package_with_supported_targets_decl(&dsl, &source, path, warnings)
     })();
