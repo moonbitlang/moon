@@ -39,11 +39,13 @@ use crate::cli::target::SurfaceTarget;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::cli::UniversalFlags;
 use anyhow::Context;
 use mooncake::cli::AutoSyncFlags;
 use moonutil::command_output::CommandOutput;
+use moonutil::source::SourceText;
 use tracing::instrument;
 
 use super::BuildFlags;
@@ -274,7 +276,7 @@ fn plan_collected_fixes(collected: &CollectedCheck) -> FixPlan {
         {
             return None;
         }
-        manifests.insert(path.as_path(), original.as_str());
+        manifests.insert(path.as_path(), original);
         Some((FixOrigin::Manifest, &record.diagnostic))
     });
     for (origin, diagnostic) in collected
@@ -296,13 +298,13 @@ fn plan_collected_fixes(collected: &CollectedCheck) -> FixPlan {
     }
     let mut plan = plan_fixes(&proposals, &collected.editable_sources, |path| {
         let text = std::fs::read_to_string(path)?;
-        if manifests
-            .get(path)
-            .is_some_and(|original| *original != text)
-        {
+        let Some(original) = manifests.get(path) else {
+            return Ok(SourceText::shared(text));
+        };
+        if original.as_str() != text {
             return Err(std::io::Error::other("manifest changed since discovery"));
         }
-        Ok(text)
+        Ok(Arc::clone(original))
     });
     plan.skipped
         .extend(symlink_fixes.into_iter().map(|fix| SkippedFix {
@@ -329,7 +331,7 @@ fn write_changes(plan: &FixPlan, user_log: &moonutil::user_log::UserLog) -> Writ
             if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
                 return Err(std::io::Error::other("source file is a symlink"));
             }
-            if std::fs::read_to_string(path)? != change.original {
+            if std::fs::read_to_string(path)? != change.original.as_str() {
                 return Err(std::io::Error::other("source changed during the check"));
             }
             // Opening without truncation checks write access before staging;
@@ -351,7 +353,7 @@ fn write_changes(plan: &FixPlan, user_log: &moonutil::user_log::UserLog) -> Writ
             staged.as_file().set_permissions(permissions)?;
             staged.as_file().sync_all()?;
             if std::fs::symlink_metadata(path)?.file_type().is_symlink()
-                || std::fs::read_to_string(path)? != change.original
+                || std::fs::read_to_string(path)? != change.original.as_str()
             {
                 return Err(std::io::Error::other("source changed during the check"));
             }
@@ -395,7 +397,7 @@ fn write_applied(
 fn write_diff(writer: &mut dyn Write, plan: &FixPlan, base: &Path) -> std::io::Result<()> {
     for (path, change) in &plan.changes {
         let name = display_path(path, base);
-        let diff = similar::TextDiff::from_lines(&change.original, &change.fixed);
+        let diff = similar::TextDiff::from_lines(change.original.as_str(), change.fixed.as_str());
         write!(
             writer,
             "{}",

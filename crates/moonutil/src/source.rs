@@ -70,10 +70,20 @@ impl SourceText {
         &self.text
     }
 
+    fn index(&self) -> &LineIndex {
+        self.lines.get_or_init(|| LineIndex::new(&self.text))
+    }
+
     pub fn loc(&self, span: &Span) -> Loc {
-        self.lines
-            .get_or_init(|| LineIndex::new(&self.text))
-            .loc(&self.text, span)
+        self.index().loc(&self.text, span)
+    }
+
+    /// Resolve an external range, rejecting invalid positions and reversed edits.
+    pub fn span(&self, loc: Loc) -> Option<Span> {
+        let index = self.index();
+        let start = index.offset(&self.text, loc.start)?;
+        let end = index.offset(&self.text, loc.end)?;
+        (start <= end).then_some(Span { bytes: start..end })
     }
 }
 
@@ -113,6 +123,26 @@ impl LineIndex {
         };
         position(span.bytes.start)..position(span.bytes.end)
     }
+
+    fn offset(&self, text: &str, pos: Pos) -> Option<usize> {
+        let line = pos.line.checked_sub(1)?;
+        let start = *self.starts.get(line)?;
+        // A position may sit just past the last character, never inside CRLF.
+        let content = match self.starts.get(line + 1) {
+            Some(&next) => {
+                let content = &text[start..next - 1];
+                content.strip_suffix('\r').unwrap_or(content)
+            }
+            None => &text[start..],
+        };
+        let column = pos.column.checked_sub(1)?;
+        let offset = content
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([content.len()])
+            .nth(column)?;
+        Some(start + offset)
+    }
 }
 
 /// A source file and, when known, a range within the text that was parsed.
@@ -146,4 +176,22 @@ fn retained_input_builds_one_index_only_when_asked_for_positions() {
     assert_eq!(other.loc(&eof), end..end);
     assert_eq!(starts, other.lines.get().unwrap().starts.as_ptr());
     assert_eq!(source, SourceText::shared(text));
+}
+
+#[test]
+fn source_ranges_round_trip_at_every_valid_position() {
+    for text in ["", "😀\ré", "前😀\r\n\té\n\n"] {
+        let source = SourceText::shared(text);
+        for offset in text.char_indices().map(|(i, _)| i).chain([text.len()]) {
+            let span = Span {
+                bytes: offset..text.len(),
+            };
+            let loc = source.loc(&span);
+            if text[..offset].ends_with('\r') && text[offset..].starts_with('\n') {
+                assert_eq!(source.span(loc), None);
+            } else {
+                assert_eq!(source.span(loc), Some(span));
+            }
+        }
+    }
 }

@@ -17,6 +17,7 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use super::*;
+use crate::cli::check::CollectedManifestDiagnostic;
 use driver::FileChange;
 use moonutil::user_log::UserLog;
 
@@ -35,13 +36,49 @@ fn file_change(path: &Path, original: &str, fixed: &str) -> FixPlan {
         changes: BTreeMap::from([(
             path.to_owned(),
             FileChange {
-                original: original.to_owned(),
+                original: SourceText::shared(original),
                 fixed: fixed.to_owned(),
                 fixes: vec![],
             },
         )]),
         skipped: vec![],
     }
+}
+
+#[test]
+fn manifest_fixes_reuse_the_checked_input_only_while_the_whole_file_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moon.pkg");
+    let original = SourceText::shared("options(link: false)\n");
+    let collected = CollectedCheck {
+        manifest_diagnostics: vec![CollectedManifestDiagnostic {
+            diagnostic: moonbuild::execution::JsonBuildDiagnostic {
+                target_backend: None,
+                value: serde_json::json!({"fixes": [{
+                    "title": "Remove redundant link",
+                    "edits": [{"path": path, "loc": "1:1-1:21",
+                               "expect": "options(link: false)", "new_text": ""}]
+                }]}),
+            },
+            original: Some((path.clone(), Arc::clone(&original))),
+        }],
+        editable_sources: BTreeMap::from([(path.clone(), BTreeSet::from([FixOrigin::Manifest]))]),
+        diagnostics: vec![],
+        execution_failed: false,
+    };
+
+    std::fs::write(&path, original.as_str()).unwrap();
+    let plan = plan_collected_fixes(&collected);
+    assert!(Arc::ptr_eq(&plan.changes[&path].original, &original));
+    // The edit still matches, but its justification may have changed.
+    std::fs::write(
+        &path,
+        "options(link: false)\npkgtype(kind: \"executable\")\n",
+    )
+    .unwrap();
+    let plan = plan_collected_fixes(&collected);
+    assert!(plan.changes.is_empty());
+    assert_eq!(plan.skipped[0].reason, SkipReason::Unreadable);
 }
 
 #[test]

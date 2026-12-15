@@ -129,6 +129,11 @@ fn fix_preserves_package_kind_and_surrounding_manifest_text() {
             "// 猫\r\noptions(\"é\": true, link: true, \"末\": true)\r\n",
             "pkgtype(kind: \"foreign_library\")\r\n// 猫\r\noptions(\"é\": true, \"末\": true)\r\n",
         ),
+        // Both fixes use coordinates in the same original CRLF input.
+        (
+            "// 😀\r\noptions(\r\n  is_main: false, warn_list: \"\",\r\n  link: false, proof_enabled: false,\r\n)\r\n",
+            "// 😀\r\noptions(\r\n  warn_list: \"\",\r\n  proof_enabled: false,\r\n)\r\n",
+        ),
         ("options(is_main: false); // keep\r\n", " // keep\r\n"),
         (
             "pkgtype(kind: \"library\")\noptions(\"is-main\": false, \"future\": true)\n",
