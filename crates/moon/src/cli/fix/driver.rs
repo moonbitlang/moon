@@ -22,7 +22,8 @@
 //! proposes them. Every check happens here, and a fix whose check fails is
 //! skipped as a whole, never partly applied:
 //!
-//! 1. every edit is within one line and its range matches `expect` byte for byte;
+//! 1. every edit covers a valid range matching `expect` byte for byte,
+//!    including any line endings;
 //! 2. no two identifier characters become adjacent that were not, checked per
 //!    edit and, for edits of one fix that touch, on their combined result,
 //!    except when every such edit is `inside_literal`;
@@ -43,7 +44,7 @@
 //!
 //! The edit format comes from `lib/xml/computil/diagnostic_fix.mli` in moonc.
 
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -102,7 +103,7 @@ pub(crate) enum SkipReason {
     NoEdits,
     /// moonc's positions are unreliable in an edited file.
     UnreliablePositions,
-    /// An edit location is malformed, spans lines, or lies outside its line.
+    /// An edit location is malformed, reversed, or out of bounds.
     BadLocation,
     /// An edit range does not read its `expect` text.
     ExpectMismatch,
@@ -135,7 +136,7 @@ impl std::fmt::Display for SkipReason {
             SkipReason::UnreliablePositions => {
                 "the file has a line break other than LF or CRLF, or a line too long"
             }
-            SkipReason::BadLocation => "an edit location is not within one line",
+            SkipReason::BadLocation => "an edit location is invalid or out of bounds",
             SkipReason::ExpectMismatch => "the file does not read as the fix expects",
             SkipReason::JoinsTokens => "the fix would join two tokens",
             SkipReason::NameNotFresh => "a name the fix introduces is already used",
@@ -285,12 +286,12 @@ fn agreed<K: Ord>(
 /// File contents read once each, and whether moonc's positions hold in them.
 #[derive(Default)]
 struct Sources {
-    files: BTreeMap<PathBuf, Option<Source>>,
+    files: BTreeMap<PathBuf, Result<Source, SkipReason>>,
 }
 
 struct Source {
     text: String,
-    reliable: bool,
+    line_starts: Vec<usize>,
 }
 
 impl Sources {
@@ -299,14 +300,11 @@ impl Sources {
         path: &Path,
         read: &mut impl FnMut(&Path) -> std::io::Result<String>,
     ) -> Result<&Source, SkipReason> {
-        let source = match self.files.entry(path.to_owned()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(read(path).ok().map(|text| Source {
-                reliable: positions_reliable(&text),
-                text,
-            })),
-        };
-        source.as_ref().ok_or(SkipReason::Unreadable)
+        self.files
+            .entry(path.to_owned())
+            .or_insert_with(|| Source::new(read(path).map_err(|_| SkipReason::Unreadable)?))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     /// The text of a file that an earlier `get` read.
@@ -318,16 +316,52 @@ impl Sources {
     }
 }
 
-/// Whether moonc counts lines and columns of `text` as this driver does.
-fn positions_reliable(text: &str) -> bool {
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        let lone_cr = c == '\r' && chars.peek() != Some(&'\n');
-        if lone_cr || c == '\u{2028}' || c == '\u{2029}' {
-            return false;
+impl Source {
+    /// Index the original bytes while checking that moonc's positions are reliable.
+    fn new(text: String) -> Result<Self, SkipReason> {
+        let mut line_starts = vec![0];
+        let mut length = 0;
+        for (offset, c) in text.char_indices() {
+            if c == '\n' {
+                line_starts.push(offset + 1);
+                length = 0;
+                continue;
+            }
+            length += 1;
+            let lone_cr = c == '\r' && !text[offset..].starts_with("\r\n");
+            if lone_cr || matches!(c, '\u{2028}' | '\u{2029}') || length >= 65535 {
+                return Err(SkipReason::UnreliablePositions);
+            }
         }
+        Ok(Self { text, line_starts })
     }
-    text.split('\n').all(|line| line.chars().count() < 65535)
+
+    /// Columns count Unicode scalars. A range can end just past the last
+    /// character of a line, but cannot split a CRLF pair.
+    fn byte_offset(&self, position: &str) -> Option<usize> {
+        let zero_based = |s: &str| {
+            if !s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            s.parse::<usize>().ok()?.checked_sub(1)
+        };
+        let (line, column) = position.split_once(':')?;
+        let start = *self.line_starts.get(zero_based(line)?)?;
+        let line = self.text[start..].split(['\r', '\n']).next()?;
+        let offset = line
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([line.len()])
+            .nth(zero_based(column)?)?;
+        Some(start + offset)
+    }
+
+    fn edit_range(&self, loc: &str) -> Option<(usize, usize)> {
+        let (start, end) = loc.split_once('-')?;
+        let start = self.byte_offset(start)?;
+        let end = self.byte_offset(end)?;
+        (start <= end).then_some((start, end))
+    }
 }
 
 /// An edit that passed its checks, as a byte range of its file.
@@ -374,56 +408,17 @@ fn conflicts_with_selected(
         if !taken.iter().any(|y| y.end == x.start || x.end == y.start) {
             continue;
         }
-        // The edits around `x` that touch it, directly or through each other,
-        // are applied as one replacement: check that replacement.
-        let mut run: Vec<&ResolvedEdit> = taken
+        // A touching group can include edits from several selected fixes.
+        let mut run: Vec<_> = taken
             .iter()
             .chain(edits.iter().filter(|e| e.path == x.path))
             .collect();
-        run.sort_by_key(|e| (e.start, e.end));
-        let mut group: Option<(usize, usize, String, bool)> = None;
-        for e in run {
-            match &mut group {
-                Some((_, end, new_text, literal)) if e.start == *end => {
-                    *end = e.end;
-                    new_text.push_str(&e.new_text);
-                    *literal &= e.inside_literal;
-                }
-                Some((start, end, _, _)) if *start <= x.start && x.end <= *end => break,
-                _ => group = Some((e.start, e.end, e.new_text.clone(), e.inside_literal)),
-            }
-        }
-        let (start, end, new_text, literal) = group.expect("`x` is in the run");
-        let text = sources.text(&x.path);
-        let before = text[..start].chars().next_back();
-        let after = text[end..].chars().next();
-        let old = &text[start..end];
-        if !literal
-            && joins_around(
-                before,
-                old.chars().next(),
-                old.chars().next_back(),
-                after,
-                &new_text,
-            )
-        {
+        run.sort_by_key(|e| e.start);
+        if check_touching_edits(run.into_iter(), sources).is_err() {
             return true;
         }
     }
     false
-}
-
-/// An edit located in its line, for the checks that look at the line.
-struct LineEdit<'a> {
-    path: &'a Path,
-    line: usize,
-    /// The code points of the line, including a CR before its LF.
-    chars: Vec<char>,
-    /// Code point range in `chars`.
-    start: usize,
-    end: usize,
-    new_text: String,
-    inside_literal: bool,
 }
 
 /// Checks the edits of `fix` against their files and returns them as byte
@@ -436,42 +431,25 @@ fn resolve(
     if fix.edits.is_empty() {
         return Err(SkipReason::NoEdits);
     }
-    let mut located = Vec::with_capacity(fix.edits.len());
     let mut resolved = Vec::with_capacity(fix.edits.len());
     for edit in &fix.edits {
         let source = sources.get(&edit.path, read)?;
-        if !source.reliable {
-            return Err(SkipReason::UnreliablePositions);
-        }
         let text = source.text.as_str();
-        let (line, c1, line2, c2) = parse_loc(&edit.loc).ok_or(SkipReason::BadLocation)?;
-        if line != line2 || line < 1 {
-            return Err(SkipReason::BadLocation);
-        }
-        let (line_start, line_text) = text
-            .split('\n')
-            .scan(0, |offset, line| {
-                let start = *offset;
-                *offset += line.len() + 1;
-                Some((start, line))
-            })
-            .nth(line - 1)
+        let (start, end) = source
+            .edit_range(&edit.loc)
             .ok_or(SkipReason::BadLocation)?;
-        let chars: Vec<char> = line_text.chars().collect();
-        if c1 < 1 || c2 < c1 || c2 > chars.len() + 1 {
-            return Err(SkipReason::BadLocation);
-        }
-        let (start, end) = (c1 - 1, c2 - 1);
-        let range_text: String = chars[start..end].iter().collect();
-        if range_text != edit.expect {
+        if text[start..end] != edit.expect {
             return Err(SkipReason::ExpectMismatch);
         }
-        if !edit.inside_literal && joins_tokens(&chars, start, end, &edit.new_text) {
+        if !edit.inside_literal && joins_tokens(text, start, end, &edit.new_text) {
             return Err(SkipReason::JoinsTokens);
         }
         if let Some(followed_by) = &edit.followed_by {
-            let rest: String = chars[end..].iter().collect();
-            let rest = rest.trim_start_matches([' ', '\t', '\r']);
+            let rest = text[end..]
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches([' ', '\t']);
             let ok = if followed_by.is_empty() {
                 rest.is_empty()
             } else {
@@ -488,79 +466,50 @@ fn resolve(
         {
             return Err(SkipReason::NameNotFresh);
         }
-        let byte_offset = |column: usize| {
-            line_start + chars[..column].iter().map(|c| c.len_utf8()).sum::<usize>()
-        };
         resolved.push(ResolvedEdit {
             path: edit.path.clone(),
-            start: byte_offset(start),
-            end: byte_offset(end),
+            start,
+            end,
             new_text: edit.new_text.clone(),
             fresh: edit.fresh.clone(),
             inside_literal: edit.inside_literal,
         });
-        located.push(LineEdit {
-            path: &edit.path,
-            line,
-            chars,
-            start,
-            end,
-            new_text: edit.new_text.clone(),
-            inside_literal: edit.inside_literal,
-        });
     }
-    check_touching_edits(located)?;
     resolved.sort_by(|a, b| (&a.path, a.start).cmp(&(&b.path, b.start)));
+    check_touching_edits(resolved.iter(), sources)?;
     Ok(resolved)
 }
 
-/// Edits of one fix that touch are applied together, so check them together:
-/// they must not overlap or start at the same point, and their combined
-/// result must not join tokens.
-fn check_touching_edits(mut edits: Vec<LineEdit<'_>>) -> Result<(), SkipReason> {
-    edits.sort_by(|a, b| (a.path, a.line, a.start).cmp(&(b.path, b.line, b.start)));
-    let mut edits = edits.into_iter().peekable();
-    while let Some(mut group) = edits.next() {
-        let mut previous_start = group.start;
-        while let Some(edit) = edits.peek()
-            && group.path == edit.path
-            && group.line == edit.line
-            && edit.start <= group.end
+/// Edits are sorted by file and byte offset. Check the full replacement of
+/// each touching group: a later edit can restore a separator removed earlier.
+fn check_touching_edits<'a>(
+    edits: impl Iterator<Item = &'a ResolvedEdit>,
+    sources: &Sources,
+) -> Result<(), SkipReason> {
+    let mut edits = edits.peekable();
+    while let Some(first) = edits.next() {
+        let mut last = first;
+        let mut new_text = String::new();
+        let mut literal = first.inside_literal;
+        while let Some(edit) =
+            edits.next_if(|edit| first.path == edit.path && edit.start <= last.end)
         {
-            if edit.start < group.end || edit.start == previous_start {
+            if edit.start < last.end || edit.start == last.start {
                 return Err(SkipReason::OverlappingEdits);
             }
-            previous_start = edit.start;
-            group.end = edit.end;
-            group.new_text.push_str(&edit.new_text);
-            group.inside_literal &= edit.inside_literal;
-            edits.next();
+            new_text.push_str(&last.new_text);
+            literal &= edit.inside_literal;
+            last = edit;
         }
-        // Only the complete replacement determines the final token boundary;
-        // a later touching edit can restore a separator removed by a prefix.
-        if !group.inside_literal
-            && joins_tokens(&group.chars, group.start, group.end, &group.new_text)
-        {
+        if first.start == last.start || literal {
+            continue;
+        }
+        new_text.push_str(&last.new_text);
+        if joins_tokens(sources.text(&first.path), first.start, last.end, &new_text) {
             return Err(SkipReason::JoinsTokens);
         }
     }
     Ok(())
-}
-
-fn parse_loc(loc: &str) -> Option<(usize, usize, usize, usize)> {
-    let number = |s: &str| {
-        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| s.parse().ok())
-            .flatten()
-    };
-    let position = |s: &str| {
-        let (line, column) = s.split_once(':')?;
-        Some((number(line)?, number(column)?))
-    };
-    let (start, end) = loc.split_once('-')?;
-    let (l1, c1) = position(start)?;
-    let (l2, c2) = position(end)?;
-    Some((l1, c1, l2, c2))
 }
 
 /// An identifier character for the adjacency check: ASCII `[A-Za-z0-9_]` or
@@ -569,29 +518,14 @@ fn is_ident(c: Option<char>) -> bool {
     c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii())
 }
 
-/// Whether replacing `chars[start..end]` by `new_text` puts two identifier
-/// characters next to each other that were not, e.g. deleting `@pkg.` from
-/// `return@pkg.C`.
-fn joins_tokens(chars: &[char], start: usize, end: usize, new_text: &str) -> bool {
-    let old = &chars[start..end];
-    joins_around(
-        start.checked_sub(1).map(|i| chars[i]),
-        old.first().copied(),
-        old.last().copied(),
-        chars.get(end).copied(),
-        new_text,
-    )
-}
-
-/// [`joins_tokens`] for a replacement given by the characters around it and
-/// the first and last characters of the text it replaces.
-fn joins_around(
-    before: Option<char>,
-    old_first: Option<char>,
-    old_last: Option<char>,
-    after: Option<char>,
-    new_text: &str,
-) -> bool {
+/// Whether replacing `text[start..end]` joins two previously separated
+/// identifier characters, e.g. deleting `@pkg.` from `return@pkg.C`.
+fn joins_tokens(text: &str, start: usize, end: usize, new_text: &str) -> bool {
+    let before = text[..start].chars().next_back();
+    let after = text[end..].chars().next();
+    let old = &text[start..end];
+    let old_first = old.chars().next();
+    let old_last = old.chars().next_back();
     let new_first = new_text.chars().next().or(after);
     let new_last = new_text.chars().next_back().or(before);
     let old_first = old_first.or(after);

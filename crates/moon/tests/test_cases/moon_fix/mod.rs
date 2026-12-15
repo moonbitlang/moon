@@ -790,6 +790,43 @@ Skipped 1 fix
 }
 
 #[test]
+fn fix_applies_a_multiline_edit_only_with_matching_line_endings() {
+    // The compiler proposes the same CRLF range for two otherwise identical files.
+    let diagnostic = serde_json::json!({
+        "$message_type": "diagnostic", "level": "warning", "error_code": 15,
+        "path": "$FILE", "loc": "2:3-3:8", "message": "unused mut",
+        "fixes": [{"title": "Remove mut", "edits": [{
+            "path": "$FILE", "loc": "2:3-3:8", "expect": "let\r\n    mut", "new_text": "let"
+        }]}]
+    });
+    let proposal = format!("*|mut x|{diagnostic}");
+    let lf = "fn f() -> Int {\n  let\n    mut x = 1\n  x\n}\n";
+    let (dir, moonc) = project(&[
+        ("crlf.mbt", &lf.replace('\n', "\r\n")),
+        ("crlf.mbt.diagnostics", &proposal),
+        ("lf.mbt", lf),
+        ("lf.mbt.diagnostics", &proposal),
+    ]);
+    fix_cmd(&dir, &moonc)
+        .arg("--verbose")
+        .assert()
+        .success()
+        .stdout_eq("crlf.mbt:2:3: Remove mut\n")
+        .stderr_eq(snapbox::str![[r#"
+...
+skipped fix `Remove mut` at lf.mbt:2:3: the file does not read as the fix expects
+Applied 1 fix to 1 file
+Skipped 1 fix
+...
+"#]]);
+    assert_eq!(
+        read_file(&dir, "crlf.mbt"),
+        FIXED_SOURCE.replace('\n', "\r\n")
+    );
+    assert_eq!(read_file(&dir, "lf.mbt"), lf);
+}
+
+#[test]
 fn fix_skips_fixes_that_do_not_match_the_files() {
     // Given fixes that fail the driver checks: one whose range no longer
     // reads its expected text, one that would join `return` and `C`, and one

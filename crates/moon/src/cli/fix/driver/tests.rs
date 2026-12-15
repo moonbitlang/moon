@@ -192,7 +192,38 @@ fn matches_spaces_and_tabs_exactly() {
     assert_eq!(plan_one(text, remove("let\t mut")), applied("let x = 1\n"));
 }
 
-// Check 1: one line, inside the line, reading `expect`.
+// Check 1: valid source ranges matching `expect` exactly.
+
+#[test]
+fn matches_multiline_ranges_in_original_unicode_coordinates() {
+    let text = "😀 x\r\n  猫 y\r\n";
+    let replace = |expect| fix("replace", vec![edit("1:3-2:4", expect, "z")]);
+    assert_eq!(
+        plan_one(
+            text,
+            vec![
+                replace("x\r\n  猫"),
+                fix("rename", vec![edit("2:5-2:6", "y", "w")])
+            ]
+        ),
+        applied("😀 z w\r\n")
+    );
+    for expect in ["x\n  猫", "x\r\n 猫", "x 猫"] {
+        assert_eq!(
+            plan_one(text, vec![replace(expect)]),
+            skipped("replace", SkipReason::ExpectMismatch)
+        );
+    }
+}
+
+#[test]
+fn a_multiline_edit_cannot_swallow_an_unexpected_comment() {
+    let remove = fix("remove", vec![edit("1:1-2:6", "let\n  mut", "let")]);
+    assert_eq!(
+        plan_one("let // keep\n  mut x = 1\n", vec![remove]),
+        skipped("remove", SkipReason::ExpectMismatch)
+    );
+}
 
 #[test]
 fn skips_an_edit_whose_range_does_not_read_expect() {
@@ -205,10 +236,12 @@ fn skips_an_edit_whose_range_does_not_read_expect() {
 }
 
 #[test]
-fn skips_edits_that_are_not_within_one_line() {
+fn skips_invalid_edit_ranges() {
     let text = "let mut x = 1\nx\n";
     for loc in [
-        "1:5-2:1",   // spans two lines
+        "2:1-1:5",   // reversed across lines
+        "1:5-2:3",   // past the end of the second line
+        "1:15-2:1",  // past the end of the first line
         "1:5-1:99",  // ends past the line
         "1:0-1:2",   // column 0
         "1:5-1:4",   // ends before it starts
@@ -231,6 +264,16 @@ fn skips_edits_that_are_not_within_one_line() {
 fn accepts_an_edit_just_past_the_last_character_of_a_line() {
     let fixes = vec![fix("append", vec![edit("1:5-1:5", "", ";")])];
     assert_eq!(plan_one("f(x)\n", fixes), applied("f(x);\n"));
+}
+
+#[test]
+fn newline_ranges_end_at_the_start_of_the_next_line_even_at_eof() {
+    let remove = |loc, expect| vec![fix("remove", vec![edit(loc, expect, "")])];
+    assert_eq!(plan_one("a\r\n", remove("1:2-2:1", "\r\n")), applied("a"));
+    assert_eq!(
+        plan_one("a\r\n", remove("1:3-2:1", "\n")),
+        skipped("remove", SkipReason::BadLocation)
+    );
 }
 
 // Check 2: no two identifier characters become adjacent.
@@ -285,6 +328,21 @@ fn checks_touching_edits_of_one_fix_on_their_combined_result() {
     assert_eq!(
         plan_one("a -b\n", joins),
         skipped("joins", SkipReason::JoinsTokens)
+    );
+}
+
+#[test]
+fn checks_token_boundaries_across_lines() {
+    let newline = edit("1:2-2:1", "\n", "");
+    assert_eq!(
+        plan_one("a\nb", vec![fix("join", vec![newline.clone()])]),
+        skipped("join", SkipReason::JoinsTokens)
+    );
+    // Neither deletion joins tokens on its own.
+    let edits = vec![newline, edit("2:1-2:2", "-", "")];
+    assert_eq!(
+        plan_one("a\n-b", vec![fix("join", edits)]),
+        skipped("join", SkipReason::JoinsTokens)
     );
 }
 
@@ -436,10 +494,30 @@ fn checks_the_text_after_an_edit_against_followed_by() {
     );
 }
 
+#[test]
+fn checks_followed_by_on_the_line_where_the_edit_ends() {
+    let mut change = edit("1:1-2:2", "a\nb", "c");
+    change.followed_by = Some("}".into());
+    let fixes = vec![fix("change", vec![change])];
+    assert_eq!(plan_one("a\nb  }\n", fixes.clone()), applied("c  }\n"));
+    assert_eq!(
+        plan_one("a\nb\n}", fixes),
+        skipped("change", SkipReason::NotFollowedBy)
+    );
+}
+
 // Check 5: overlapping edits and fixes.
 
 #[test]
 fn skips_a_fix_whose_edits_overlap_or_start_at_the_same_point() {
+    let multiline = fix(
+        "multiline",
+        vec![edit("1:1-2:2", "a\nb", "x"), edit("2:1-2:2", "b", "y")],
+    );
+    assert_eq!(
+        plan_one("a\nb", vec![multiline]),
+        skipped("multiline", SkipReason::OverlappingEdits)
+    );
     let overlap = vec![fix(
         "overlap",
         vec![edit("1:1-1:3", "ab", "x"), edit("1:2-1:4", "bc", "y")],
