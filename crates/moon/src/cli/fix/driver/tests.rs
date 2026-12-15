@@ -180,9 +180,16 @@ fn counts_columns_in_code_points_and_applies_edits_right_to_left() {
 }
 
 #[test]
-fn compares_expect_text_with_runs_of_blanks_collapsed() {
-    let fixes = vec![fix("tabs", vec![edit("1:1-1:10", "let mut ", "let ")])];
-    assert_eq!(plan_one("let\t mut x = 1\n", fixes), applied("let x = 1\n"));
+fn matches_spaces_and_tabs_exactly() {
+    let remove = |expect| vec![fix("remove", vec![edit("1:1-1:9", expect, "let")])];
+    let text = "let\t mut x = 1\n";
+    for expect in ["let mut", "let  mut", "let \tmut"] {
+        assert_eq!(
+            plan_one(text, remove(expect)),
+            skipped("remove", SkipReason::ExpectMismatch)
+        );
+    }
+    assert_eq!(plan_one(text, remove("let\t mut")), applied("let x = 1\n"));
 }
 
 // Check 1: one line, inside the line, reading `expect`.

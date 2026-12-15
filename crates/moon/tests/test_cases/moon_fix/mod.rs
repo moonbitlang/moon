@@ -759,6 +759,37 @@ Would apply 1 fix to 1 file
 }
 
 #[test]
+fn fix_skips_the_whole_proposal_when_one_edit_differs_by_a_tab() {
+    // Both ranges are valid. Only the first still matches the proposed text.
+    let source = "let mut x = 1\nlet\tmut y = 2\n";
+    let diagnostic = serde_json::json!({
+        "$message_type": "diagnostic", "level": "warning", "error_code": 15,
+        "path": "$FILE", "loc": "1:1-1:8", "message": "unused mut",
+        "fixes": [{"title": "Remove both", "edits": [
+            {"path": "$FILE", "loc": "1:1-1:8", "expect": "let mut", "new_text": "let"},
+            {"path": "$FILE", "loc": "2:1-2:8", "expect": "let mut", "new_text": "let"}
+        ]}]
+    });
+    let (dir, moonc) = project(&[
+        ("a.mbt", source),
+        ("a.mbt.diagnostics", &format!("*|mut x|{diagnostic}")),
+    ]);
+    fix_cmd(&dir, &moonc)
+        .arg("--verbose")
+        .assert()
+        .success()
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+...
+skipped fix `Remove both` at a.mbt:1:1: the file does not read as the fix expects
+No fixes to apply
+Skipped 1 fix
+...
+"#]]);
+    assert_eq!(read_file(&dir, "a.mbt"), source);
+}
+
+#[test]
 fn fix_skips_fixes_that_do_not_match_the_files() {
     // Given fixes that fail the driver checks: one whose range no longer
     // reads its expected text, one that would join `return` and `C`, and one

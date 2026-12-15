@@ -22,9 +22,7 @@
 //! proposes them. Every check happens here, and a fix whose check fails is
 //! skipped as a whole, never partly applied:
 //!
-//! 1. every edit is on one line, inside the line, and its range reads `expect`
-//!    after collapsing runs of spaces and tabs (this also catches a file
-//!    changed since the check);
+//! 1. every edit is within one line and its range matches `expect` byte for byte;
 //! 2. no two identifier characters become adjacent that were not, checked per
 //!    edit and, for edits of one fix that touch, on their combined result,
 //!    except when every such edit is `inside_literal`;
@@ -43,10 +41,7 @@
 //! A fix must also be proposed by every target backend whose check compiled
 //! the files it edits; a file that no check compiled is never edited.
 //!
-//! The checks follow the compiler's reference driver
-//! (`test/fix_test/apply_fixes.js`) and contract
-//! (`lib/xml/computil/diagnostic_fix.mli`). Selection also protects freshness
-//! across fixes and checks touching edits together for joined tokens.
+//! The edit format comes from `lib/xml/computil/diagnostic_fix.mli` in moonc.
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::path::{Path, PathBuf};
@@ -468,7 +463,7 @@ fn resolve(
         }
         let (start, end) = (c1 - 1, c2 - 1);
         let range_text: String = chars[start..end].iter().collect();
-        if collapse_blanks(&range_text) != collapse_blanks(&edit.expect) {
+        if range_text != edit.expect {
             return Err(SkipReason::ExpectMismatch);
         }
         if !edit.inside_literal && joins_tokens(&chars, start, end, &edit.new_text) {
@@ -566,23 +561,6 @@ fn parse_loc(loc: &str) -> Option<(usize, usize, usize, usize)> {
     let (l1, c1) = position(start)?;
     let (l2, c2) = position(end)?;
     Some((l1, c1, l2, c2))
-}
-
-fn collapse_blanks(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_blank = false;
-    for c in s.chars() {
-        if c == ' ' || c == '\t' {
-            if !in_blank {
-                out.push(' ');
-            }
-            in_blank = true;
-        } else {
-            out.push(c);
-            in_blank = false;
-        }
-    }
-    out
 }
 
 /// An identifier character for the adjacency check: ASCII `[A-Za-z0-9_]` or

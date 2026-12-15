@@ -47,7 +47,7 @@ The fix driver checks which proposals it can apply safely.
 4. Select fixes with the driver checks in
    [`cli/fix/driver.rs`](../../../crates/moon/src/cli/fix/driver.rs): a fix is
    applied only if every backend that compiled each file it edits proposes it,
-   and every edit still reads its `expect` text, joins no tokens, and so on. A
+   and every edit matches `expect` byte for byte, including whitespace. A
    fix that fails a check is skipped as a whole. Fixes are selected greedily
    in file order; a fix whose edits overlap or start at the same point as
    those of a selected fix is skipped. Selected fixes must also preserve each
