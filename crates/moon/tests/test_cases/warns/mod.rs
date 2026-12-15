@@ -253,6 +253,8 @@ fn test_pkg_warn_list_does_not_report_generated_test_driver_warnings() {
         "#]],
     );
 
+    // Exercise both the Wasm filename reader and the native argument parser
+    // with unsafe_operation and all other warnings promoted to errors.
     let deny_assert = moon_cmd(&dir)
         .args([
             "test",
@@ -260,16 +262,23 @@ fn test_pkg_warn_list_does_not_report_generated_test_driver_warnings() {
             "--target-dir",
             "warn-as-error-target",
             "--target",
-            "wasm,wasm-gc",
+            "wasm,wasm-gc,native",
             "--warn-list",
             "+a@a",
         ])
         .assert()
-        .success();
+        .success()
+        .stdout_eq(snapbox::str![[r#"
+Total tests: 2, passed: 2, failed: 0. [wasm]
+Total tests: 2, passed: 2, failed: 0. [wasm-gc]
+Total tests: 2, passed: 2, failed: 0. [native]
+
+"#]]);
+    // MSVC prints source filenames and linker progress to stderr even on success.
     let deny_stderr = String::from_utf8_lossy(&deny_assert.get_output().stderr);
     assert!(
         !deny_stderr.contains("__generated_driver_for_"),
-        "generated test driver warnings should not fail under +a@a:\n{deny_stderr}"
+        "generated test driver diagnostics should not be reported under +a@a:\n{deny_stderr}"
     );
 
     moon_cmd(&dir)
