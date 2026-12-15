@@ -17,10 +17,9 @@ When both formats exist, the DSL file takes precedence and a single format
 warning asks the user to remove the old file. Manifest warnings are shown for
 the current project's modules, not its dependencies. `--quiet` suppresses them.
 
-Manifest DSL lexer and parser diagnostics use one-based lines and columns. Columns
-count Unicode scalar values. The lexer records both endpoints of each token in
-UTF-8 bytes and in line/column coordinates. Both ranges include the quotes and
-escape spelling of a string literal. EOF follows trailing whitespace and comments.
+Manifest DSL spans are half-open UTF-8 byte ranges in the original text.
+String spans include quotes and escape spelling. EOF follows trailing whitespace
+and comments. Diagnostics use one-based lines and Unicode scalar columns.
 In `moon.pkg`, syntax errors produce E4192 at the offending span, which can
 be empty at EOF.
 The syntax tree retains these spans for declarations, field keys, nested values,

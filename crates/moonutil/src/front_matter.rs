@@ -222,7 +222,7 @@ mod tests {
             let span = origin.location.span.as_ref().unwrap();
             assert_eq!(span.bytes, bytes);
             assert_eq!(
-                span.loc,
+                span.loc(&source),
                 Pos {
                     line: 3,
                     column: 10
@@ -249,7 +249,7 @@ fn main {}
         let second = header.imports[1].path().source.as_ref().unwrap();
         let span = first.location.span.as_ref().unwrap();
         assert_eq!(
-            span.loc,
+            span.loc(source),
             Pos {
                 line: 2,
                 column: 42
@@ -268,7 +268,7 @@ fn main {}
         );
         assert_eq!(header.imports[0].get_path(), header.imports[1].get_path());
         assert_eq!(
-            second.location.span.as_ref().unwrap().loc.start,
+            second.location.span.as_ref().unwrap().loc(source).start,
             Pos {
                 line: 5,
                 column: 10

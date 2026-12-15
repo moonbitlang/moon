@@ -198,10 +198,9 @@ pub fn parse_syntax(source: &str) -> anyhow::Result<Vec<Located<Declaration>>> {
 // Readers without structured diagnostics format the error while the full
 // original input is still available.
 fn parse_error(source: &str, error: ParseError) -> anyhow::Error {
-    let (message, span) = error.message_and_span();
-    let start = span.loc(source).start;
+    let start = error.span().loc(source).start;
     anyhow::anyhow!(
-        "Parsing error: {message} at line {}, column {}",
+        "Parsing error: {error} at line {}, column {}",
         start.line,
         start.column
     )
@@ -217,8 +216,9 @@ fn parse_syntax_region(
             source.len()
         )
     })?;
-    parse_tokens(source, lexer::tokenize_region(source, region)?)
-        .map_err(|error| parse_error(source, error))
+    let tokens = lexer::tokenize_region(source, region)
+        .map_err(|error| lexer::LexError::new(source, error))?;
+    parse_tokens(source, tokens).map_err(|error| parse_error(source, error))
 }
 
 pub(crate) fn parse_tokens(
@@ -311,7 +311,7 @@ fn region_bounds_are_checked_before_slicing() {
 }
 
 #[test]
-fn syntax_keeps_nested_value_spans_in_both_coordinates() {
+fn syntax_keeps_nested_value_spans_in_the_original_text() {
     let source = "options(\r\n  \"猫\": [\"\\u0041\", { \"x\": 23 }], // next\r\n  flag: true);";
     let [declaration] = parse_syntax(source).unwrap().try_into().unwrap();
     assert_eq!(&source[declaration.span.bytes], source);
@@ -331,12 +331,9 @@ fn syntax_keeps_nested_value_spans_in_both_coordinates() {
     };
     assert!(matches!(&escaped.inner, Expr::String(s) if s == "A"));
     assert_eq!(&source[escaped.span.bytes.clone()], "\"\\u0041\"");
+    let loc = escaped.span.loc(source);
     assert_eq!(
-        (
-            escaped.span.loc.start.line,
-            escaped.span.loc.start.column,
-            escaped.span.loc.end.column
-        ),
+        (loc.start.line, loc.start.column, loc.end.column),
         (2, 9, 17)
     );
     let Expr::Object(fields) = &object.inner else {
@@ -799,13 +796,12 @@ fn declaration_keys_keep_their_token_spans_in_source_order() {
     let keys: Vec<_> = dsl
         .field_keys()
         .map(|(name, span)| {
-            let start = span.loc.start;
-            let end = span.loc.end;
+            let loc = span.loc(source);
             (
                 name,
                 &source[span.bytes.clone()],
-                (start.line, start.column),
-                (end.line, end.column),
+                (loc.start.line, loc.start.column),
+                (loc.end.line, loc.end.column),
             )
         })
         .collect();

@@ -50,8 +50,9 @@ fn in_memory_package_warnings_retain_source_locations() {
     assert_eq!(warning_path, path);
     assert_eq!(key, "unknown");
     assert_eq!(&source[span.bytes.clone()], "link");
-    assert_eq!((span.loc.start.line, span.loc.start.column), (1, 9));
-    assert_eq!((span.loc.end.line, span.loc.end.column), (1, 13));
+    let loc = span.loc(source);
+    assert_eq!((loc.start.line, loc.start.column), (1, 9));
+    assert_eq!((loc.end.line, loc.end.column), (1, 13));
 }
 
 #[test]

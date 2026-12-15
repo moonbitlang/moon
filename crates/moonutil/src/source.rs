@@ -30,7 +30,7 @@ pub struct Pos {
 }
 
 impl Pos {
-    pub(crate) fn advance(&mut self, text: &str) {
+    fn advance(&mut self, text: &str) {
         for ch in text.chars() {
             if ch == '\n' {
                 self.line += 1;
@@ -45,11 +45,10 @@ impl Pos {
 /// Half-open range in source coordinates.
 pub type Loc = Range<Pos>;
 
-/// The same half-open source range in UTF-8 bytes and in line/column coordinates.
+/// Half-open UTF-8 byte range in the original input.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Span {
     pub bytes: Range<usize>,
-    pub loc: Loc,
 }
 
 impl Span {

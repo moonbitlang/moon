@@ -21,7 +21,8 @@ use expect_test::expect;
 use logos::{Lexer, Logos};
 use std::ops::Range;
 
-use crate::source::{Loc, Pos, Span};
+use super::syntax::Located;
+use crate::source::{Loc, Span};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
@@ -138,25 +139,31 @@ pub struct LexError {
     pub loc: Loc,
 }
 
-pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
-    tokenize_region(input, 0..input.len())
+impl LexError {
+    // The standalone tokenizer and plain-text parser return an error that
+    // can be displayed after the input has been dropped.
+    pub(super) fn new(input: &str, error: Located<LexErrorKind>) -> Self {
+        Self {
+            kind: error.inner,
+            loc: error.span.loc(input),
+            bytes: error.span.bytes,
+        }
+    }
 }
 
-/// The parser validates the region before calling this entry point. Tokenize
-/// only its contents, but advance positions through the original source text.
-pub(super) fn tokenize_region(input: &str, region: Range<usize>) -> Result<Vec<Token>, LexError> {
+pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
+    tokenize_region(input, 0..input.len()).map_err(|error| LexError::new(input, error))
+}
+
+/// Tokenize a validated region with byte offsets relative to the full input.
+pub(crate) fn tokenize_region(
+    input: &str,
+    region: Range<usize>,
+) -> Result<Vec<Token>, Located<LexErrorKind>> {
     let fragment = &input[region.clone()];
     let mut tokens = Vec::new();
-    let mut offset = 0;
-    let mut pos = Pos { line: 1, column: 1 };
-    // Logos skips trivia. Advance across the gap as well as the token so the
-    // cursor sees every newline, including those before an error or EOF.
-    let mut locate = |bytes: &Range<usize>| {
-        pos.advance(&input[offset..bytes.start]);
-        let start = pos;
-        pos.advance(&input[bytes.clone()]);
-        offset = bytes.end;
-        start..pos
+    let span = |bytes: Range<usize>| Span {
+        bytes: region.start + bytes.start..region.start + bytes.end,
     };
     let eof = (Ok(TokenKind::Eof), fragment.len()..fragment.len());
     for (matched, relative) in TokenKind::lexer(fragment).spanned().chain([eof]) {
@@ -168,18 +175,11 @@ pub(super) fn tokenize_region(input: &str, region: Range<usize>) -> Result<Vec<T
                 }
                 None => (LexErrorKind::UnrecognizedToken, relative.clone()),
             };
-            let bytes = region.start + bytes.start..region.start + bytes.end;
-            LexError {
-                kind,
-                loc: locate(&bytes),
-                bytes,
-            }
+            Located::new(kind, span(bytes))
         })?;
-        let bytes = region.start + relative.start..region.start + relative.end;
-        let loc = locate(&bytes);
         tokens.push(Token {
             kind,
-            span: Span { bytes, loc },
+            span: span(relative),
         });
     }
     Ok(tokens)
@@ -370,6 +370,8 @@ fn lexical_errors_report_source_positions() {
 
 #[test]
 fn source_spans_cover_unicode_and_trailing_trivia() {
+    use crate::source::Pos;
+
     let source = "// 注\r\n\"😀\\n\né\"  // 末尾\r\n\t";
     let tokens = tokenize(source).unwrap();
     let [string, eof] = tokens.as_slice() else {
@@ -378,10 +380,10 @@ fn source_spans_cover_unicode_and_trailing_trivia() {
     assert_eq!(&source[string.span.bytes.clone()], "\"😀\\n\né\"");
     assert_eq!(string.kind, TokenKind::String("😀\n\né".into()));
     assert_eq!(
-        string.span.loc,
+        string.span.loc(source),
         Pos { line: 2, column: 1 }..Pos { line: 3, column: 3 }
     );
     let end = Pos { line: 4, column: 2 };
     assert_eq!(eof.span.bytes, source.len()..source.len());
-    assert_eq!(eof.span.loc, end..end);
+    assert_eq!(eof.span.loc(source), end..end);
 }

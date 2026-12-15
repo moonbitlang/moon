@@ -189,16 +189,11 @@ pub(super) fn parse_package_dsl(
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let first_warning = warnings.len();
     let result = (|| {
-        let tokens = moon_pkg::tokenize(&source).map_err(|error| {
-            let span = crate::source::Span {
-                bytes: error.bytes,
-                loc: error.loc,
-            };
-            ManifestFieldError::syntax(path, span, error.kind.to_string())
+        let tokens = moon_pkg::tokenize_region(&source, 0..source.len()).map_err(|error| {
+            ManifestFieldError::syntax(path, error.span, error.inner.to_string())
         })?;
         let syntax_error = |error: moon_pkg::ParseError| {
-            let (message, span) = error.message_and_span();
-            ManifestFieldError::syntax(path, span.clone(), message)
+            ManifestFieldError::syntax(path, error.span().clone(), error.to_string())
         };
         let declarations = moon_pkg::parse_tokens(&source, tokens).map_err(syntax_error)?;
         checks::check_declarations(&declarations, path)?;

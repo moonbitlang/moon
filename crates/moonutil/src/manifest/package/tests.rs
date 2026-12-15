@@ -278,7 +278,8 @@ fn warning_type_error_labels_the_written_value() {
     };
     assert_eq!(label.to_string(), "value of `warn_list`");
     assert_eq!(&source[span.bytes.clone()], "[1, 2]");
-    assert_eq!((span.loc.start.line, span.loc.start.column), (2, 51));
+    let start = span.loc(source).start;
+    assert_eq!((start.line, start.column), (2, 51));
 }
 
 #[test]
@@ -997,7 +998,8 @@ fn convert_pkg_dsl_rejects_removed_use_async_io() {
     };
     assert_eq!(name.name(), "use_async_io");
     assert_eq!(&source[span.bytes.clone()], name.name());
-    assert_eq!((span.loc.start.line, span.loc.start.column), (1, 27));
+    let start = span.loc(source).start;
+    assert_eq!((start.line, start.column), (1, 27));
 }
 
 #[test]
@@ -1014,11 +1016,8 @@ fn duplicate_package_declaration_points_back_to_the_original() {
         .map(|(name, span)| {
             assert_eq!(name.name(), "pkgtype");
             assert_eq!(&source[span.bytes.clone()], name.name());
-            (
-                span.loc.start.line,
-                span.loc.start.column,
-                span.loc.end.column,
-            )
+            let loc = span.loc(source);
+            (loc.start.line, loc.start.column, loc.end.column)
         })
         .collect();
     assert_eq!(locations, [(2, 21, 28), (1, 1, 8)]);

@@ -23,25 +23,25 @@ use super::{
 use crate::source::Span;
 use serde_json_lenient::{Map, Number, Value, json};
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ParseError {
+    #[error("unexpected token {spelling}")]
     UnexpectedToken { spelling: String, span: Span },
+    #[error("integer literal `{literal}` is out of range")]
     IntegerOutOfRange { literal: String, span: Span },
+    #[error("duplicate key `{key}`")]
     DuplicateKey { key: String, span: Span },
+    #[error("{message}")]
     InvalidCfg { message: String, span: Span },
 }
 
 impl ParseError {
-    pub(crate) fn message_and_span(&self) -> (String, &Span) {
+    pub(crate) fn span(&self) -> &Span {
         match self {
-            Self::DuplicateKey { key, span } => (format!("duplicate key `{key}`"), span),
-            Self::InvalidCfg { message, span } => (message.clone(), span),
-            Self::UnexpectedToken { spelling, span } => {
-                (format!("unexpected token {spelling}"), span)
-            }
-            Self::IntegerOutOfRange { literal, span } => {
-                (format!("integer literal `{literal}` is out of range"), span)
-            }
+            Self::UnexpectedToken { span, .. }
+            | Self::IntegerOutOfRange { span, .. }
+            | Self::DuplicateKey { span, .. }
+            | Self::InvalidCfg { span, .. } => span,
         }
     }
 }
@@ -140,28 +140,25 @@ fn option_locations(source: &str, declaration: &Span, fields: &[Field]) -> Vec<F
         .iter()
         .map(|field| {
             let key = &field.key;
-            let removal =
-                if fields.len() == 1 && declaration.loc.start.line == declaration.loc.end.line {
-                    declaration.clone()
+            let removal = if fields.len() == 1 && !source[declaration.bytes.clone()].contains('\n')
+            {
+                declaration.clone()
+            } else {
+                // A trailing comma is optional. Remove a following comma and horizontal whitespace,
+                // preserving comments and the indentation of the next line.
+                let end = if let Some(comma) = &field.comma {
+                    let blanks = source[comma.bytes.end..]
+                        .bytes()
+                        .take_while(|b| matches!(b, b' ' | b'\t'))
+                        .count();
+                    comma.bytes.end + blanks
                 } else {
-                    // A trailing comma is optional. Remove a following comma and horizontal whitespace,
-                    // preserving comments and the indentation of the next line.
-                    let mut end = field.value.span.loc.end;
-                    let mut byte_end = field.value.span.bytes.end;
-                    if let Some(comma) = &field.comma {
-                        let blanks = source[comma.bytes.end..]
-                            .bytes()
-                            .take_while(|b| matches!(b, b' ' | b'\t'))
-                            .count();
-                        byte_end = comma.bytes.end + blanks;
-                        end = comma.loc.end;
-                        end.column += blanks;
-                    }
-                    Span {
-                        bytes: key.span.bytes.start..byte_end,
-                        loc: key.span.loc.start..end,
-                    }
+                    field.value.span.bytes.end
                 };
+                Span {
+                    bytes: key.span.bytes.start..end,
+                }
+            };
             FieldLocation {
                 name: key.inner.clone(),
                 key: key.span.clone(),

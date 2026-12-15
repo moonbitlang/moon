@@ -128,7 +128,11 @@ import { "example/conditional/other/internal/app" } for "test"
 #cfg(target = "native")
 import { "example/conditional/other/internal/app" @app } for "test"
 "#;
-    for (backend, line) in [(Js, 2), (Native, 4)] {
+    let import = r#""example/conditional/other/internal/app""#;
+    for (backend, start) in [
+        (Js, source.find(import).unwrap()),
+        (Native, source.rfind(import).unwrap()),
+    ] {
         let (dir, discovered) = discover(&[("app", source), ("other/internal/app", "")]);
         let path = dunce::canonicalize(dir.path().join("app/moon.pkg")).unwrap();
         dir.close().unwrap();
@@ -160,11 +164,7 @@ import { "example/conditional/other/internal/app" @app } for "test"
         assert_eq!(location.as_ref(), &original);
         assert_eq!(dunce::simplified(&location.file), dunce::simplified(&path));
         let span = location.span.as_ref().unwrap();
-        assert_eq!(span.loc.start.line, line);
-        assert_eq!(
-            &source[span.bytes.clone()],
-            r#""example/conditional/other/internal/app""#
-        );
+        assert_eq!(span.bytes, start..start + import.len());
     }
 }
 
