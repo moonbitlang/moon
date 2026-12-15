@@ -61,9 +61,7 @@ struct MoonModImportBlock {
 }
 
 fn locate_import_block(contents: &str) -> Option<MoonModImportBlock> {
-    let Ok(tokens) = moon_pkg::tokenize(contents) else {
-        return None;
-    };
+    let tokens = moon_pkg::tokenize(contents, 0).ok()?;
     let mut depth = 0usize;
     let mut index = 0usize;
     while index < tokens.len() {

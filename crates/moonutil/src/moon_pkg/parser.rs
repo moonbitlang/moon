@@ -210,14 +210,16 @@ fn parse_syntax_region(
     source: &str,
     region: std::ops::Range<usize>,
 ) -> anyhow::Result<Vec<Located<Declaration>>> {
-    source.get(region.clone()).with_context(|| {
+    let input = source.get(region.clone()).with_context(|| {
         format!(
             "invalid source region {region:?} for {} UTF-8 bytes",
             source.len()
         )
     })?;
-    let tokens = lexer::tokenize_region(source, region)
-        .map_err(|error| lexer::LexError::new(source, error))?;
+    let tokens = lexer::tokenize(input, region.start).map_err(|error| {
+        let start = error.span.loc(source).start;
+        anyhow::anyhow!("{error} at line {}, column {}", start.line, start.column)
+    })?;
     parse_tokens(source, tokens).map_err(|error| parse_error(source, error))
 }
 
@@ -275,6 +277,15 @@ fn region_errors_use_original_coordinates() {
             "unexpected token ) at line 2, column 16",
         ),
         ("import {", "unexpected token <EOF> at line 2, column 9"),
+        ("  ?", "unrecognized token at line 2, column 3"),
+        (
+            "  \"😀\\",
+            "unterminated string literal at line 2, column 6",
+        ),
+        (
+            r#"  "é\q""#,
+            "cannot decode string escape at line 2, column 5",
+        ),
         (
             r#"import { "a/\q" }"#,
             "cannot decode string escape at line 2, column 13",

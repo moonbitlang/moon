@@ -203,6 +203,31 @@ fn main {}
 }
 
 #[test]
+fn mbtx_lexical_error_uses_the_original_script_position() {
+    let dir = TestDir::new_empty();
+    // The fragment starts after a shebang and a fence. The multibyte character
+    // before the invalid escape counts as one column in the original script.
+    fs::write(
+        dir.join("bad.mbtx"),
+        "#!/usr/bin/env moonx\r\n---\r\nimport { \"猫/\\q\" }\r\n---\r\nfn main {}\n",
+    )
+    .unwrap();
+    moon_cmd(&dir)
+        .args(["check", "bad.mbtx", "--quiet"])
+        .assert()
+        .failure()
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+Error: Failed to parse single file front matter configuration
+
+Caused by:
+    0: invalid .mbtx front matter in `[..]/bad.mbtx`
+    1: cannot decode string escape at line 3, column 13
+
+"#]]);
+}
+
+#[test]
 fn markdown_forbidden_import_reports_the_input_without_a_range() {
     let dir = TestDir::new_empty();
     let core = minimal_core_with_internal_package(&dir);
