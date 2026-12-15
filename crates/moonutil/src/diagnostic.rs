@@ -54,7 +54,7 @@ pub struct ManifestFix {
 
 #[derive(Debug)]
 pub struct ManifestEdit {
-    pub loc: Loc,
+    pub span: Span,
     pub expect: String,
     pub new_text: String,
 }

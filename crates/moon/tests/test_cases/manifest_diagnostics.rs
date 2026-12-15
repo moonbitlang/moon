@@ -368,10 +368,11 @@ fn is_main_warning_points_to_its_key_in_json() {
     assert_eq!(warning["error_code"], 27);
     assert_eq!(warning["level"], "warning");
     assert_eq!(warning["loc"], "2:9-2:18");
-    assert_eq!(
-        warning["fixes"][0]["edits"][0]["expect"],
-        "options(\"is-main\": true);"
-    );
+    // The warning labels the key. The fix replaces the declaration up to
+    // the semicolon, preserving the trailing comment.
+    let edit = &warning["fixes"][0]["edits"][0];
+    assert_eq!(edit["loc"], "2:1-2:26");
+    assert_eq!(edit["expect"], "options(\"is-main\": true);");
 
     let report = moon_cmd(&dir)
         .args(["check", "--json", "--quiet", "--deny-warn"])
