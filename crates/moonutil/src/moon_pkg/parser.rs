@@ -195,18 +195,32 @@ pub fn parse_syntax(source: &str) -> anyhow::Result<Vec<Located<Declaration>>> {
     parse_syntax_region(source, 0..source.len())
 }
 
+// Readers without structured diagnostics format the error while the full
+// original input is still available.
+fn parse_error(source: &str, error: ParseError) -> anyhow::Error {
+    let start = error.span().loc(source).start;
+    anyhow::anyhow!(
+        "Parsing error: {error} at line {}, column {}",
+        start.line,
+        start.column
+    )
+}
+
 fn parse_syntax_region(
     source: &str,
     region: std::ops::Range<usize>,
 ) -> anyhow::Result<Vec<Located<Declaration>>> {
-    source.get(region.clone()).with_context(|| {
+    let input = source.get(region.clone()).with_context(|| {
         format!(
             "invalid source region {region:?} for {} UTF-8 bytes",
             source.len()
         )
     })?;
-    parse_tokens(source, lexer::tokenize_region(source, region)?)
-        .map_err(|error| anyhow::anyhow!("Parsing error: {error}"))
+    let tokens = lexer::tokenize(input, region.start).map_err(|error| {
+        let start = error.span.loc(source).start;
+        anyhow::anyhow!("{error} at line {}, column {}", start.line, start.column)
+    })?;
+    parse_tokens(source, tokens).map_err(|error| parse_error(source, error))
 }
 
 pub(crate) fn parse_tokens(
@@ -252,7 +266,7 @@ pub(crate) fn parse_region(source: &str, region: std::ops::Range<usize>) -> anyh
     // Lowering may inspect whitespace after a token. Keep absolute offsets
     // valid while preventing that lookahead from leaving the parsed region.
     super::lower_declarations(&source[..region.end], declarations)
-        .map_err(|error| anyhow::anyhow!("Parsing error: {error}"))
+        .map_err(|error| parse_error(source, error))
 }
 
 #[test]
@@ -263,6 +277,15 @@ fn region_errors_use_original_coordinates() {
             "unexpected token ) at line 2, column 16",
         ),
         ("import {", "unexpected token <EOF> at line 2, column 9"),
+        ("  ?", "unrecognized token at line 2, column 3"),
+        (
+            "  \"😀\\",
+            "unterminated string literal at line 2, column 6",
+        ),
+        (
+            r#"  "é\q""#,
+            "cannot decode string escape at line 2, column 5",
+        ),
         (
             r#"import { "a/\q" }"#,
             "cannot decode string escape at line 2, column 13",
@@ -299,7 +322,7 @@ fn region_bounds_are_checked_before_slicing() {
 }
 
 #[test]
-fn syntax_keeps_nested_value_spans_in_both_coordinates() {
+fn syntax_keeps_nested_value_spans_in_the_original_text() {
     let source = "options(\r\n  \"猫\": [\"\\u0041\", { \"x\": 23 }], // next\r\n  flag: true);";
     let [declaration] = parse_syntax(source).unwrap().try_into().unwrap();
     assert_eq!(&source[declaration.span.bytes], source);
@@ -319,12 +342,9 @@ fn syntax_keeps_nested_value_spans_in_both_coordinates() {
     };
     assert!(matches!(&escaped.inner, Expr::String(s) if s == "A"));
     assert_eq!(&source[escaped.span.bytes.clone()], "\"\\u0041\"");
+    let loc = escaped.span.loc(source);
     assert_eq!(
-        (
-            escaped.span.loc.start.line,
-            escaped.span.loc.start.column,
-            escaped.span.loc.end.column
-        ),
+        (loc.start.line, loc.start.column, loc.end.column),
         (2, 9, 17)
     );
     let Expr::Object(fields) = &object.inner else {
@@ -787,13 +807,12 @@ fn declaration_keys_keep_their_token_spans_in_source_order() {
     let keys: Vec<_> = dsl
         .field_keys()
         .map(|(name, span)| {
-            let start = span.loc.start;
-            let end = span.loc.end;
+            let loc = span.loc(source);
             (
                 name,
                 &source[span.bytes.clone()],
-                (start.line, start.column),
-                (end.line, end.column),
+                (loc.start.line, loc.start.column),
+                (loc.end.line, loc.end.column),
             )
         })
         .collect();

@@ -25,7 +25,7 @@ use crate::{
     diagnostic::{ManifestEdit, ManifestFix},
     moon_pkg::{Dsl, FieldLocation},
     package::PackageKind,
-    source::Pos,
+    source::Span,
 };
 
 pub(super) struct Migration {
@@ -67,13 +67,13 @@ impl Migration {
 impl Fix {
     fn for_field(self, source: &str, field: &FieldLocation) -> Option<ManifestFix> {
         let removal = field.removal.as_ref()?;
+        let expect = &source[removal.bytes.clone()];
         // A multiline removal may discard a comment between the key and its value.
-        if removal.loc.start.line != removal.loc.end.line {
+        if expect.contains('\n') {
             return None;
         }
-        let expect = &source[removal.bytes.clone()];
         let mut edits = vec![ManifestEdit {
-            loc: removal.loc.clone(),
+            span: removal.clone(),
             expect: expect.to_owned(),
             new_text: String::new(),
         }];
@@ -89,14 +89,13 @@ impl Fix {
                         declaration
                     };
                 } else {
-                    let start = Pos { line: 1, column: 1 };
                     let newline = if source.contains("\r\n") {
                         "\r\n"
                     } else {
                         "\n"
                     };
                     edits.push(ManifestEdit {
-                        loc: start..start,
+                        span: Span { bytes: 0..0 },
                         expect: String::new(),
                         new_text: format!("{declaration}{newline}"),
                     });

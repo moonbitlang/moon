@@ -21,7 +21,7 @@ use expect_test::expect;
 use logos::{Lexer, Logos};
 use std::ops::Range;
 
-use crate::source::{Loc, Pos, Span};
+use crate::source::Span;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
@@ -131,55 +131,36 @@ pub enum LexErrorKind {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("{kind} at line {}, column {}", loc.start.line, loc.start.column)]
+#[error("{kind}")]
 pub struct LexError {
     pub kind: LexErrorKind,
-    pub bytes: Range<usize>,
-    pub loc: Loc,
+    pub span: Span,
 }
 
-pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
-    tokenize_region(input, 0..input.len())
-}
-
-/// The parser validates the region before calling this entry point. Tokenize
-/// only its contents, but advance positions through the original source text.
-pub(super) fn tokenize_region(input: &str, region: Range<usize>) -> Result<Vec<Token>, LexError> {
-    let fragment = &input[region.clone()];
+/// `offset` is the starting byte of `input` in the original file, zero for a full file.
+pub fn tokenize(input: &str, offset: usize) -> Result<Vec<Token>, LexError> {
     let mut tokens = Vec::new();
-    let mut offset = 0;
-    let mut pos = Pos { line: 1, column: 1 };
-    // Logos skips trivia. Advance across the gap as well as the token so the
-    // cursor sees every newline, including those before an error or EOF.
-    let mut locate = |bytes: &Range<usize>| {
-        pos.advance(&input[offset..bytes.start]);
-        let start = pos;
-        pos.advance(&input[bytes.clone()]);
-        offset = bytes.end;
-        start..pos
+    let span = |bytes: Range<usize>| Span {
+        bytes: offset + bytes.start..offset + bytes.end,
     };
-    let eof = (Ok(TokenKind::Eof), fragment.len()..fragment.len());
-    for (matched, relative) in TokenKind::lexer(fragment).spanned().chain([eof]) {
+    let eof = (Ok(TokenKind::Eof), input.len()..input.len());
+    for (matched, relative) in TokenKind::lexer(input).spanned().chain([eof]) {
         let kind = matched.map_err(|escape| {
             let (kind, bytes) = match escape {
                 Some(escape) => (LexErrorKind::StringEscape, escape),
-                None if fragment[relative.clone()].starts_with('"') => {
+                None if input[relative.clone()].starts_with('"') => {
                     (LexErrorKind::UnterminatedString, relative.end..relative.end)
                 }
                 None => (LexErrorKind::UnrecognizedToken, relative.clone()),
             };
-            let bytes = region.start + bytes.start..region.start + bytes.end;
             LexError {
                 kind,
-                loc: locate(&bytes),
-                bytes,
+                span: span(bytes),
             }
         })?;
-        let bytes = region.start + relative.start..region.start + relative.end;
-        let loc = locate(&bytes);
         tokens.push(Token {
             kind,
-            span: Span { bytes, loc },
+            span: span(relative),
         });
     }
     Ok(tokens)
@@ -189,7 +170,7 @@ pub(super) fn tokenize_region(input: &str, region: Range<usize>) -> Result<Vec<T
 fn describe_tokens(input: &str) -> String {
     use std::fmt::Write;
     let mut text = String::new();
-    for Token { kind, span } in tokenize(input).unwrap() {
+    for Token { kind, span } in tokenize(input, 0).unwrap() {
         writeln!(text, "{kind:?} {:?}", span.bytes).unwrap();
     }
     text
@@ -266,7 +247,7 @@ options(
 
 #[test]
 fn tokenize_package_name_with_dash() {
-    let tokens = tokenize(r#"import { "path/to/pkg" @pkg-A }"#).unwrap();
+    let tokens = tokenize(r#"import { "path/to/pkg" @pkg-A }"#, 0).unwrap();
     assert!(matches!(
         &tokens[3].kind,
         TokenKind::PackageName(alias) if alias == "pkg-A"
@@ -275,7 +256,7 @@ fn tokenize_package_name_with_dash() {
 
 #[test]
 fn tokenize_import_all_alias() {
-    let tokens = tokenize(r#"import { "path/to/pkg" * }"#).unwrap();
+    let tokens = tokenize(r#"import { "path/to/pkg" * }"#, 0).unwrap();
     assert!(matches!(&tokens[3].kind, TokenKind::Star));
 }
 
@@ -325,12 +306,12 @@ fn test_escape_sequences() {
 
     // Test invalid escape sequence should fail
     let input = r#""invalid\x""#;
-    assert!(tokenize(input).is_err());
+    assert!(tokenize(input, 0).is_err());
 }
 
 #[test]
 fn tokenize_preserves_integer_lexemes() {
-    let tokens = tokenize("18446744073709551616").unwrap();
+    let tokens = tokenize("18446744073709551616", 0).unwrap();
     assert!(matches!(
         &tokens[0].kind,
         TokenKind::Int(value) if value == "18446744073709551616"
@@ -338,50 +319,41 @@ fn tokenize_preserves_integer_lexemes() {
 }
 
 #[test]
-fn lexical_errors_report_source_positions() {
+fn lexical_errors_preserve_the_original_spelling() {
     for (source, highlighted, expected) in [
-        (
-            "// 注释\r\n  \"😀\\",
-            "",
-            "unterminated string literal at line 2, column 6",
-        ),
+        ("// 注释\r\n  \"😀\\", "", "unterminated string literal"),
         (
             "true // header\r\n  \"é\\q\"",
             r"\q",
-            "cannot decode string escape at line 2, column 5",
+            "cannot decode string escape",
         ),
-        (
-            r#""é\u12""#,
-            r"\u12",
-            "cannot decode string escape at line 1, column 3",
-        ),
-        (
-            r#""é\u000猫""#,
-            r"\u000猫",
-            "cannot decode string escape at line 1, column 3",
-        ),
-        ("// hi\n  ?", "?", "unrecognized token at line 2, column 3"),
+        (r#""é\u12""#, r"\u12", "cannot decode string escape"),
+        (r#""é\u000猫""#, r"\u000猫", "cannot decode string escape"),
+        ("// hi\n  ?", "?", "unrecognized token"),
     ] {
-        let error = tokenize(source).unwrap_err();
+        let error = tokenize(source, 0).unwrap_err();
         assert_eq!(error.to_string(), expected);
-        assert_eq!(&source[error.bytes], highlighted);
+        assert_eq!(&source[error.span.bytes], highlighted);
     }
 }
 
 #[test]
 fn source_spans_cover_unicode_and_trailing_trivia() {
+    use crate::source::Pos;
+
     let source = "// 注\r\n\"😀\\n\né\"  // 末尾\r\n\t";
-    let tokens = tokenize(source).unwrap();
+    let offset = source.find('"').unwrap();
+    let tokens = tokenize(&source[offset..], offset).unwrap();
     let [string, eof] = tokens.as_slice() else {
         panic!("expected a string and EOF")
     };
     assert_eq!(&source[string.span.bytes.clone()], "\"😀\\n\né\"");
     assert_eq!(string.kind, TokenKind::String("😀\n\né".into()));
     assert_eq!(
-        string.span.loc,
+        string.span.loc(source),
         Pos { line: 2, column: 1 }..Pos { line: 3, column: 3 }
     );
     let end = Pos { line: 4, column: 2 };
     assert_eq!(eof.span.bytes, source.len()..source.len());
-    assert_eq!(eof.span.loc, end..end);
+    assert_eq!(eof.span.loc(source), end..end);
 }

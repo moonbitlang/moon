@@ -317,14 +317,11 @@ impl ManifestDiagnostics<'_> {
             }
             OutputStyle::Raw => {
                 let range = diagnostic
-                    .span
-                    .as_ref()
-                    .map(|span| {
-                        let start = span.loc.start;
-                        let end = span.loc.end;
+                    .loc()
+                    .map(|loc| {
                         format!(
                             ":{}:{}-{}:{}",
-                            start.line, start.column, end.line, end.column
+                            loc.start.line, loc.start.column, loc.end.line, loc.end.column
                         )
                     })
                     .unwrap_or_default();

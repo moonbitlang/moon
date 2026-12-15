@@ -30,7 +30,7 @@ pub struct Pos {
 }
 
 impl Pos {
-    pub(crate) fn advance(&mut self, text: &str) {
+    fn advance(&mut self, text: &str) {
         for ch in text.chars() {
             if ch == '\n' {
                 self.line += 1;
@@ -45,11 +45,22 @@ impl Pos {
 /// Half-open range in source coordinates.
 pub type Loc = Range<Pos>;
 
-/// The same half-open source range in UTF-8 bytes and in line/column coordinates.
+/// Half-open UTF-8 byte range in the original input.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Span {
     pub bytes: Range<usize>,
-    pub loc: Loc,
+}
+
+impl Span {
+    /// Resolve a byte range against the original input, including any prefix
+    /// outside the parsed region (e.g. the shebang of an `.mbtx` script).
+    pub fn loc(&self, source: &str) -> Loc {
+        let mut start = Pos { line: 1, column: 1 };
+        start.advance(&source[..self.bytes.start]);
+        let mut end = start;
+        end.advance(&source[self.bytes.clone()]);
+        start..end
+    }
 }
 
 /// A source file and, when known, a range within the text that was parsed.

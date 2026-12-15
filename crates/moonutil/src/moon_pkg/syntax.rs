@@ -16,29 +16,24 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use crate::source::{Pos, Span};
+use crate::source::Span;
 
-/// The lexer supplies both coordinates. Chumsky combines the first and last
-/// token endpoints when it wraps a larger syntax node.
 impl chumsky::span::Span for Span {
     type Context = ();
-    type Offset = (usize, Pos);
+    type Offset = usize;
 
-    fn new((): (), range: std::ops::Range<Self::Offset>) -> Self {
-        Self {
-            bytes: range.start.0..range.end.0,
-            loc: range.start.1..range.end.1,
-        }
+    fn new((): (), bytes: std::ops::Range<Self::Offset>) -> Self {
+        Self { bytes }
     }
 
     fn context(&self) {}
 
     fn start(&self) -> Self::Offset {
-        (self.bytes.start, self.loc.start)
+        self.bytes.start
     }
 
     fn end(&self) -> Self::Offset {
-        (self.bytes.end, self.loc.end)
+        self.bytes.end
     }
 }
 

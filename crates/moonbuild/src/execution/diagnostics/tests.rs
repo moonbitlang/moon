@@ -41,18 +41,19 @@ fn manifest_error_renders_the_input_that_was_parsed() {
     };
     std::fs::write(&path, "// 猫\r\nwarnings = 123\r\n").unwrap();
     let first_error = parse();
-    assert_eq!(
-        JsonBuildDiagnostic::from(&first_error).value["loc"],
-        "2:12-2:15"
-    );
-    std::fs::write(&path, "// 猫\r\nwarnings = 456\r\n").unwrap();
+    std::fs::write(&path, "warnings = 456\n").unwrap();
     assert!(render(&first_error).contains("warnings = 123"));
 
     let error = parse();
     std::fs::remove_file(path).unwrap();
     assert!(render(&error).contains("warnings = 456"));
+    assert_eq!(JsonBuildDiagnostic::from(&error).value["loc"], "1:12-1:15");
     // A later attempt must not invalidate a diagnostic from the earlier input.
     assert!(render(&first_error).contains("warnings = 123"));
+    assert_eq!(
+        JsonBuildDiagnostic::from(&first_error).value["loc"],
+        "2:12-2:15"
+    );
 }
 
 #[test]
@@ -77,13 +78,7 @@ fn unlocated_manifest_warning_reports_only_the_path() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn manifest_fix_requires_a_path_representable_in_json() {
-    use moonutil::diagnostic::ManifestWarning;
-    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
-
-    let path = Path::new(OsStr::from_bytes(b"/invalid\xff/moon.pkg"));
+fn link_warning(path: &Path) -> moonutil::diagnostic::ManifestWarning {
     let mut warnings = Vec::new();
     moonutil::manifest::parse_package("options(link: false)", path, &mut warnings).unwrap();
     assert_eq!(warnings.len(), 1);
@@ -97,7 +92,8 @@ fn manifest_fix_requires_a_path_representable_in_json() {
     else {
         panic!("expected package-kind warning")
     };
-    let warning = ManifestWarning {
+    assert!(fix.is_some());
+    moonutil::diagnostic::ManifestWarning {
         code: moonutil::diagnostic::DEPRECATED_SYNTAX,
         path: path.to_owned(),
         message,
@@ -105,8 +101,25 @@ fn manifest_fix_requires_a_path_representable_in_json() {
         source_text,
         warn_list,
         fix,
-    };
-    assert!(warning.fix.is_some());
+    }
+}
+
+#[test]
+fn manifest_fix_requires_the_original_input() {
+    let mut warning = link_warning(Path::new("moon.pkg"));
+    warning.source_text = None;
+    let json = JsonBuildDiagnostic::manifest_warning(&warning, "warning").value;
+    assert_eq!(json["loc"], "0:0-0:0");
+    assert!(json.get("fixes").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_fix_requires_a_path_representable_in_json() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let path = Path::new(OsStr::from_bytes(b"/invalid\xff/moon.pkg"));
+    let warning = link_warning(path);
     let json = JsonBuildDiagnostic::manifest_warning(&warning, "warning").value;
     assert_eq!(json["path"], path.to_string_lossy().as_ref());
     assert_eq!(json["error_code"], 27);

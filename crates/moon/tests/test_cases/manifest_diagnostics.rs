@@ -286,7 +286,7 @@ fn conflicting_package_fields_reach_terminal_and_json() {
 }
 
 #[test]
-fn package_kind_warning_has_the_same_source_range_in_both_json_formats() {
+fn package_kind_warning_has_the_same_source_range_in_raw_and_json_output() {
     let dir = TestDir::new_empty();
     let manifest = dir.join("moon.pkg");
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
@@ -326,6 +326,16 @@ fn package_kind_warning_has_the_same_source_range_in_both_json_formats() {
     assert_eq!(report["diagnostics"], serde_json::json!([diagnostic]));
     assert_eq!(report["summary"]["diagnostic_warnings"], 1);
     assert_eq!(report["summary"]["moon_warnings"], 0);
+
+    moon_cmd(&dir)
+        .args(["check", "--no-render", "--deny-warn", "--quiet"])
+        .assert()
+        .code(1)
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+Error: [..]/moon.pkg:2:36-2:42 [E0027] Package manifest `[..]/moon.pkg` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.
+
+"#]]);
 
     // Declaring an executable keeps the old boolean redundant. A structured
     // link alongside that declaration is supported and clears the diagnostic.
@@ -368,10 +378,11 @@ fn is_main_warning_points_to_its_key_in_json() {
     assert_eq!(warning["error_code"], 27);
     assert_eq!(warning["level"], "warning");
     assert_eq!(warning["loc"], "2:9-2:18");
-    assert_eq!(
-        warning["fixes"][0]["edits"][0]["expect"],
-        "options(\"is-main\": true);"
-    );
+    // The warning labels the key. The fix replaces the declaration up to
+    // the semicolon, preserving the trailing comment.
+    let edit = &warning["fixes"][0]["edits"][0];
+    assert_eq!(edit["loc"], "2:1-2:26");
+    assert_eq!(edit["expect"], "options(\"is-main\": true);");
 
     let report = moon_cmd(&dir)
         .args(["check", "--json", "--quiet", "--deny-warn"])

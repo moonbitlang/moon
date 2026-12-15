@@ -73,19 +73,19 @@ pub(super) struct MooncDiagnostic {
 
 impl From<&ManifestFieldError> for JsonBuildDiagnostic {
     fn from(error: &ManifestFieldError) -> Self {
-        let mut declarations = error.declarations.iter();
+        let mut declarations = error.locations();
         let primary = declarations.next();
         let path = error.path.to_string_lossy();
         let diagnostic = MooncDiagnostic {
             path: path.to_string(),
-            loc: primary.map_or_else(Loc::zero, |(_, span)| Loc::from(&span.loc)),
+            loc: primary.map_or_else(Loc::zero, |(_, loc)| loc.into()),
             level: "error".into(),
             message: error.message.clone(),
             error_code: error.error_code,
             children: declarations
-                .map(|(label, span)| MooncDiagnostic {
+                .map(|(label, loc)| MooncDiagnostic {
                     path: path.to_string(),
-                    loc: Loc::from(&span.loc),
+                    loc: loc.into(),
                     level: "info".into(),
                     message: label.to_string(),
                     error_code: error.error_code,
@@ -108,8 +108,8 @@ struct Loc {
     end: Position,
 }
 
-impl From<&moonutil::source::Loc> for Loc {
-    fn from(loc: &moonutil::source::Loc) -> Self {
+impl From<moonutil::source::Loc> for Loc {
+    fn from(loc: moonutil::source::Loc) -> Self {
         Self {
             start: Position {
                 line: loc.start.line,
@@ -129,16 +129,20 @@ impl JsonBuildDiagnostic {
         let mut value = serde_json::json!({
             "$message_type": "diagnostic", "level": level,
             "error_code": warning.code,
-            "path": path.to_string_lossy(), "loc": warning.span.as_ref().map_or_else(Loc::zero, |span| Loc::from(&span.loc)), "message": warning.message,
+            "path": path.to_string_lossy(), "loc": warning.loc().map_or_else(Loc::zero, Loc::from),
+            "message": warning.message,
         });
-        // A lossy path is useful for display, but cannot identify a file to edit.
-        if let (Some(fix), Some(path)) = (&warning.fix, path.to_str()) {
+        // An edit needs a lossless path and coordinates in the exact input
+        // used to construct its replacement.
+        if let (Some(fix), Some(path), Some(source)) =
+            (&warning.fix, path.to_str(), warning.source_text.as_deref())
+        {
             let edits: Vec<_> = fix
                 .edits
                 .iter()
                 .map(|edit| {
                     serde_json::json!({
-                        "path": path, "loc": Loc::from(&edit.loc),
+                        "path": path, "loc": Loc::from(edit.span.loc(source)),
                         "expect": edit.expect, "new_text": edit.new_text
                     })
                 })

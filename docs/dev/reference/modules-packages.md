@@ -17,10 +17,9 @@ When both formats exist, the DSL file takes precedence and a single format
 warning asks the user to remove the old file. Manifest warnings are shown for
 the current project's modules, not its dependencies. `--quiet` suppresses them.
 
-Manifest DSL lexer and parser diagnostics use one-based lines and columns. Columns
-count Unicode scalar values. The lexer records both endpoints of each token in
-UTF-8 bytes and in line/column coordinates. Both ranges include the quotes and
-escape spelling of a string literal. EOF follows trailing whitespace and comments.
+Manifest DSL spans are half-open UTF-8 byte ranges in the original text.
+String spans include quotes and escape spelling. EOF follows trailing whitespace
+and comments. Diagnostics use one-based lines and Unicode scalar columns.
 In `moon.pkg`, syntax errors produce E4192 at the offending span, which can
 be empty at EOF.
 The syntax tree retains these spans for declarations, field keys, nested values,
@@ -49,8 +48,8 @@ Manifest and `.mbtx` readers retain shared references to the original text in
 located declarations, warnings and errors. Rendering and fix collection consume
 that text directly, including after discovery fails or the file changes. Each
 discovery attempt owns its read cache, so a new watch iteration reads fresh
-inputs without invalidating earlier diagnostics. JSON diagnostics take their
-line and column ranges directly from the spans. Unknown ranges remain absent
+inputs without invalidating earlier diagnostics. JSON diagnostics derive line
+and column ranges from the original text. Unknown ranges remain absent
 internally and become `0:0-0:0` only when adapting to the existing JSON protocol.
 
 Each deprecated `is-main` or boolean `link` in a project's `moon.pkg` gets

@@ -129,16 +129,13 @@ pub fn render_manifest_warning(
     };
     let (Some(span), Some(source)) = (&warning.span, warning.source_text.as_deref()) else {
         let level = if denied { "Error" } else { "Warning" };
-        write!(
+        return writeln!(
             writer,
-            "{level}: [{:04}] {}",
+            "{level}: [{:04}] {}: {}",
             warning.code,
-            warning.path.display()
-        )?;
-        if let Some(span) = &warning.span {
-            write!(writer, ":{}:{}", span.loc.start.line, span.loc.start.column)?;
-        }
-        return writeln!(writer, ": {}", warning.message);
+            warning.path.display(),
+            warning.message,
+        );
     };
     let span = &span.bytes;
     SourceReport {

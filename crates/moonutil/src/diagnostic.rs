@@ -39,6 +39,12 @@ pub struct ManifestWarning {
     pub fix: Option<ManifestFix>,
 }
 
+impl ManifestWarning {
+    pub fn loc(&self) -> Option<Loc> {
+        Some(self.span.as_ref()?.loc(self.source_text.as_deref()?))
+    }
+}
+
 /// All edits in a manifest fix belong to the manifest that issued it.
 #[derive(Debug)]
 pub struct ManifestFix {
@@ -48,7 +54,7 @@ pub struct ManifestFix {
 
 #[derive(Debug)]
 pub struct ManifestEdit {
-    pub loc: Loc,
+    pub span: Span,
     pub expect: String,
     pub new_text: String,
 }
