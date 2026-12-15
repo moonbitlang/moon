@@ -167,30 +167,21 @@ fn moonbit_test_driver_internal_finish_read_string(
 
 ///|
 #cfg(any(target="wasm", target="wasm-gc"))
-fn fixedarray_to_bytes(arr : FixedArray[Byte]) -> Bytes = "%identity"
-
-///|
-#cfg(any(target="wasm", target="wasm-gc"))
 fn moonbit_test_driver_internal_string_from_extern(
   e : MoonbitTestDriverInternalExternString,
 ) -> String {
-  let buf = FixedArray::make(512, b'\x00')
-  let mut len = 0
+  let buf = @moonbitlang/core/prelude.StringBuilder()
   let handle = moonbit_test_driver_internal_begin_read_string(e)
   while true {
     let ch = moonbit_test_driver_internal_string_read_char(handle)
     if ch == -1 {
       break
-    } else {
-      let written_bytes_len = buf.set_utf16le_char(
-        len,
-        moonbit_unsafe_char_from_int(ch),
-      )
-      len += written_bytes_len
     }
+    // Moonrun returns UTF-16 code units, so preserve both halves of surrogate pairs.
+    buf.write_char(moonbit_unsafe_char_from_int(ch))
   }
   moonbit_test_driver_internal_finish_read_string(handle)
-  fixedarray_to_bytes(buf).to_unchecked_string(offset=0, len~).to_string()
+  buf.to_string()
 }
 
 // =========================================================
@@ -224,13 +215,13 @@ fn moonbit_test_driver_internal_native_parse_args() -> @moonbitlang/core/prelude
     let mut start = 0
     while i < s.length() {
       if moonbit_unsafe_char_from_int(string_get(s, i)) == sep {
-        res.push(s.unsafe_substring(start~, end=i))
+        res.push(s.exact_view(start~, end=i).to_owned())
         start = i + 1
       }
       i += 1
     }
     if start < s.length() {
-      res.push(s.unsafe_substring(start~, end=s.length()))
+      res.push(s.exact_view(start~).to_owned())
     }
     res
   }
@@ -247,8 +238,8 @@ fn moonbit_test_driver_internal_native_parse_args() -> @moonbitlang/core/prelude
     while colon >= 0 && string_get(arg, colon) != ':' {
       colon -= 1
     }
-    let file = arg.unsafe_substring(start=0, end=colon)
-    let ranges = arg.unsafe_substring(start=colon + 1, end=arg.length())
+    let file = arg.exact_view(end=colon).to_owned()
+    let ranges = arg.exact_view(start=colon + 1).to_owned()
     for range in moonbit_test_driver_internal_split_mbt_string(ranges, ',') {
       let start_and_end = moonbit_test_driver_internal_split_mbt_string(
         range, '-',
