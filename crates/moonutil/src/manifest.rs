@@ -115,6 +115,13 @@ impl ManifestFieldError {
     pub fn in_chain(error: &anyhow::Error) -> Option<&Self> {
         error.chain().find_map(|cause| cause.downcast_ref())
     }
+
+    /// Resolve labels only when their original input is available.
+    pub fn locations(&self) -> impl Iterator<Item = (&ManifestFieldLabel, crate::source::Loc)> {
+        self.declarations
+            .iter()
+            .filter_map(|(label, span)| Some((label, span.loc(self.source_text.as_deref()?))))
+    }
 }
 
 impl fmt::Display for ManifestFieldError {
@@ -126,15 +133,14 @@ impl fmt::Display for ManifestFieldError {
             self.message,
             self.path.display(),
         )?;
-        for (key, span) in &self.declarations {
-            let start = span.loc.start;
+        for (key, loc) in self.locations() {
             write!(
                 f,
                 "\n  `{}` at {}:{}:{}",
                 key.name(),
                 self.path.display(),
-                start.line,
-                start.column,
+                loc.start.line,
+                loc.start.column,
             )?;
         }
         Ok(())

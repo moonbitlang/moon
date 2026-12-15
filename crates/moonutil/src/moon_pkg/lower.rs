@@ -46,18 +46,6 @@ impl ParseError {
     }
 }
 
-impl std::fmt::Display for ParseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (message, span) = self.message_and_span();
-        let start = span.loc.start;
-        write!(
-            f,
-            "{message} at line {}, column {}",
-            start.line, start.column
-        )
-    }
-}
-
 fn value(expr: Located<Expr>) -> Result<Value, ParseError> {
     Ok(match expr.inner {
         Expr::String(s) => Value::String(s),

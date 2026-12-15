@@ -52,6 +52,18 @@ pub struct Span {
     pub loc: Loc,
 }
 
+impl Span {
+    /// Resolve a byte range against the original input, including any prefix
+    /// outside the parsed region (e.g. the shebang of an `.mbtx` script).
+    pub fn loc(&self, source: &str) -> Loc {
+        let mut start = Pos { line: 1, column: 1 };
+        start.advance(&source[..self.bytes.start]);
+        let mut end = start;
+        end.advance(&source[self.bytes.clone()]);
+        start..end
+    }
+}
+
 /// A source file and, when known, a range within the text that was parsed.
 /// Absence of a range denotes a file-level location, not a synthetic zero span.
 #[derive(Debug, Clone, PartialEq, Eq)]

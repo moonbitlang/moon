@@ -49,8 +49,8 @@ Manifest and `.mbtx` readers retain shared references to the original text in
 located declarations, warnings and errors. Rendering and fix collection consume
 that text directly, including after discovery fails or the file changes. Each
 discovery attempt owns its read cache, so a new watch iteration reads fresh
-inputs without invalidating earlier diagnostics. JSON diagnostics take their
-line and column ranges directly from the spans. Unknown ranges remain absent
+inputs without invalidating earlier diagnostics. JSON diagnostics derive line
+and column ranges from the original text. Unknown ranges remain absent
 internally and become `0:0-0:0` only when adapting to the existing JSON protocol.
 
 Each deprecated `is-main` or boolean `link` in a project's `moon.pkg` gets

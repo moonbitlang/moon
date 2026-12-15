@@ -195,6 +195,18 @@ pub fn parse_syntax(source: &str) -> anyhow::Result<Vec<Located<Declaration>>> {
     parse_syntax_region(source, 0..source.len())
 }
 
+// Readers without structured diagnostics format the error while the full
+// original input is still available.
+fn parse_error(source: &str, error: ParseError) -> anyhow::Error {
+    let (message, span) = error.message_and_span();
+    let start = span.loc(source).start;
+    anyhow::anyhow!(
+        "Parsing error: {message} at line {}, column {}",
+        start.line,
+        start.column
+    )
+}
+
 fn parse_syntax_region(
     source: &str,
     region: std::ops::Range<usize>,
@@ -206,7 +218,7 @@ fn parse_syntax_region(
         )
     })?;
     parse_tokens(source, lexer::tokenize_region(source, region)?)
-        .map_err(|error| anyhow::anyhow!("Parsing error: {error}"))
+        .map_err(|error| parse_error(source, error))
 }
 
 pub(crate) fn parse_tokens(
@@ -252,7 +264,7 @@ pub(crate) fn parse_region(source: &str, region: std::ops::Range<usize>) -> anyh
     // Lowering may inspect whitespace after a token. Keep absolute offsets
     // valid while preventing that lookahead from leaving the parsed region.
     super::lower_declarations(&source[..region.end], declarations)
-        .map_err(|error| anyhow::anyhow!("Parsing error: {error}"))
+        .map_err(|error| parse_error(source, error))
 }
 
 #[test]

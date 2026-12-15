@@ -41,18 +41,19 @@ fn manifest_error_renders_the_input_that_was_parsed() {
     };
     std::fs::write(&path, "// 猫\r\nwarnings = 123\r\n").unwrap();
     let first_error = parse();
-    assert_eq!(
-        JsonBuildDiagnostic::from(&first_error).value["loc"],
-        "2:12-2:15"
-    );
-    std::fs::write(&path, "// 猫\r\nwarnings = 456\r\n").unwrap();
+    std::fs::write(&path, "warnings = 456\n").unwrap();
     assert!(render(&first_error).contains("warnings = 123"));
 
     let error = parse();
     std::fs::remove_file(path).unwrap();
     assert!(render(&error).contains("warnings = 456"));
+    assert_eq!(JsonBuildDiagnostic::from(&error).value["loc"], "1:12-1:15");
     // A later attempt must not invalidate a diagnostic from the earlier input.
     assert!(render(&first_error).contains("warnings = 123"));
+    assert_eq!(
+        JsonBuildDiagnostic::from(&first_error).value["loc"],
+        "2:12-2:15"
+    );
 }
 
 #[test]
