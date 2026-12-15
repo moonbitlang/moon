@@ -24,7 +24,7 @@ use indexmap::IndexMap;
 use crate::{
     constants::DOT_MBT_DOT_MD,
     package::{Import, ImportSource},
-    source::SourceLocation,
+    source::{SourceLocation, SourceText},
 };
 
 #[derive(Debug, serde::Deserialize)]
@@ -81,7 +81,7 @@ impl MbtxFrontMatter {
     /// Decode declarations with positions in the original source. The logical
     /// filename need not exist; this entry point does not read the filesystem.
     pub fn parse(content: &str, path: &Path) -> anyhow::Result<Self> {
-        let source_text = Arc::new(content.to_owned());
+        let source_text = SourceText::shared(content);
         let (front_matter, body) = extract_mbtx_front_matter(content)?;
         let mut header = Self::default();
         let mut warnings = None;

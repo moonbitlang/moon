@@ -18,7 +18,7 @@
 
 //! Package-manifest warnings from discovery and package resolution.
 
-use crate::source::{Loc, Span};
+use crate::source::{Loc, SourceText, Span};
 use std::{path::PathBuf, sync::Arc};
 
 pub const DEPRECATED_SYNTAX: u32 = 27;
@@ -32,7 +32,7 @@ pub struct ManifestWarning {
     pub path: PathBuf,
     /// Legacy JSON manifests have no token locations.
     pub span: Option<Span>,
-    pub source_text: Option<Arc<String>>,
+    pub source_text: Option<Arc<SourceText>>,
     pub message: String,
     /// Module and package warning options, in precedence order.
     pub warn_list: String,
@@ -41,7 +41,7 @@ pub struct ManifestWarning {
 
 impl ManifestWarning {
     pub fn loc(&self) -> Option<Loc> {
-        Some(self.span.as_ref()?.loc(self.source_text.as_deref()?))
+        Some(self.source_text.as_ref()?.loc(self.span.as_ref()?))
     }
 }
 

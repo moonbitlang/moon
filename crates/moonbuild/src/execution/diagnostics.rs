@@ -142,7 +142,7 @@ impl JsonBuildDiagnostic {
                 .iter()
                 .map(|edit| {
                     serde_json::json!({
-                        "path": path, "loc": Loc::from(edit.span.loc(source)),
+                        "path": path, "loc": Loc::from(source.loc(&edit.span)),
                         "expect": edit.expect, "new_text": edit.new_text
                     })
                 })

@@ -85,6 +85,7 @@ pub fn render_manifest_field_error(
     else {
         return writeln!(writer, "{error}");
     };
+    let text = text.as_str();
     let path = error.path.to_string_lossy();
     // Ariadne omits the empty line after a final newline. Expose it for an EOF label.
     let with_final_line;
@@ -106,7 +107,7 @@ pub fn render_manifest_field_error(
     }
     .write(
         &path,
-        &ariadne::Source::from(text.as_str()),
+        &ariadne::Source::from(text),
         primary.bytes.clone(),
         error
             .declarations

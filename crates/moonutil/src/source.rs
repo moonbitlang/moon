@@ -18,7 +18,12 @@
 
 //! Format-independent positions in original source text.
 
-use std::{ops::Range, path::PathBuf};
+use std::{
+    fmt,
+    ops::Range,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 /// One-based position in the original source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,19 +32,6 @@ pub struct Pos {
     pub line: usize,
     /// Column in Unicode scalar values.
     pub column: usize,
-}
-
-impl Pos {
-    fn advance(&mut self, text: &str) {
-        for ch in text.chars() {
-            if ch == '\n' {
-                self.line += 1;
-                self.column = 1;
-            } else {
-                self.column += 1;
-            }
-        }
-    }
 }
 
 /// Half-open range in source coordinates.
@@ -52,14 +44,74 @@ pub struct Span {
 }
 
 impl Span {
-    /// Resolve a byte range against the original input, including any prefix
-    /// outside the parsed region (e.g. the shebang of an `.mbtx` script).
+    /// For a single error against borrowed input. Retained inputs share
+    /// their index through [`SourceText::loc`].
     pub fn loc(&self, source: &str) -> Loc {
-        let mut start = Pos { line: 1, column: 1 };
-        start.advance(&source[..self.bytes.start]);
-        let mut end = start;
-        end.advance(&source[self.bytes.clone()]);
-        start..end
+        LineIndex::new(&source[..self.bytes.end]).loc(source, self)
+    }
+}
+
+/// An immutable source snapshot. Cloning the owning `Arc` shares the index
+/// across diagnostics, even after the file on disk has changed.
+pub struct SourceText {
+    text: String,
+    lines: OnceLock<LineIndex>,
+}
+
+impl SourceText {
+    pub fn shared(text: impl Into<String>) -> Arc<Self> {
+        Arc::new(Self {
+            text: text.into(),
+            lines: OnceLock::new(),
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub fn loc(&self, span: &Span) -> Loc {
+        self.lines
+            .get_or_init(|| LineIndex::new(&self.text))
+            .loc(&self.text, span)
+    }
+}
+
+// Resolving a position must not change a declaration's equality or debug output.
+impl PartialEq for SourceText {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Eq for SourceText {}
+
+impl fmt::Debug for SourceText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.text.fmt(f)
+    }
+}
+
+struct LineIndex {
+    starts: Vec<usize>,
+}
+
+impl LineIndex {
+    fn new(text: &str) -> Self {
+        // Keep the empty final line after a trailing LF for EOF diagnostics.
+        let starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(offset, _)| offset + 1))
+            .collect();
+        Self { starts }
+    }
+
+    fn loc(&self, text: &str, span: &Span) -> Loc {
+        let position = |offset| {
+            let line = self.starts.partition_point(|&start| start <= offset);
+            let column = text[self.starts[line - 1]..offset].chars().count() + 1;
+            Pos { line, column }
+        };
+        position(span.bytes.start)..position(span.bytes.end)
     }
 }
 
@@ -71,5 +123,27 @@ pub struct SourceLocation {
     pub span: Option<Span>,
     /// The original text used to compute the range, when retained by its reader.
     /// Sharing it keeps a location usable after discovery returns or the file changes.
-    pub source_text: Option<std::sync::Arc<String>>,
+    pub source_text: Option<Arc<SourceText>>,
+}
+
+#[test]
+fn retained_input_builds_one_index_only_when_asked_for_positions() {
+    let text = "前😀\r\n\té\n";
+    let source = SourceText::shared(text);
+    let other = Arc::clone(&source);
+    let span = Span { bytes: 3..12 };
+    assert_eq!(&source.as_str()[span.bytes.clone()], "😀\r\n\té");
+    assert!(source.lines.get().is_none());
+    assert_eq!(
+        source.loc(&span),
+        Pos { line: 1, column: 2 }..Pos { line: 2, column: 3 }
+    );
+    let starts = source.lines.get().unwrap().starts.as_ptr();
+    let eof = Span {
+        bytes: text.len()..text.len(),
+    };
+    let end = Pos { line: 3, column: 1 };
+    assert_eq!(other.loc(&eof), end..end);
+    assert_eq!(starts, other.lines.get().unwrap().starts.as_ptr());
+    assert_eq!(source, SourceText::shared(text));
 }
