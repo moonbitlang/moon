@@ -666,12 +666,13 @@ pub struct MoonPkg {
     pub local_rules: Option<Vec<MoonModRule>>,
 }
 
-/// The written path and optional alias of one import, in the same original file.
+/// Source ranges of one written import, all in the same original file.
 /// Shared by all build targets that inherit this declaration.
 #[derive(Debug, Clone)]
 pub struct ImportSource {
     pub location: crate::source::SourceLocation,
     pub alias: Option<crate::source::Span>,
+    pub import_all: Option<crate::source::Span>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

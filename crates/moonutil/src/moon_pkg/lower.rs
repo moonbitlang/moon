@@ -100,6 +100,7 @@ fn option_import_spans(field: &Field) -> Vec<ImportSpans> {
             .map(|entry| ImportSpans {
                 path: entry.key.span.clone(),
                 alias: alias_span(&entry.value),
+                import_all: None,
             })
             .collect(),
         Expr::Array(entries) => entries
@@ -108,6 +109,7 @@ fn option_import_spans(field: &Field) -> Vec<ImportSpans> {
                 Expr::String(_) => Some(ImportSpans {
                     path: entry.span.clone(),
                     alias: None,
+                    import_all: None,
                 }),
                 Expr::Object(fields) => Some(ImportSpans {
                     path: fields
@@ -120,6 +122,13 @@ fn option_import_spans(field: &Field) -> Vec<ImportSpans> {
                         .iter()
                         .find(|field| field.key.inner == "alias")
                         .and_then(|field| alias_span(&field.value)),
+                    import_all: fields
+                        .iter()
+                        .find(|field| {
+                            matches!(field.key.inner.as_str(), "import-all" | "import_all")
+                                && matches!(field.value.inner, Expr::Bool(true))
+                        })
+                        .map(|field| field.key.span.clone()),
                 }),
                 _ => None,
             })
@@ -194,11 +203,24 @@ pub(crate) fn lower_declarations(
             } => {
                 if key.inner == "options" {
                     members = option_locations(source, &declaration.span, &fields);
-                    if let Some(Expr::Array(rules)) = fields
-                        .iter()
-                        .find(|field| field.key.inner == "rule")
-                        .map(|field| &field.value.inner)
-                    {
+                    let option = |name: &str| {
+                        fields
+                            .iter()
+                            .find(|field| field.key.inner == name)
+                            .map(|field| &field.value.inner)
+                    };
+                    if let Some(Expr::Object(backends)) = option("link") {
+                        for backend in backends {
+                            if let Expr::Object(settings) = &backend.value.inner
+                                && let Some(exports) =
+                                    settings.iter().find(|f| f.key.inner == "exports")
+                            {
+                                dsl.link_exports
+                                    .insert(backend.key.inner.clone(), exports.key.span.clone());
+                            }
+                        }
+                    }
+                    if let Some(Expr::Array(rules)) = option("rule") {
                         dsl.rule_names
                             .extend(rules.iter().filter_map(|rule| match &rule.inner {
                                 Expr::Object(fields) => rule_name_span(fields),
@@ -236,6 +258,7 @@ pub(crate) fn lower_declarations(
                         imports.push(ImportSpans {
                             path: item.path.span,
                             alias: item.alias.as_ref().map(|alias| alias.span.clone()),
+                            import_all: item.star.clone(),
                         });
                         if item.alias.is_none() && item.star.is_none() && allowed.is_none() {
                             return Value::String(item.path.inner);

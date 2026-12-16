@@ -514,6 +514,31 @@ fn convert_pkg_imports_preserve_aliases() {
 const IMPORT_ALL_WARNING: &str = "Importing all symbols from `example/lib` with `*` is deprecated. Use qualified names or explicit `using` declarations.";
 
 #[test]
+fn deprecated_import_all_highlights_the_written_marker() {
+    for (setting, marker) in [
+        (r#"{"example/lib": "*"}"#, r#""*""#),
+        (r#"[{"path": "example/lib", "alias": "*"}]"#, r#""*""#),
+        (
+            r#"[{"path": "example/lib", "alias": "lib", "import-all": true}]"#,
+            r#""import-all""#,
+        ),
+    ] {
+        let source = format!(r#"options("import": {setting})"#);
+        let mut warnings = Vec::new();
+        parse_package(&source, Path::new("moon.pkg"), &mut warnings).unwrap();
+        let [
+            PackageManifestWarning::DeprecatedSyntax {
+                span: Some(span), ..
+            },
+        ] = warnings.as_slice()
+        else {
+            panic!("expected a located deprecation for {source}: {warnings:?}");
+        };
+        assert_eq!(&source[span.bytes.clone()], marker);
+    }
+}
+
+#[test]
 fn convert_pkg_imports_preserve_import_all() {
     for (alias_syntax, alias) in [("", None), ("@named", Some("named"))] {
         let source = format!(r#"import {{ "example/lib" {alias_syntax} * }}"#);

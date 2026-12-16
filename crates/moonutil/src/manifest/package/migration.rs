@@ -54,7 +54,7 @@ impl Migration {
             .iter()
             .find(|field| self.keys.contains(&field.name.as_str()))
             .context("missing option key for package kind migration")?;
-        Ok(PackageManifestWarning::PackageKind {
+        Ok(PackageManifestWarning::DeprecatedSyntax {
             source_text: None,
             span: Some(field.key.clone()),
             message: self.message,

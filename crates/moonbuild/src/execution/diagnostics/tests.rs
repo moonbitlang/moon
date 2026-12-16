@@ -82,7 +82,7 @@ fn link_warning(path: &Path) -> moonutil::diagnostic::ManifestWarning {
     let mut warnings = Vec::new();
     moonutil::manifest::parse_package("options(link: false)", path, &mut warnings).unwrap();
     assert_eq!(warnings.len(), 1);
-    let moonutil::manifest::PackageManifestWarning::PackageKind {
+    let moonutil::manifest::PackageManifestWarning::DeprecatedSyntax {
         message,
         span,
         source_text,

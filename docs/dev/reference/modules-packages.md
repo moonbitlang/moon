@@ -15,7 +15,7 @@ and `--warn` compare the migration result while preserving the source manifests.
 `--dry-run` prints the planned commands.
 When both formats exist, the DSL file takes precedence and a single format
 warning asks the user to remove the old file. Manifest warnings are shown for
-the current project's modules, not its dependencies. `--quiet` suppresses them.
+the current project's modules. `--quiet` suppresses User Logs.
 
 Manifest DSL spans are half-open UTF-8 byte ranges in the original text.
 String spans include quotes and escape spelling. EOF follows trailing whitespace
@@ -50,12 +50,11 @@ Each discovery attempt reads fresh inputs without invalidating earlier
 diagnostics. Unknown ranges remain absent internally and become `0:0-0:0` only
 in the JSON protocol.
 
-Each deprecated `is-main` or boolean `link` in a project's `moon.pkg` gets
-warning 27 (`deprecated_syntax`) at its key. A structured `link` without a
-declared package kind also gets this warning. Package discovery reports each
-field once across target backends. Both check JSON formats carry it even with
-`--quiet`. The module, package, and command-line warning lists apply in that
-order. For example, `--warn-list=-27` suppresses the warning and its fix.
+Warning 27 (`deprecated_syntax`) points to the written token in `moon.pkg`.
+For legacy `moon.pkg.json`, `moon fmt` reports it at file level before migration.
+Package discovery reports it once across target backends. Both check JSON
+formats carry it even with `--quiet`. Warning lists apply in module, package,
+and command-line order. For example, `--warn-list=-27` suppresses it and its fix.
 A structured `link` with no explicit package kind requires the author to
 choose the kind. Boolean migrations can supply edits to [`moon fix`](fix.md).
 
@@ -170,9 +169,8 @@ warnings. Known fields with invalid types remain errors in every module, even
 when warnings are suppressed. This does not change the DSL's accepted declaration
 syntax or explicit errors for unsupported dependency sources.
 
-The same author-facing warning policy covers deprecated package `is-main`,
-boolean `link`, and `link.{wasm,wasm-gc,js,native}.exports`, including declarations
-without `pkgtype` and empty export lists. Package-kind flags still select their
+Warning 27 covers deprecated package `is-main`, boolean `link`, and backend
+`exports` keys, including empty export lists. Package-kind flags still select their
 existing kinds; use `pkgtype(kind: "executable")` or
 `pkgtype(kind: "foreign_library")` instead, and remove false flags. An executable
 declared with `pkgtype` takes precedence over either boolean `link` value and
@@ -196,8 +194,8 @@ and `postbuild`, produce unknown-key warnings and do not register lifecycle hook
 Moon ignores the removed package field `alert-list` and gives project-owned
 packages a migration warning. For example, `options("alert-list": "-foo")`
 becomes `warnings = "-alert_foo"`. The deprecated
-`test-import-all` spelling still read by the compiler receives a deprecation
-warning; it does not restore Moon's removed implicit test imports.
+`test-import-all` spelling still read by the compiler receives warning 27
+and does not restore Moon's removed implicit test imports.
 
 Package settings also have these direct declarations: `proof_enabled`,
 `max_concurrent_tests`, and `regex_backend` use assignments;
@@ -252,11 +250,9 @@ that track an explicit `@_` for the implicit prelude can still issue
 `unused_package` when the source uses no prelude symbols.
 
 A trailing `*` imports all symbols unqualified, with or without a named alias.
-This form is deprecated. Moon warns for declarations in the current project
-and standalone scripts, including legacy JSON imports with `"import-all": true`
-or the alias `"*"`. During deprecation, Moon continues passing import-all
-declarations to the compiler. The compiler supports unqualified import-all
-in `.mbtx` scripts and reports `E4228` in ordinary packages.
+Moon reports warning 27 at the `*` in project manifests and standalone scripts.
+Moon still passes the declaration to the compiler, which accepts it in
+`.mbtx` scripts and reports `E4228` in ordinary packages.
 
 An import without an explicit alias uses the package's last path component.
 For a module's root package, a major-version suffix is omitted: `a/b/v2`

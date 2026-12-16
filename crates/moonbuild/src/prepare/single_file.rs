@@ -29,7 +29,7 @@ use mooncake::{pkg::sync::sync_roots, registry::path as registry_path};
 use moonutil::{
     constants::{MOONBITLANG_CORE, SINGLE_FILE_TEST_MODULE},
     dependency::SourceDependencyInfo,
-    diagnostic::DiagnosticReporter,
+    diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning},
     front_matter::{MbtMdHeader, parse_front_matter_config},
     manifest::MoonMod,
     package::{Import, PkgJSONImport, pkg_json_imports_to_imports},
@@ -87,14 +87,30 @@ pub fn discover_single_file_project(
                     span: None,
                 },
                 alias: None,
+                import_all: None,
             }));
         }
         (header, config)
     };
 
     for import in &front_matter_config.imports {
-        if let Some(warning) = import.deprecated_import_all_warning() {
-            user_log.warn(warning.to_string());
+        if let Some((message, span)) = import.deprecated_import_all_warning() {
+            let source = import
+                .path()
+                .source
+                .as_ref()
+                .expect("script imports have a source");
+            reporter
+                .report(ManifestWarning {
+                    code: DEPRECATED_SYNTAX,
+                    path: source.location.file.clone(),
+                    span,
+                    source_text: source.location.source_text.clone(),
+                    message,
+                    warn_list: front_matter_config.warn_list.clone().unwrap_or_default(),
+                    fix: None,
+                })
+                .map_err(ProjectPreparationError::DiagnosticOutput)?;
         }
     }
 

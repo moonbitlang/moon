@@ -18,6 +18,118 @@
 
 use super::*;
 
+// Quiet JSON must still carry a diagnostic. A user log would disappear here.
+fn assert_package_deprecation(source: &str, loc: &str, message: &str) {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    std::fs::write(dir.join("moon.pkg"), source).unwrap();
+    std::fs::write(dir.join("lib.mbt"), "pub fn answer() -> Int { 42 }\n").unwrap();
+    let output = moon_cmd(&dir)
+        .args(["check", "--quiet", "--json"])
+        .assert()
+        .success()
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["summary"]["diagnostic_warnings"], 1);
+    assert_eq!(report["diagnostics"][0]["level"], "warning");
+    assert_eq!(report["diagnostics"][0]["loc"], loc);
+    let output = moon_cmd(&dir)
+        .args(["check", "--quiet", "--output-json", "--warn-list=@27"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let warning: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(warning["$message_type"], "diagnostic");
+    assert_eq!(warning["error_code"], 27);
+    assert_eq!(warning["level"], "error");
+    assert_eq!(warning["loc"], loc);
+    assert_eq!(warning["message"], message);
+    assert!(Path::new(warning["path"].as_str().unwrap()).ends_with("moon.pkg"));
+    moon_cmd(&dir)
+        .args(["check", "--quiet", "--output-json", "--warn-list=-27"])
+        .assert()
+        .success()
+        .stdout_eq("")
+        .stderr_eq("");
+}
+
+#[test]
+fn deprecated_test_import_all_points_to_the_quoted_key() {
+    assert_package_deprecation(
+        "options(\n  \"test-import-all\": true,\n)\n",
+        "2:3-2:20",
+        "`test-import-all` in moon.pkg is deprecated; use explicit imports instead.",
+    );
+}
+
+#[test]
+fn deprecated_link_exports_points_to_the_nested_key() {
+    assert_package_deprecation(
+        r#"pkgtype(kind: "library")
+options(link: {
+  "js": { "exports": [] }
+})"#,
+        "3:11-3:20",
+        "`link.js.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
+    );
+}
+
+#[test]
+fn deprecated_import_all_points_to_the_star_and_preserves_the_compiler_error() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        "import {\n  \"moonbitlang/core/math\" @named *\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib.mbt"), "pub fn answer() -> Int { 42 }\n").unwrap();
+    // Moon warns at the star. Disabling that warning still leaves moonc's
+    // independent rejection of import-all outside scripts.
+    for (flags, count) in [("--warn-list=-29", 1), ("--warn-list=-29-27", 0)] {
+        let output = moon_cmd(&dir)
+            .args(["check", "--json", "--quiet", flags])
+            .assert()
+            .code(1)
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(report["summary"]["diagnostic_warnings"], count);
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert!(diagnostics.iter().any(|d| d["error_code"] == 4228));
+        if count == 1 {
+            let warning = diagnostics.iter().find(|d| d["error_code"] == 27).unwrap();
+            assert_eq!(warning["level"], "warning");
+            assert_eq!(warning["loc"], "2:34-2:35");
+        }
+    }
+}
+
+#[test]
+fn fmt_reports_legacy_package_kind_warnings_before_migration() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    let source = r#"{"is-main": true, "link": true, "warn-list": "@27"}"#;
+    std::fs::write(dir.join("moon.pkg.json"), source).unwrap();
+
+    // Only fmt accepts legacy manifests. Promoting 27 must stop the migration.
+    moon_cmd(&dir)
+        .args(["fmt", "--quiet"])
+        .assert()
+        .code(1)
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+Error: [0027] [..]/moon.pkg.json: `is-main: true` is deprecated; use `pkgtype(kind: "executable")` instead.
+Error: [0027] [..]/moon.pkg.json: `link: true` is deprecated; remove it from executable packages.
+
+"#]]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("moon.pkg.json")).unwrap(),
+        source
+    );
+    assert!(!dir.join("moon.pkg").exists());
+}
+
 #[test]
 fn build_commands_finish_manifest_diagnostics_before_stopping() {
     let dir = TestDir::new_empty();
@@ -570,7 +682,13 @@ Warning: [0027]
    │     ╰─── Package manifest `[..]/moon.pkg` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.
 ───╯
 Warning: Unknown configuration key `link.native.cc_link_flags` in `[..]/moon.pkg`.
-Warning: `link.wasm-gc.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.
+Warning: [0027]
+   ╭─[ [..]/moon.pkg:8:18 ]
+   │
+ 8 │     "wasm-gc": { "exports": [] }
+   │                  ────┬────[..]
+   │                      ╰────── `link.wasm-gc.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.
+───╯
 Finished. moon: ran 2 tasks, now up to date
 
 "#]]);
