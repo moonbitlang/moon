@@ -66,9 +66,6 @@ pub enum PackageManifestWarning {
         path: PathBuf,
     },
     DeprecatedSupportedTargets,
-    DeprecatedTestImportAll {
-        manifest: &'static str,
-    },
     DeprecatedImportAll {
         package: String,
     },
@@ -107,10 +104,6 @@ impl std::fmt::Display for PackageManifestWarning {
             Self::DeprecatedSupportedTargets => f.write_str(
                 "`options(\"supported-targets\": ...)` in `moon.pkg` is deprecated. Please use `supported_targets = ...` instead.",
             ),
-            Self::DeprecatedTestImportAll { manifest } => write!(
-                f,
-                "`test-import-all` in {manifest} is deprecated; use explicit imports instead.",
-            ),
             Self::DeprecatedImportAll { package } => write!(
                 f,
                 "Importing all symbols from `{package}` with `*` is deprecated. Use qualified names or explicit `using` declarations.",
@@ -124,6 +117,18 @@ impl std::fmt::Display for PackageManifestWarning {
                 "`link.{backend}.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
             ),
             Self::DeprecatedSyntax { message, .. } => f.write_str(message),
+        }
+    }
+}
+
+impl PackageManifestWarning {
+    fn deprecated(message: String, span: Option<Span>, warn_list: Option<&str>) -> Self {
+        Self::DeprecatedSyntax {
+            message,
+            span,
+            source_text: None,
+            warn_list: warn_list.unwrap_or_default().to_owned(),
+            fix: None,
         }
     }
 }
@@ -818,9 +823,15 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     }
     collect_unknown_fields(unknown, path, warnings);
     if legacy_test_import_all.is_some() {
-        warnings.push(PackageManifestWarning::DeprecatedTestImportAll {
-            manifest: "moon.pkg",
-        });
+        let (_, key) = dsl
+            .field_keys()
+            .find(|(name, _)| *name == "test-import-all")
+            .expect("a decoded test-import-all option has a written key");
+        warnings.push(PackageManifestWarning::deprecated(
+            "`test-import-all` in moon.pkg is deprecated; use explicit imports instead.".into(),
+            Some(key.clone()),
+            warn_list.as_deref(),
+        ));
     }
     imports.collect_warnings(warnings);
     let (is_main, force_link) = resolve_package_kind(
@@ -903,9 +914,12 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         blackbox: pkg_json_imports_to_imports(j.test_import),
     };
     if j.legacy_test_import_all.is_some() {
-        warnings.push(PackageManifestWarning::DeprecatedTestImportAll {
-            manifest: "moon.pkg.json",
-        });
+        warnings.push(PackageManifestWarning::deprecated(
+            "`test-import-all` in moon.pkg.json is deprecated; use explicit imports instead."
+                .into(),
+            None,
+            j.warn_list.as_deref(),
+        ));
     }
     imports.collect_warnings(warnings);
 
@@ -916,13 +930,11 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         &[],
         path,
         |migration| {
-            warnings.push(PackageManifestWarning::DeprecatedSyntax {
-                message: migration.message,
-                span: None,
-                source_text: None,
-                warn_list: j.warn_list.clone().unwrap_or_default(),
-                fix: None,
-            });
+            warnings.push(PackageManifestWarning::deprecated(
+                migration.message,
+                None,
+                j.warn_list.as_deref(),
+            ));
             Ok(())
         },
     )?;

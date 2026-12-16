@@ -18,6 +18,50 @@
 
 use super::*;
 
+// Quiet JSON must still carry a diagnostic. A user log would disappear here.
+fn assert_package_deprecation(source: &str, loc: &str, message: &str) {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    std::fs::write(dir.join("moon.pkg"), source).unwrap();
+    std::fs::write(dir.join("lib.mbt"), "pub fn answer() -> Int { 42 }\n").unwrap();
+    let output = moon_cmd(&dir)
+        .args(["check", "--quiet", "--json"])
+        .assert()
+        .success()
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["summary"]["diagnostic_warnings"], 1);
+    assert_eq!(report["diagnostics"][0]["level"], "warning");
+    assert_eq!(report["diagnostics"][0]["loc"], loc);
+    let output = moon_cmd(&dir)
+        .args(["check", "--quiet", "--output-json", "--warn-list=@27"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let warning: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(warning["$message_type"], "diagnostic");
+    assert_eq!(warning["error_code"], 27);
+    assert_eq!(warning["level"], "error");
+    assert_eq!(warning["loc"], loc);
+    assert_eq!(warning["message"], message);
+    assert!(Path::new(warning["path"].as_str().unwrap()).ends_with("moon.pkg"));
+    moon_cmd(&dir)
+        .args(["check", "--quiet", "--output-json", "--warn-list=-27"])
+        .assert()
+        .success()
+        .stdout_eq("")
+        .stderr_eq("");
+}
+
+#[test]
+fn deprecated_test_import_all_points_to_the_quoted_key() {
+    assert_package_deprecation(
+        "options(\n  \"test-import-all\": true,\n)\n",
+        "2:3-2:20",
+        "`test-import-all` in moon.pkg is deprecated; use explicit imports instead.",
+    );
+}
+
 #[test]
 fn fmt_reports_legacy_package_kind_warnings_before_migration() {
     let dir = TestDir::new_empty();

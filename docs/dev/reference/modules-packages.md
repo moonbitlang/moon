@@ -195,8 +195,8 @@ and `postbuild`, produce unknown-key warnings and do not register lifecycle hook
 Moon ignores the removed package field `alert-list` and gives project-owned
 packages a migration warning. For example, `options("alert-list": "-foo")`
 becomes `warnings = "-alert_foo"`. The deprecated
-`test-import-all` spelling still read by the compiler receives a deprecation
-warning; it does not restore Moon's removed implicit test imports.
+`test-import-all` spelling still read by the compiler receives warning 27
+and does not restore Moon's removed implicit test imports.
 
 Package settings also have these direct declarations: `proof_enabled`,
 `max_concurrent_tests`, and `regex_backend` use assignments;
