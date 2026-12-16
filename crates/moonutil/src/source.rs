@@ -74,6 +74,27 @@ impl SourceText {
         self.lines.get_or_init(|| LineIndex::new(&self.text))
     }
 
+    /// Check characters in source order, recording line starts in the same pass.
+    /// A cached index saves the allocation, but never bypasses the caller's checks.
+    pub fn validate_and_index<E>(
+        &self,
+        mut check: impl FnMut(usize, char) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut chars = self.text.char_indices();
+        if self.lines.get().is_some() {
+            return chars.try_for_each(|(offset, ch)| check(offset, ch));
+        }
+        let mut starts = vec![0];
+        for (offset, ch) in chars {
+            check(offset, ch)?;
+            if ch == '\n' {
+                starts.push(offset + 1);
+            }
+        }
+        self.lines.get_or_init(|| LineIndex { starts });
+        Ok(())
+    }
+
     pub fn loc(&self, span: &Span) -> Loc {
         self.index().loc(&self.text, span)
     }
@@ -176,6 +197,18 @@ fn retained_input_builds_one_index_only_when_asked_for_positions() {
     assert_eq!(other.loc(&eof), end..end);
     assert_eq!(starts, other.lines.get().unwrap().starts.as_ptr());
     assert_eq!(source, SourceText::shared(text));
+}
+
+#[test]
+fn validation_publishes_only_complete_indexes_and_still_runs_on_cached_input() {
+    let source = SourceText::shared("猫\r\n!\n");
+    let reject_bang = |offset, ch| if ch == '!' { Err(offset) } else { Ok(()) };
+    assert_eq!(source.validate_and_index(reject_bang), Err(5));
+    assert!(source.lines.get().is_none());
+
+    source.validate_and_index(|_, _| Ok::<_, ()>(())).unwrap();
+    assert_eq!(source.lines.get().unwrap().starts, [0, 5, 7]);
+    assert_eq!(source.validate_and_index(reject_bang), Err(5));
 }
 
 #[test]

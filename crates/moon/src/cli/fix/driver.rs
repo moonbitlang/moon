@@ -301,7 +301,7 @@ impl Sources {
             .entry(path.to_owned())
             .or_insert_with(|| {
                 let source = read(path).map_err(|_| SkipReason::Unreadable)?;
-                check_positions(source.as_str())?;
+                check_positions(&source)?;
                 Ok(source)
             })
             .as_deref()
@@ -317,20 +317,20 @@ impl Sources {
 }
 
 /// Reject files where moonc may count positions differently.
-fn check_positions(text: &str) -> Result<(), SkipReason> {
+fn check_positions(source: &SourceText) -> Result<(), SkipReason> {
     let mut length = 0;
-    for (offset, c) in text.char_indices() {
+    source.validate_and_index(|offset, c| {
         if c == '\n' {
             length = 0;
-            continue;
+            return Ok(());
         }
         length += 1;
-        let lone_cr = c == '\r' && !text[offset..].starts_with("\r\n");
+        let lone_cr = c == '\r' && !source.as_str()[offset..].starts_with("\r\n");
         if lone_cr || matches!(c, '\u{2028}' | '\u{2029}') || length >= 65535 {
             return Err(SkipReason::UnreliablePositions);
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn parse_loc(loc: &str) -> Option<Loc> {
