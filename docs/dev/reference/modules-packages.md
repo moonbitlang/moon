@@ -15,7 +15,7 @@ and `--warn` compare the migration result while preserving the source manifests.
 `--dry-run` prints the planned commands.
 When both formats exist, the DSL file takes precedence and a single format
 warning asks the user to remove the old file. Manifest warnings are shown for
-the current project's modules, not its dependencies. `--quiet` suppresses them.
+the current project's modules. `--quiet` suppresses User Logs.
 
 Manifest DSL spans are half-open UTF-8 byte ranges in the original text.
 String spans include quotes and escape spelling. EOF follows trailing whitespace
@@ -50,12 +50,11 @@ Each discovery attempt reads fresh inputs without invalidating earlier
 diagnostics. Unknown ranges remain absent internally and become `0:0-0:0` only
 in the JSON protocol.
 
-Each deprecated `is-main` or boolean `link` in a project's `moon.pkg` gets
-warning 27 (`deprecated_syntax`) at its key. A structured `link` without a
-declared package kind also gets this warning. Package discovery reports each
-field once across target backends. Both check JSON formats carry it even with
-`--quiet`. The module, package, and command-line warning lists apply in that
-order. For example, `--warn-list=-27` suppresses the warning and its fix.
+Warning 27 (`deprecated_syntax`) points to the written token in `moon.pkg`.
+For legacy `moon.pkg.json`, `moon fmt` reports it at file level before migration.
+Package discovery reports it once across target backends. Both check JSON
+formats carry it even with `--quiet`. Warning lists apply in module, package,
+and command-line order. For example, `--warn-list=-27` suppresses it and its fix.
 A structured `link` with no explicit package kind requires the author to
 choose the kind. Boolean migrations can supply edits to [`moon fix`](fix.md).
 

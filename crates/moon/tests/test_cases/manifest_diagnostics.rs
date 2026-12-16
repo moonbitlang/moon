@@ -19,6 +19,31 @@
 use super::*;
 
 #[test]
+fn fmt_reports_legacy_package_kind_warnings_before_migration() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    let source = r#"{"is-main": true, "link": true, "warn-list": "@27"}"#;
+    std::fs::write(dir.join("moon.pkg.json"), source).unwrap();
+
+    // Only fmt accepts legacy manifests. Promoting 27 must stop the migration.
+    moon_cmd(&dir)
+        .args(["fmt", "--quiet"])
+        .assert()
+        .code(1)
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+Error: [0027] [..]/moon.pkg.json: `is-main: true` is deprecated; use `pkgtype(kind: "executable")` instead.
+Error: [0027] [..]/moon.pkg.json: `link: true` is deprecated; remove it from executable packages.
+
+"#]]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("moon.pkg.json")).unwrap(),
+        source
+    );
+    assert!(!dir.join("moon.pkg").exists());
+}
+
+#[test]
 fn build_commands_finish_manifest_diagnostics_before_stopping() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();

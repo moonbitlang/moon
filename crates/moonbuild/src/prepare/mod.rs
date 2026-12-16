@@ -175,7 +175,7 @@ pub fn report_discovery_warnings(
             } => match warning {
                 PackageManifestWarning::PackageKind {
                     message,
-                    span: Some(span),
+                    span,
                     source_text,
                     warn_list,
                     fix,
@@ -183,7 +183,7 @@ pub fn report_discovery_warnings(
                     reporter.report(ManifestWarning {
                         code: DEPRECATED_SYNTAX,
                         path,
-                        span: Some(span),
+                        span,
                         source_text,
                         message,
                         warn_list: format!(
