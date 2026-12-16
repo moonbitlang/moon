@@ -50,7 +50,7 @@ struct Outcome {
 
 fn outcome(plan: FixPlan) -> Outcome {
     for change in plan.changes.values() {
-        assert_ne!(change.original, change.fixed);
+        assert_ne!(change.original.as_str(), change.fixed);
     }
     Outcome {
         fixed: plan
@@ -89,9 +89,9 @@ fn plan_with(
         .iter()
         .map(|(path, backends)| (PathBuf::from(path), backends.iter().copied().collect()))
         .collect();
-    let files: BTreeMap<PathBuf, String> = files
+    let files: BTreeMap<_, _> = files
         .iter()
-        .map(|(path, text)| (PathBuf::from(path), text.to_string()))
+        .map(|(path, text)| (PathBuf::from(path), SourceText::shared(*text)))
         .collect();
     outcome(plan_fixes(&proposals, &compiled, |path| {
         files

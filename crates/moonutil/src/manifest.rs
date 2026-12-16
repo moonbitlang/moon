@@ -36,6 +36,7 @@ use crate::{
     dependency::SourceDependencyInfo,
     module::ModuleValidationError,
     moon_pkg,
+    source::SourceText,
     target::TargetBackend,
 };
 
@@ -49,15 +50,15 @@ pub use crate::package::{MoonPkg, MoonPkgJSON, SupportedTargetsDeclKind};
 /// Read cache for one discovery attempt. Parsed declarations, warnings and errors
 /// retain their own shared text; dropping this cache does not invalidate them.
 #[derive(Debug, Default)]
-pub struct ManifestSources(Mutex<HashMap<PathBuf, Arc<String>>>);
+pub struct ManifestSources(Mutex<HashMap<PathBuf, Arc<SourceText>>>);
 
 impl ManifestSources {
     /// Aliased module roots in a parallel scan must parse the same buffer.
-    pub fn read(&self, path: &Path) -> std::io::Result<Arc<String>> {
+    pub fn read(&self, path: &Path) -> std::io::Result<Arc<SourceText>> {
         if let Some(text) = self.0.lock().unwrap().get(path).cloned() {
             return Ok(text);
         }
-        let text = Arc::new(std::fs::read_to_string(path)?);
+        let text = SourceText::shared(std::fs::read_to_string(path)?);
         let mut files = self.0.lock().unwrap();
         Ok(Arc::clone(files.entry(path.into()).or_insert(text)))
     }
@@ -69,7 +70,7 @@ pub struct ManifestFieldError {
     pub error_code: u32,
     pub message: String,
     pub path: PathBuf,
-    pub source_text: Option<Arc<String>>,
+    pub source_text: Option<Arc<SourceText>>,
     /// The primary key or value followed by related source locations, when available.
     pub declarations: Vec<(ManifestFieldLabel, crate::source::Span)>,
 }
@@ -120,7 +121,7 @@ impl ManifestFieldError {
     pub fn locations(&self) -> impl Iterator<Item = (&ManifestFieldLabel, crate::source::Loc)> {
         self.declarations
             .iter()
-            .filter_map(|(label, span)| Some((label, span.loc(self.source_text.as_deref()?))))
+            .filter_map(|(label, span)| Some((label, self.source_text.as_ref()?.loc(span))))
     }
 }
 
@@ -742,7 +743,7 @@ pub fn read_package_desc_file_from_path_with_supported_targets_decl(
         Some(filename) if filename == OsStr::new(MOON_PKG) => {
             let source = match sources {
                 Some(sources) => sources.read(path)?,
-                None => std::sync::Arc::new(std::fs::read_to_string(path)?),
+                None => SourceText::shared(std::fs::read_to_string(path)?),
             };
             package::parse_package_dsl(source, path, warnings)
         }

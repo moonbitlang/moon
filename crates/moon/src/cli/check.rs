@@ -451,7 +451,7 @@ pub(super) type EditableSources = BTreeMap<PathBuf, BTreeSet<FixOrigin>>;
 pub(super) struct CollectedManifestDiagnostic {
     pub diagnostic: moonbuild::execution::JsonBuildDiagnostic,
     /// Fixes can depend on another declaration, such as the package kind.
-    pub original: Option<(PathBuf, std::sync::Arc<String>)>,
+    pub original: Option<(PathBuf, std::sync::Arc<moonutil::source::SourceText>)>,
 }
 
 /// The structured result of one check, for commands that consume its

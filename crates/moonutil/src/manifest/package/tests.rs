@@ -26,7 +26,7 @@ use crate::{
 
 fn convert_test_pkg_dsl(source: &str) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     parse_package_dsl(
-        std::sync::Arc::new(source.to_owned()),
+        SourceText::shared(source),
         Path::new("moon.pkg"),
         &mut Vec::new(),
     )
@@ -79,7 +79,7 @@ fn assert_pkg_dsl_matches_json(source: &str, json: Value) {
     let mut dsl_warnings = Vec::new();
     let mut json_warnings = Vec::new();
     let (actual, actual_decl) = parse_package_dsl(
-        std::sync::Arc::new(source.to_owned()),
+        SourceText::shared(source),
         Path::new("moon.pkg"),
         &mut dsl_warnings,
     )
@@ -767,7 +767,7 @@ fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
             );
             let mut warnings = Vec::new();
             let (pkg, _) = parse_package_dsl(
-                std::sync::Arc::new(source.clone()),
+                SourceText::shared(source),
                 Path::new("moon.pkg"),
                 &mut warnings,
             )
@@ -872,7 +872,7 @@ import {{ "example/lib" {alias} }} {suffix}
                 );
                 let mut warnings = Vec::new();
                 let (pkg, _) = parse_package_dsl(
-                    std::sync::Arc::new(source.clone()),
+                    SourceText::shared(source),
                     Path::new("moon.pkg"),
                     &mut warnings,
                 )

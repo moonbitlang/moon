@@ -64,16 +64,13 @@ rule(name: "duplicate", command: "first")
 rule(name: "duplicate", command: "second")"#;
     let mut warnings = Vec::new();
     let error = parse_package(source, std::path::Path::new("moon.pkg"), &mut warnings).unwrap_err();
-    assert_eq!(
-        moonutil::manifest::ManifestFieldError::in_chain(&error)
-            .unwrap()
-            .message,
-        "Duplicate rule name `duplicate`"
-    );
+    let field = moonutil::manifest::ManifestFieldError::in_chain(&error).unwrap();
+    assert_eq!(field.message, "Duplicate rule name `duplicate`");
     let [
         PackageManifestWarning::DeprecatedImportAll { package },
         PackageManifestWarning::PackageKind {
             span: Some(span),
+            source_text: Some(text),
             warn_list,
             fix: Some(fix),
             ..
@@ -83,6 +80,10 @@ rule(name: "duplicate", command: "second")"#;
         panic!("warnings before the error must survive: {warnings:?}")
     };
     assert_eq!(package, "example/lib");
+    assert!(std::sync::Arc::ptr_eq(
+        text,
+        field.source_text.as_ref().unwrap()
+    ));
     assert_eq!(&source[span.bytes.clone()], "link");
     assert_eq!(warn_list, "+27");
     assert_eq!(fix.edits.len(), 1);

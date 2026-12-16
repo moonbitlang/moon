@@ -22,6 +22,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::Context;
@@ -38,6 +39,7 @@ use crate::{
         PackageKind, PkgJSONImport, PkgJSONImportItem, PkgType, SupportedTargetsDeclKind,
         pkg_json_imports_to_imports,
     },
+    source::SourceText,
     supported_targets::resolve_supported_targets,
     target::TargetBackend,
 };
@@ -81,7 +83,7 @@ pub enum PackageManifestWarning {
         message: String,
         /// Legacy JSON declarations have no source location or automatic fix.
         span: Option<crate::source::Span>,
-        source_text: Option<std::sync::Arc<String>>,
+        source_text: Option<Arc<SourceText>>,
         warn_list: String,
         fix: Option<ManifestFix>,
     },
@@ -135,7 +137,7 @@ pub fn parse_package(
     path: &Path,
     warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<MoonPkg> {
-    Ok(parse_package_dsl(std::sync::Arc::new(source.to_owned()), path, warnings)?.0)
+    Ok(parse_package_dsl(SourceText::shared(source), path, warnings)?.0)
 }
 
 /// Decode a legacy `moon.pkg.json`, retaining warnings even if decoding fails.
@@ -168,7 +170,7 @@ pub(super) fn parse_package_json_with_supported_targets_decl(
         | Import::Alias {
             path: import_path, ..
         }) = import;
-        import_path.source = Some(std::sync::Arc::new(crate::package::ImportSource {
+        import_path.source = Some(Arc::new(crate::package::ImportSource {
             location: crate::source::SourceLocation {
                 file: path.to_owned(),
                 span: None,
@@ -183,28 +185,29 @@ pub(super) fn parse_package_json_with_supported_targets_decl(
 }
 
 pub(super) fn parse_package_dsl(
-    source: std::sync::Arc<String>,
+    source: Arc<SourceText>,
     path: &Path,
     warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let first_warning = warnings.len();
     let result = (|| {
-        let tokens = moon_pkg::tokenize(&source, 0).map_err(|error| {
+        let text = source.as_str();
+        let tokens = moon_pkg::tokenize(text, 0).map_err(|error| {
             ManifestFieldError::syntax(path, error.span, error.kind.to_string())
         })?;
         let syntax_error = |error: moon_pkg::ParseError| {
             ManifestFieldError::syntax(path, error.span().clone(), error.to_string())
         };
-        let declarations = moon_pkg::parse_tokens(&source, tokens).map_err(syntax_error)?;
+        let declarations = moon_pkg::parse_tokens(text, tokens).map_err(syntax_error)?;
         checks::check_declarations(&declarations, path)?;
-        let dsl = moon_pkg::lower_declarations(&source, declarations).map_err(syntax_error)?;
+        let dsl = moon_pkg::lower_declarations(text, declarations).map_err(syntax_error)?;
         convert_pkg_dsl_to_package_with_supported_targets_decl(&dsl, &source, path, warnings)
     })();
     // Attach the input even on failure: declarations and notices may outlive
     // this parse attempt, and a later read may see different file contents.
     for warning in &mut warnings[first_warning..] {
         if let PackageManifestWarning::PackageKind { source_text, .. } = warning {
-            *source_text = Some(std::sync::Arc::clone(&source));
+            *source_text = Some(Arc::clone(&source));
         }
     }
     result.map_err(|mut error: anyhow::Error| {
@@ -445,7 +448,7 @@ fn collect_import_warnings(
 /// Project the checked declarations into the fields consumed by the package decoder.
 fn normalize_pkg_dsl(
     dsl: &moon_pkg::Dsl,
-    source: &std::sync::Arc<String>,
+    source: &Arc<SourceText>,
     path: &Path,
     warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(Map<String, Value>, PackageImports)> {
@@ -537,11 +540,11 @@ fn normalize_pkg_dsl(
                 path: import_path, ..
             }) = import;
             let spans = spans.next().expect("each DSL import has a path token");
-            import_path.source = Some(std::sync::Arc::new(crate::package::ImportSource {
+            import_path.source = Some(Arc::new(crate::package::ImportSource {
                 location: crate::source::SourceLocation {
                     file: path.to_owned(),
                     span: Some(spans.path.clone()),
-                    source_text: Some(std::sync::Arc::clone(source)),
+                    source_text: Some(Arc::clone(source)),
                 },
                 alias: spans.alias.clone(),
             }));
@@ -723,7 +726,7 @@ impl ManifestFieldError {
 
 fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     dsl: &moon_pkg::Dsl,
-    source: &std::sync::Arc<String>,
+    source: &Arc<SourceText>,
     path: &Path,
     warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
@@ -827,7 +830,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         &dsl.field_locations,
         path,
         |migration| {
-            warnings.push(migration.warning(dsl, source, warn_list.as_deref())?);
+            warnings.push(migration.warning(dsl, source.as_str(), warn_list.as_deref())?);
             Ok(())
         },
     )?;

@@ -46,7 +46,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use moonutil::source::{Loc, Pos, SourceText};
 use serde::Deserialize;
 
 /// One replacement proposed by moonc, as its JSON contract describes it.
@@ -157,7 +159,7 @@ pub(crate) struct SkippedFix {
 /// The new content of one file and the fixes that produce it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileChange {
-    pub original: String,
+    pub original: Arc<SourceText>,
     pub fixed: String,
     /// The applied fixes, in file order.
     pub fixes: Vec<Fix>,
@@ -187,7 +189,7 @@ impl FixPlan {
 pub(crate) fn plan_fixes<K: Ord>(
     proposals: &BTreeMap<K, BTreeSet<Fix>>,
     compiled: &BTreeMap<PathBuf, BTreeSet<K>>,
-    mut read: impl FnMut(&Path) -> std::io::Result<String>,
+    mut read: impl FnMut(&Path) -> std::io::Result<Arc<SourceText>>,
 ) -> FixPlan {
     let mut plan = FixPlan::default();
     let mut sources = Sources::default();
@@ -241,8 +243,8 @@ pub(crate) fn plan_fixes<K: Ord>(
         }
     }
     for (path, (fixes, mut edits)) in by_file {
-        let original = sources.text(&path).to_owned();
-        let mut fixed = original.clone();
+        let original = Arc::clone(sources.original(&path));
+        let mut fixed = original.as_str().to_owned();
         // Right to left, so earlier offsets stay valid.
         edits.sort_by_key(|edit| std::cmp::Reverse(edit.start));
         for edit in edits {
@@ -286,82 +288,67 @@ fn agreed<K: Ord>(
 /// File contents read once each, and whether moonc's positions hold in them.
 #[derive(Default)]
 struct Sources {
-    files: BTreeMap<PathBuf, Result<Source, SkipReason>>,
-}
-
-struct Source {
-    text: String,
-    line_starts: Vec<usize>,
+    files: BTreeMap<PathBuf, Result<Arc<SourceText>, SkipReason>>,
 }
 
 impl Sources {
     fn get(
         &mut self,
         path: &Path,
-        read: &mut impl FnMut(&Path) -> std::io::Result<String>,
-    ) -> Result<&Source, SkipReason> {
+        read: &mut impl FnMut(&Path) -> std::io::Result<Arc<SourceText>>,
+    ) -> Result<&SourceText, SkipReason> {
         self.files
             .entry(path.to_owned())
-            .or_insert_with(|| Source::new(read(path).map_err(|_| SkipReason::Unreadable)?))
-            .as_ref()
+            .or_insert_with(|| {
+                let source = read(path).map_err(|_| SkipReason::Unreadable)?;
+                check_positions(&source)?;
+                Ok(source)
+            })
+            .as_deref()
             .map_err(Clone::clone)
     }
 
-    /// The text of a file that an earlier `get` read.
-    fn text(&self, path: &Path) -> &str {
-        &self.files[path]
+    /// The snapshot of a file that an earlier `get` read.
+    fn original(&self, path: &Path) -> &Arc<SourceText> {
+        self.files[path]
             .as_ref()
             .expect("only readable files have resolved edits")
-            .text
     }
 }
 
-impl Source {
-    /// Index the original bytes while checking that moonc's positions are reliable.
-    fn new(text: String) -> Result<Self, SkipReason> {
-        let mut line_starts = vec![0];
-        let mut length = 0;
-        for (offset, c) in text.char_indices() {
-            if c == '\n' {
-                line_starts.push(offset + 1);
-                length = 0;
-                continue;
-            }
-            length += 1;
-            let lone_cr = c == '\r' && !text[offset..].starts_with("\r\n");
-            if lone_cr || matches!(c, '\u{2028}' | '\u{2029}') || length >= 65535 {
-                return Err(SkipReason::UnreliablePositions);
-            }
+/// Reject files where moonc may count positions differently.
+fn check_positions(source: &SourceText) -> Result<(), SkipReason> {
+    let mut length = 0;
+    source.validate_and_index(|offset, c| {
+        if c == '\n' {
+            length = 0;
+            return Ok(());
         }
-        Ok(Self { text, line_starts })
-    }
+        length += 1;
+        let lone_cr = c == '\r' && !source.as_str()[offset..].starts_with("\r\n");
+        if lone_cr || matches!(c, '\u{2028}' | '\u{2029}') || length >= 65535 {
+            return Err(SkipReason::UnreliablePositions);
+        }
+        Ok(())
+    })
+}
 
-    /// Columns count Unicode scalars. A range can end just past the last
-    /// character of a line, but cannot split a CRLF pair.
-    fn byte_offset(&self, position: &str) -> Option<usize> {
-        let zero_based = |s: &str| {
-            if !s.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            s.parse::<usize>().ok()?.checked_sub(1)
-        };
-        let (line, column) = position.split_once(':')?;
-        let start = *self.line_starts.get(zero_based(line)?)?;
-        let line = self.text[start..].split(['\r', '\n']).next()?;
-        let offset = line
-            .char_indices()
-            .map(|(i, _)| i)
-            .chain([line.len()])
-            .nth(zero_based(column)?)?;
-        Some(start + offset)
-    }
-
-    fn edit_range(&self, loc: &str) -> Option<(usize, usize)> {
-        let (start, end) = loc.split_once('-')?;
-        let start = self.byte_offset(start)?;
-        let end = self.byte_offset(end)?;
-        (start <= end).then_some((start, end))
-    }
+fn parse_loc(loc: &str) -> Option<Loc> {
+    let number = |s: &str| {
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        s.parse::<usize>().ok()
+    };
+    let position = |s: &str| {
+        let (line, column) = s.split_once(':')?;
+        Some(Pos {
+            line: number(line)?,
+            column: number(column)?,
+        })
+    };
+    let (start, end) = loc.split_once('-')?;
+    Some(position(start)?..position(end)?)
 }
 
 /// An edit that passed its checks, as a byte range of its file.
@@ -426,7 +413,7 @@ fn conflicts_with_selected(
 fn resolve(
     fix: &Fix,
     sources: &mut Sources,
-    read: &mut impl FnMut(&Path) -> std::io::Result<String>,
+    read: &mut impl FnMut(&Path) -> std::io::Result<Arc<SourceText>>,
 ) -> Result<Vec<ResolvedEdit>, SkipReason> {
     if fix.edits.is_empty() {
         return Err(SkipReason::NoEdits);
@@ -434,10 +421,11 @@ fn resolve(
     let mut resolved = Vec::with_capacity(fix.edits.len());
     for edit in &fix.edits {
         let source = sources.get(&edit.path, read)?;
-        let text = source.text.as_str();
-        let (start, end) = source
-            .edit_range(&edit.loc)
-            .ok_or(SkipReason::BadLocation)?;
+        let text = source.as_str();
+        let std::ops::Range { start, end } = parse_loc(&edit.loc)
+            .and_then(|loc| source.span(loc))
+            .ok_or(SkipReason::BadLocation)?
+            .bytes;
         if text[start..end] != edit.expect {
             return Err(SkipReason::ExpectMismatch);
         }
@@ -505,7 +493,12 @@ fn check_touching_edits<'a>(
             continue;
         }
         new_text.push_str(&last.new_text);
-        if joins_tokens(sources.text(&first.path), first.start, last.end, &new_text) {
+        if joins_tokens(
+            sources.original(&first.path).as_str(),
+            first.start,
+            last.end,
+            &new_text,
+        ) {
             return Err(SkipReason::JoinsTokens);
         }
     }
