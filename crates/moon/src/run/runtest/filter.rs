@@ -409,8 +409,9 @@ pub(crate) enum PanicTestSupport {
 }
 
 impl PanicTestSupport {
-    pub(crate) fn for_test_run(backend: TargetBackend) -> Self {
-        if backend.is_native() {
+    pub(crate) fn for_test_run(backend: TargetBackend, bench: bool) -> Self {
+        // Native benchmarks need a measurement and cannot use the isolated panic runner.
+        if bench && backend.is_native() {
             Self::Unsupported
         } else {
             Self::Synchronous

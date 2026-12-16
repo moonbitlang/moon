@@ -21,23 +21,26 @@ use snapbox::IntoData;
 
 #[test]
 fn panic_annotation_and_legacy_names_both_expect_a_panic() {
-    let dir = TestDir::new("panic.in");
-    let data = moon_cmd(&dir)
-        .args(["test"])
-        .assert()
-        .failure()
-        .get_output()
-        .stdout
-        .to_owned();
-    let out = String::from_utf8_lossy(&data).to_string();
-    check(
-        &out,
-        expect![[r#"
-            ordinary test ran
-            [username/hello] test lib/hello_wbtest.mbt:3 ("panic") failed: panic is expected
-            Total tests: 6, passed: 3, failed: 1, skipped: 2.
-        "#]],
-    );
+    let dir = Fixture::readonly("panic.in");
+    for target in [
+        "wasm-gc",
+        "native",
+        #[cfg(not(windows))]
+        "llvm",
+    ] {
+        // Both the anonymous #panic and the panic-prefixed trap pass. The
+        // panic-prefixed case that returns is the only failure.
+        moon_cmd(&dir)
+            .args(["test", "--target", target])
+            .assert()
+            .code(2)
+            .stdout_eq(snapbox::str![[r#"
+ordinary test ran
+[username/hello] test lib/hello_wbtest.mbt:3 ("panic") failed: panic is expected
+Total tests: 6, passed: 3, failed: 1, skipped: 2.
+
+"#]]);
+    }
 }
 
 #[test]
@@ -90,36 +93,6 @@ fn synchronous_panic_tests_distinguish_raised_errors_from_backend_failures() {
 }
 
 #[test]
-fn native_panic_tests_are_unsupported() {
-    let dir = Fixture::readonly("panic.in");
-    for target in [
-        "native",
-        #[cfg(not(windows))]
-        "llvm",
-    ] {
-        // The named and anonymous panic cases are unsupported. Only the ordinary sibling runs.
-        moon_cmd(&dir)
-            .args(["test", "--target", target])
-            .assert()
-            .success()
-            .stdout_eq("ordinary test ran\nTotal tests: 6, passed: 1, failed: 0, skipped: 2, unsupported: 3.\n");
-        moon_cmd(&dir)
-            .args([
-                "test",
-                "--target",
-                target,
-                "--build-only",
-                "--filter",
-                "panic*",
-            ])
-            .assert()
-            .success()
-            .stdout_eq("{\"artifacts_path\":[]}\n");
-    }
-}
-
-#[test]
-#[ignore = "requires native panic test execution"]
 fn native_panic_tests_run_in_isolation() {
     let dir = Fixture::readonly("precise_panic");
     for target in [
@@ -170,7 +143,6 @@ fn native_panic_tests_run_in_isolation() {
 }
 
 #[test]
-#[ignore = "requires native panic test execution"]
 fn ordinary_packages_finish_before_isolated_panics() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), r#"name = "test/order""#).unwrap();
@@ -216,7 +188,7 @@ fn native_panic_tests_respect_skip_selection() {
         ),
         (
             vec!["--include-skipped"],
-            "Total tests: 1, passed: 0, failed: 0, unsupported: 1.\n",
+            "Total tests: 1, passed: 1, failed: 0.\n",
         ),
     ] {
         moon_cmd(&dir)
@@ -287,7 +259,7 @@ extern "C" fn stop(code : Int) -> Unit = "_exit"
 #cfg(target="js")
 extern "js" fn stop(code : Int) -> Unit = "(code) => process.exit(code)"
 fn init { stop(0) }
-test "never started" { panic() }
+test "panic never started" { panic() }
 "#,
     )
     .unwrap();
@@ -305,7 +277,6 @@ test "never started" { panic() }
 }
 
 #[test]
-#[ignore = "requires native panic test execution"]
 fn native_exit_after_return_does_not_satisfy_a_panic_test() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/cleanup_exit\"").unwrap();
@@ -337,34 +308,42 @@ test "panic during cleanup" {
 }
 
 #[test]
-fn native_driver_runs_the_requested_index_regardless_of_its_name() {
-    // The test is named "panic" but its body returns. A direct caller should
-    // see that return in the event stream. Moon grades the expectation.
+fn native_test_driver_reports_returns_and_exits_with_one_on_panic() {
     let dir = Fixture::readonly("panic.in");
-    let build = moon_cmd(&dir)
-        .args([
-            "test",
-            "--target",
-            "native",
-            "--build-only",
-            "--file",
-            "hello_wbtest.mbt",
-            "--package",
-            "username/hello/lib",
-        ])
-        .assert()
-        .success();
-    let artifacts: serde_json::Value = serde_json::from_slice(&build.get_output().stdout).unwrap();
-    let paths = artifacts["artifacts_path"].as_array().unwrap();
-    assert_eq!(paths.len(), 1);
-    let executable = dunce::simplified(std::path::Path::new(paths[0].as_str().unwrap()));
-    snapbox::cmd::Command::new(executable)
-        .arg("hello_wbtest.mbt:0-1")
-        .assert()
-        .success()
-        .stdout_eq("")
-        .stderr_eq(
-            snapbox::str![[r#"
+    for target in [
+        "native",
+        #[cfg(not(windows))]
+        "llvm",
+    ] {
+        let build = moon_cmd(&dir)
+            .args([
+                "test",
+                "--target",
+                target,
+                "--build-only",
+                "--filter",
+                "panic*",
+            ])
+            .assert()
+            .success();
+        let artifacts: serde_json::Value =
+            serde_json::from_slice(&build.get_output().stdout).unwrap();
+        let paths = artifacts["artifacts_path"].as_array().unwrap();
+        assert_eq!(paths.len(), 1);
+        let executable = dunce::simplified(std::path::Path::new(paths[0].as_str().unwrap()));
+        // A direct caller sees the runtime's exit code before Moon grades the case.
+        snapbox::cmd::Command::new(executable)
+            .arg("hello_wbtest.mbt:1-2")
+            .assert()
+            .code(1);
+        // A panic-named case that returns still reports its ordinary return.
+        snapbox::cmd::Command::new(executable)
+            .arg("hello_wbtest.mbt:0-1")
+            .assert()
+            .success()
+            .stdout_eq("")
+            .stderr_eq(
+                snapbox::str![[r#"
 ----- BEGIN MOON TEST RESULT -----
 {"type":"start","file":"hello_wbtest.mbt","index":0,"typed_results":true}
 ----- END MOON TEST RESULT -----
@@ -373,8 +352,9 @@ fn native_driver_runs_the_requested_index_regardless_of_its_name() {
 ----- END MOON TEST RESULT -----
 
 "#]]
-            .raw(),
-        );
+                .raw(),
+            );
+    }
 }
 
 #[test]

@@ -2,12 +2,18 @@
 #cfg(target="native")
 #test_entry
 fn main {
+  // Use exit(1) for runtime panics so the OS skips crash reporting for tests.
+  moonbit_test_driver_internal_set_panic_mode(1)
   let async_tests = []
   for arg in moonbit_test_driver_internal_native_parse_args() {
     moonbit_test_driver_internal_do_execute(async_tests, arg.0, arg.1)
   }
   MoonBit_Async_Test_Driver_Impl::run_async_tests(async_tests)
 }
+
+///|
+#cfg(target="native")
+extern "C" fn moonbit_test_driver_internal_set_panic_mode(mode : Int32) -> Unit = "moonbit_rt_set_panic_mode"
 
 ///|
 #cfg(target="js")

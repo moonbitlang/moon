@@ -16,8 +16,10 @@ Moon 会回退到生成 C 代码的方式。
 
 ## Panic 测试
 
-在 native 和 LLVM 后端，`moon test` 会跳过选中的 panic 测试，并将其计为
-`unsupported`。带有 `#panic` 注解的测试和名称以 `panic` 开头的测试都适用。
+在 native 和 LLVM 后端，`moon test` 会为每个同步 panic 测试启动独立进程。
+可以用 `#panic` 注解标记测试，也可以让测试名称以 `panic` 开头。
+如果测试体终止进程（包括调用 `@env.exit(0)`），用例就通过。测试体正常返回或
+抛出 MoonBit 错误时，用例失败。异步 panic 测试仍计为 `unsupported`。
 
 ## C 编译缓存
 
