@@ -62,14 +62,8 @@ fn synchronous_panic_tests_distinguish_raised_errors_from_backend_failures() {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         // The same foreign failure passes the panic test and fails the ordinary
-        // test with its original diagnostic. The following sibling still runs.
+        // test with its original diagnostic. Ordinary cases run first.
         let diagnostics = [
-            ("panic normal return", "panic is expected"),
-            ("panic raised error", "ordinary error"),
-            ("panic empty error", ""),
-            ("panic failed assertion", "1 != 2"),
-            ("panic inspect mismatch", "@EXPECT_FAILED"),
-            ("panic handled raise", "panic is expected"),
             (
                 "ordinary foreign failure",
                 if target == "js" {
@@ -78,6 +72,12 @@ fn synchronous_panic_tests_distinguish_raised_errors_from_backend_failures() {
                     "unreachable"
                 },
             ),
+            ("panic normal return", "panic is expected"),
+            ("panic raised error", "ordinary error"),
+            ("panic empty error", ""),
+            ("panic failed assertion", "1 != 2"),
+            ("panic inspect mismatch", "@EXPECT_FAILED"),
+            ("panic handled raise", "panic is expected"),
         ];
         assert_eq!(failures.len(), diagnostics.len(), "{target}");
         for (failure, (name, diagnostic)) in failures.iter().zip(diagnostics) {
@@ -223,7 +223,7 @@ fn stop(code : Int) -> Unit = "wasi_snapshot_preview1" "proc_exit"
 #cfg(target="wasm-gc")
 fn stop(code : Int) -> Unit = "__moonbit_sys_unstable" "exit"
 test "before" {{ println("before exit") }}
-test "panic exit" {{ stop({status}) }}
+test "ordinary exit" {{ stop({status}) }}
 test "after" {{ println("after exit") }}
 "#
             ),
@@ -239,10 +239,38 @@ test "after" {{ println("after exit") }}
             assert_eq!(stdout.trim(), "before exit", "{target}");
             assert!(
                 stderr.contains("Active test at executable exit:")
-                    && stderr.contains("\"panic exit\""),
+                    && stderr.contains("\"ordinary exit\""),
                 "{target}: {stderr}"
             );
         }
+    }
+}
+
+#[test]
+fn panic_tests_can_exit_without_losing_siblings() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/exit\"").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        r#"import { "moonbitlang/core/env" } for "test""#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("exit_test.mbt"),
+        r#"test "before" { println("before") }
+test "panic exit zero" { @env.exit(0) }
+#panic
+test { @env.exit(7) }
+test "after" { println("after") }
+"#,
+    )
+    .unwrap();
+    for target in ["wasm", "wasm-gc", "js"] {
+        moon_cmd(&dir)
+            .args(["test", "--target", target])
+            .assert()
+            .success()
+            .stdout_eq("before\nafter\nTotal tests: 4, passed: 4, failed: 0.\n");
     }
 }
 
