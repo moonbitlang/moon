@@ -541,16 +541,18 @@ fn removed_alert_list_warns_only_for_project_owned_packages() {
         std::fs::write(&path, source).unwrap();
         for project_owned in [true, false] {
             let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
+            let (reporter, diagnostics) = UserLog::captured(log::LevelFilter::Warn);
             let (package, _) = read_package_desc_file_from_path_with_supported_targets_decl(
                 &path,
                 &log,
                 true,
                 project_owned,
-                &IgnoreDiagnostics,
+                &reporter,
             )
             .unwrap();
             assert!(package.warn_list.is_none());
-            let warnings = capture.take();
+            assert!(capture.take().is_empty());
+            let warnings = diagnostics.take();
             assert_eq!(warnings.len(), usize::from(project_owned));
             if project_owned {
                 assert!(

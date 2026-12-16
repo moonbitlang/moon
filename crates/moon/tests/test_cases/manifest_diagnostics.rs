@@ -54,6 +54,15 @@ fn assert_package_deprecation(source: &str, loc: &str, message: &str) {
 }
 
 #[test]
+fn removed_alert_list_points_to_the_quoted_key() {
+    assert_package_deprecation(
+        "options(\n  \"alert-list\": \"-foo\",\n)\n",
+        "2:3-2:15",
+        r#"`alert-list` is no longer supported by Moon. Use `warnings` in `moon.pkg`, for example `warnings = "-alert_foo"` for `-foo`."#,
+    );
+}
+
+#[test]
 fn deprecated_test_import_all_points_to_the_quoted_key() {
     assert_package_deprecation(
         "options(\n  \"test-import-all\": true,\n)\n",
@@ -665,7 +674,13 @@ options(
 Warning: Unknown configuration key `checksum` in `[..]/moon.mod`.
 Warning: Unknown configuration key `scripts.prebuild` in `[..]/moon.mod`.
 Warning: Legacy stdin JSON for prebuild script `build.js` in module `test/diagnostics` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead.
-Warning: `alert-list` in `[..]/moon.pkg` is no longer supported by Moon. Use `warnings` in `moon.pkg`, for example `warnings = "-alert_foo"` for `-foo`.
+Warning: [0027]
+   ╭─[ [..]/moon.pkg:4:3 ]
+   │
+ 4 │   "alert-list": "-foo",
+   │   ──────┬─────[..]
+   │         ╰─────── `alert-list` is no longer supported by Moon. Use `warnings` in `moon.pkg`, for example `warnings = "-alert_foo"` for `-foo`.
+───╯
 Warning: Unknown configuration key `bin-name` in `[..]/moon.pkg`.
 Warning: [0027]
    ╭─[ [..]/moon.pkg:3:3 ]
