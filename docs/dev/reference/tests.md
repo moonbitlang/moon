@@ -72,8 +72,9 @@ needs the generated driver, which a separate action renders from the same JSON.
    every invocation into one invocation per selected case, so no benchmark shares a
    process with another. Cases that share a process share a runtime that the earlier
    ones have already warmed, grown and specialized, which makes a reported time depend
-   on how many cases ran before it — around 10% on wasm-gc. `moon test` keeps one
-   invocation per test binary.
+   on how many cases ran before it — around 10% on wasm-gc. In `moon test`,
+   ordinary cases share one invocation per test binary. See the backend
+   sections below for panic test isolation.
 5. Every invocation is launched through `run_one_test_executable`, which therefore
    starts a bench executable once per case. The runner:
    - Builds a backend-specific command (see below) and optionally prints it when
@@ -332,8 +333,13 @@ drivers additionally expand ranges into individual test entries, as before.
 ### Native and LLVM
 
 - The compiled executable is run directly.
-- Moon counts selected panic tests as `unsupported`
-  before launching any test executable.
+- The generated test entry point calls `moonbit_rt_set_panic_mode(1)` before
+  running any cases. Runtime panics use `exit(1)` to avoid OS crash reporting.
+- After all ordinary invocations finish, Moon runs each synchronous panic test
+  in its own process under the same job limit. An exit after the matching
+  `start` and before a result counts as a panic, even with status zero.
+  A return or a raised MoonBit error fails the expectation. Use `--verbose`
+  to see stderr from an expected process termination.
 - Direct callers of the executable select cases by file and index. A panic
   can terminate that process. Native profiling and benchmarks omit panic cases
   because their process exits are not graded by the test runner.
@@ -390,6 +396,6 @@ Name filters and backend support still apply.
   selection, so they produce no driver events. Snapshot promotion preserves
   the skip count from the original selection.
 - `--include-skipped` or an explicit index selects the marked test. Moon then
-  checks backend support and counts the outcome once. A marked native panic
-  test counts as `skipped` by default and `unsupported` when explicitly selected.
+  checks backend support and counts the outcome once. A marked synchronous
+  native panic test runs in isolation when explicitly selected.
 - The summary omits each of `skipped` and `unsupported` when its count is zero.

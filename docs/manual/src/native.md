@@ -18,9 +18,11 @@ to generated C.
 
 ## Panic tests
 
-On native and LLVM, `moon test` skips selected panic tests and counts them as
-`unsupported`. This includes tests marked with `#panic` and tests whose names
-start with `panic`.
+On native and LLVM, `moon test` runs each synchronous panic test in its own
+process. Mark a test with `#panic` or start its name with `panic`. The test
+passes if its body terminates the process, including with `@env.exit(0)`.
+Returning normally or raising a MoonBit error fails the test. Async panic
+tests remain `unsupported`.
 
 ## C compiler caching
 

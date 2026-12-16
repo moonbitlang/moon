@@ -219,7 +219,7 @@ pub(crate) async fn run_tests(
         filter,
         include_skipped,
         bench,
-        PanicTestSupport::for_test_run(build_meta.target_backend()),
+        PanicTestSupport::for_test_run(build_meta.target_backend(), bench),
     )?;
 
     let mut panic_invocations = Vec::new();
