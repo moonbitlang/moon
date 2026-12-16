@@ -230,7 +230,7 @@ fn do_upgrade_unix(cmd: &UpgradeSubcommand, root: &str) -> Result<i32> {
 
 fn upgrade_dialoguer_ctrlc_handler() {
     #[cfg(windows)]
-    windows::copy_moon_back();
+    let _guard = windows::DETACHING_COMMANDS.lock().unwrap();
 
     let _ = dialoguer::console::Term::stdout().show_cursor();
     std::process::exit(1);
@@ -239,42 +239,69 @@ fn upgrade_dialoguer_ctrlc_handler() {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    static MOON_EXE_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    static TEMP_EXE_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::Mutex;
 
-    pub(super) fn copy_moon_back() {
-        if TEMP_EXE_PATH.get().is_some() && MOON_EXE_PATH.get().is_some() {
-            let _ = std::fs::copy(TEMP_EXE_PATH.get().unwrap(), MOON_EXE_PATH.get().unwrap());
+    // Ctrl-C may exit the process once both command names are back in place.
+    pub(super) static DETACHING_COMMANDS: Mutex<()> = Mutex::new(());
+
+    fn detach_running_commands() -> Result<()> {
+        let moon = std::env::current_exe().context("failed to find running moon.exe")?;
+        let bin = MOON_HOME.bin_dir();
+        if !bin.is_dir()
+            || !same_file::is_same_file(
+                moon.parent().context("missing executable directory")?,
+                &bin,
+            )?
+        {
+            return Ok(());
         }
+
+        let _guard = DETACHING_COMMANDS.lock().unwrap();
+        // The Windows installer opens this file with FileShare.None. Release it
+        // after preparing bin so PowerShell can acquire it for publication.
+        let _install_lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(MOON_HOME.root().join(".install.lock"))
+            .context("failed to lock the MoonBit installation")?;
+
+        let moonx = bin.join("moonx.exe");
+        let linked =
+            !moonx.is_symlink() && moonx.try_exists()? && same_file::is_same_file(&moon, &moonx)?;
+        let staged = tempfile::tempdir_in(MOON_HOME.root())?;
+        let copy = staged.path().join("moon.exe");
+        fs::copy(&moon, &copy).context("failed to stage moon.exe")?;
+
+        // The installer checks every executable in bin, including cleanup helpers.
+        let moved = self_replace::self_delete_outside_path(&bin);
+        // The library can move moon.exe before reporting a helper startup error.
+        if !moon.try_exists()? {
+            // The running image now has a name outside bin, so Windows lets us
+            // replace its remaining hard link with the runnable copy.
+            let target = if linked { &moonx } else { &moon };
+            let replaced = fs::rename(&copy, target).with_context(|| {
+                format!(
+                    "failed to replace {} from {}",
+                    target.display(),
+                    staged.into_path().display()
+                )
+            });
+            if linked {
+                // A rename leaves moonx usable on success or failure. Link moon
+                // back to whichever file is there before propagating the error.
+                fs::hard_link(&moonx, &moon).context("failed to relink moon.exe to moonx.exe")?;
+            }
+            replaced?;
+        }
+        moved.context("failed to move running moon.exe")
     }
 
     pub(super) fn do_upgrade_windows(cmd: &UpgradeSubcommand, root: &str) -> Result<i32> {
-        let tmp_dir = tempfile::tempdir().context("failed to create temp dir")?;
-        match _do_upgrade_windows(cmd, root, tmp_dir.path()) {
-            Ok(0) => Ok(0),
-            e => {
-                copy_moon_back();
-                e
-            }
-        }
-    }
-
-    fn _do_upgrade_windows(
-        cmd: &UpgradeSubcommand,
-        root: &str,
-        tmp_dir: &std::path::Path,
-    ) -> Result<i32> {
-        let current_exe = std::env::current_exe().context("failed to get current moon.exe path")?;
-        let temp_exe = tmp_dir.join("moon.exe");
-        std::fs::copy(&current_exe, &temp_exe)
-            .context("failed to copy moon.exe to temp directory")?;
-        let _ = MOON_EXE_PATH.set(current_exe.clone());
-        let _ = TEMP_EXE_PATH.set(temp_exe);
-
-        if current_exe.starts_with(MOON_HOME.root()) {
-            self_replace::self_delete().context("failed to delete current moon.exe")?;
-        }
-
+        detach_running_commands()?;
         let exe = which::which("pwsh.exe").unwrap_or_else(|_| "powershell.exe".into());
         let url = format!("{root}/install/powershell.ps1");
         let mut command = std::process::Command::new(&exe);

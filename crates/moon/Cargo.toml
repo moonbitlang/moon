@@ -90,6 +90,7 @@ tracing-chrome.workspace = true
 libc.workspace = true
 
 [target."cfg(windows)".dependencies]
+same-file.workspace = true
 self-replace.workspace = true
 
 [target."cfg(windows)".dependencies.windows-sys]
