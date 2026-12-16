@@ -39,6 +39,7 @@ use moonutil::{
     package::{MoonPkgGenerate, SupportedTargetsDeclKind},
     resolution::ModuleId,
     scripts::{IgnoredMoonScript, is_moon_script_ignored},
+    target::TargetBackend,
     toolchain,
 };
 use regex::Regex;
@@ -60,7 +61,7 @@ use crate::{
 use super::{
     BuildCStubsInfo, BuildPlanConstructError, BuildPlanWarning, BuildRuntimeInfo, BuildTargetInfo,
     ForeignLibraryInfo, LinkCoreInfo, MakeExecutableInfo, PackageNativeConfig, PackagePrebuildKey,
-    WasmLinkInfo,
+    WasmLinkInfo, WasmMemory,
     artifact::{ArtifactKey, package_file_key, runtime_source_key},
     constructor::{BuildPlanConstructor, NativeToolchainRole, PackageFileSet},
 };
@@ -68,6 +69,56 @@ use super::{
 static BUILD_VAR_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\$\{build\.([a-zA-Z0-9_]+)\}").expect("invalid build var regex"));
 const PROOF_ENABLED_WARN_SUPPRESSIONS: &str = "-1-2-3-29";
+
+impl WasmMemory {
+    fn validate<'a>(
+        &self,
+        backend: TargetBackend,
+        mut raw_flags: impl Iterator<Item = &'a str>,
+    ) -> Result<(), String> {
+        let Some(limits) = &self.limits else {
+            // moonc silently emits unshared memory without a maximum. A
+            // whole-program link can supply it through raw linker options.
+            if self.shared
+                && !raw_flags.any(|flag| {
+                    flag == "-memory-limits-max" || flag.starts_with("-memory-limits-max=")
+                })
+            {
+                return Err(
+                    "shared-memory requires a maximum page count in memory-limits.max".into(),
+                );
+            }
+            return Ok(());
+        };
+        if limits.min > limits.max {
+            return Err(format!(
+                "memory-limits.min ({}) exceeds memory-limits.max ({})",
+                limits.min, limits.max
+            ));
+        }
+        // Both backends use wasm32 addresses and 64 KiB pages.
+        const PAGE_SIZE: u32 = 65536;
+        const MAX_PAGES: u32 = u32::MAX / PAGE_SIZE + 1;
+        if limits.max > MAX_PAGES {
+            return Err(format!(
+                "memory-limits.max ({}) exceeds the wasm32 limit of {MAX_PAGES} pages",
+                limits.max
+            ));
+        }
+        // wasm1 needs room for runtime data after the reserved prefix.
+        // Only the linker knows the exact size of the program's data.
+        if backend == TargetBackend::Wasm {
+            let start = self.heap_start_address.unwrap_or(0);
+            if start / PAGE_SIZE >= limits.max {
+                return Err(format!(
+                    "memory-limits.max ({} pages) leaves no room for data at heap-start-address {start}",
+                    limits.max
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 
 fn should_generate_llvm_dsym(debug_symbols: bool, os: OperatingSystem) -> bool {
     debug_symbols && os == OperatingSystem::MacOS
@@ -1063,8 +1114,12 @@ impl<'a> BuildPlanConstructor<'a> {
         debug!("Linking Core IR for target: {:?}", target);
         debug!("Performing DFS post-order traversal to collect dependencies");
 
+        let wasm_memory = self.wasm_memory(target)?;
         let (linked_order, _) = self.dfs_link_core_sources(target)?;
-        let link_core_info = self.require_core_ir_closure(node, linked_order);
+        let link_core_info = LinkCoreInfo {
+            linked_order: self.require_core_ir_closure(node, linked_order),
+            wasm_memory,
+        };
         self.res
             .backend
             .link_core_info
@@ -1080,7 +1135,7 @@ impl<'a> BuildPlanConstructor<'a> {
         &mut self,
         node: BuildPlanNode,
         linked_order: IndexSet<BuildTarget>,
-    ) -> LinkCoreInfo {
+    ) -> Vec<BuildTarget> {
         // The traversal has already replaced unnecessary dependencies.
         // Prebuilt stdlib packages are linked from their installed `.core`
         // files, which this plan does not produce.
@@ -1102,9 +1157,65 @@ impl<'a> BuildPlanConstructor<'a> {
         }
 
         // Use DFS-built order directly (dependencies first, then dependents).
-        LinkCoreInfo {
-            linked_order: linked_order.into_iter().collect(),
-        }
+        linked_order.into_iter().collect()
+    }
+
+    /// Raw options are passed after structured settings, package first.
+    pub(super) fn wasm_link_flags(&self, target: BuildTarget) -> impl Iterator<Item = &str> {
+        let pkg = self.input.pkg_dirs.get_package(target.package);
+        let module = self.input.pkg_dirs.module_info(pkg.module);
+        let flags = pkg
+            .raw
+            .link
+            .as_ref()
+            .and_then(|link| match self.config.backend() {
+                BackendConfig::Wasm { .. } => link.wasm.as_ref()?.flags.as_deref(),
+                BackendConfig::WasmGc { .. } => link.wasm_gc.as_ref()?.flags.as_deref(),
+                _ => None,
+            });
+        flags
+            .unwrap_or_default()
+            .iter()
+            .chain(module.link_flags.iter().flatten())
+            .map(String::as_str)
+    }
+
+    /// Select memory only for the package being linked. A dependency's own
+    /// executable can have different limits even when its object is shared.
+    fn wasm_memory(
+        &self,
+        target: BuildTarget,
+    ) -> Result<Option<Box<WasmMemory>>, BuildPlanConstructError> {
+        let backend = self.config.configuration().backend;
+        let pkg = self.input.pkg_dirs.get_package(target.package);
+        let Some(link) = &pkg.raw.link else {
+            return Ok(None);
+        };
+        let memory = match backend {
+            TargetBackend::Wasm if let Some(cfg) = &link.wasm => WasmMemory {
+                export_name: cfg.export_memory_name.clone(),
+                import: cfg.import_memory.clone(),
+                limits: cfg.memory_limits.clone(),
+                shared: cfg.shared_memory.unwrap_or(false),
+                heap_start_address: cfg.heap_start_address,
+            },
+            TargetBackend::WasmGC if let Some(cfg) = &link.wasm_gc => WasmMemory {
+                export_name: cfg.export_memory_name.clone(),
+                import: cfg.import_memory.clone(),
+                limits: cfg.memory_limits.clone(),
+                shared: cfg.shared_memory.unwrap_or(false),
+                heap_start_address: None,
+            },
+            _ => return Ok(None),
+        };
+        memory
+            .validate(backend, self.wasm_link_flags(target))
+            .map_err(|message| BuildPlanConstructError::InvalidWasmMemory {
+                package: pkg.fqn.clone().into(),
+                backend,
+                message,
+            })?;
+        Ok(Some(Box::new(memory)))
     }
 
     /// Whether `target`'s executable is linked from per-package wasm1 objects
@@ -1113,9 +1224,9 @@ impl<'a> BuildPlanConstructor<'a> {
     ///
     /// This is the single rule for choosing the Wasm linker.
     /// Executables that need what only a whole-program link supports keep it:
-    /// - the objects carry no link configuration, so a package with
-    ///   `link.wasm` settings (exports, memory, flags) or a module with link
-    ///   flags is linked whole;
+    /// - arbitrary package or module flags can require whole-program code
+    ///   generation. Structured exports go on the main object and memory
+    ///   settings on the final link;
     /// - a library object is compiled once per package and shared by every
     ///   executable using it, while virtual packages resolve per executable,
     ///   from its own overrides; an executable reaching a virtual package is
@@ -1135,16 +1246,12 @@ impl<'a> BuildPlanConstructor<'a> {
             return false;
         };
         let pkg = self.input.pkg_dirs.get_package(target.package);
-        let module = self.input.pkg_dirs.module_info(pkg.module);
         let links_as_main = if pkg.raw.is_main {
             target.kind != TargetKind::BlackboxTest
         } else {
             target.kind.is_test()
         };
-        if !(links_as_main
-            && pkg.raw.link.as_ref().is_none_or(|link| link.wasm.is_none())
-            && module.link_flags.as_deref().is_none_or(<[_]>::is_empty))
-        {
+        if !links_as_main || self.wasm_link_flags(target).next().is_some() {
             return false;
         }
         let reachable = self.wasm_reachable_targets(target);
@@ -1289,7 +1396,10 @@ impl<'a> BuildPlanConstructor<'a> {
             WasmObject::Library(package) => package.build_target(TargetKind::Source),
         };
         let inputs = self.wasm_object_inputs(target)?;
-        let info = self.require_core_ir_closure(node, inputs);
+        let info = LinkCoreInfo {
+            linked_order: self.require_core_ir_closure(node, inputs),
+            wasm_memory: None,
+        };
         self.res.backend.wasm_object_info.insert(object, info);
         self.resolved_node(node);
         Ok(())
@@ -1304,6 +1414,7 @@ impl<'a> BuildPlanConstructor<'a> {
         node: BuildPlanNode,
         target: BuildTarget,
     ) -> Result<(), BuildPlanConstructError> {
+        let wasm_memory = self.wasm_memory(target)?;
         self.require_artifact(
             node,
             ArtifactKey::WasmMainObject {
@@ -1326,10 +1437,13 @@ impl<'a> BuildPlanConstructor<'a> {
         for &package in &library_objects {
             self.require_artifact(node, ArtifactKey::WasmLibraryObject { package });
         }
-        self.res
-            .backend
-            .wasm_link_info
-            .insert(target, WasmLinkInfo { library_objects });
+        self.res.backend.wasm_link_info.insert(
+            target,
+            WasmLinkInfo {
+                library_objects,
+                wasm_memory,
+            },
+        );
         self.resolved_node(node);
         Ok(())
     }
@@ -2187,8 +2301,56 @@ fn prebuild_command_paths(cwd: &Path, paths: &[PathBuf]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use moonutil::compiler_flags::{ARKind, CC, CCKind};
+    use moonutil::package::MemoryLimits;
 
     use super::*;
+
+    #[test]
+    fn wasm_memory_limits_are_in_pages_and_heap_addresses_in_bytes() {
+        for backend in [TargetBackend::Wasm, TargetBackend::WasmGC] {
+            for (min, max, valid) in [
+                (0, 65536, true),
+                (3, 3, true),
+                (4, 3, false),
+                (1, 65537, false),
+            ] {
+                let memory = WasmMemory {
+                    limits: Some(MemoryLimits {
+                        min,
+                        max,
+                        extra: Default::default(),
+                    }),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    memory.validate(backend, std::iter::empty()).is_ok(),
+                    valid,
+                    "{backend} {min}..{max}"
+                );
+            }
+        }
+
+        // A wasm1 heap may start beyond the requested minimum, but the
+        // linker cannot grow it past the maximum to fit the program data.
+        let mut memory = WasmMemory {
+            limits: Some(MemoryLimits {
+                min: 1,
+                max: 2,
+                extra: Default::default(),
+            }),
+            heap_start_address: Some(65536),
+            ..Default::default()
+        };
+        memory
+            .validate(TargetBackend::Wasm, std::iter::empty())
+            .expect("the second page can hold the program data");
+        memory.heap_start_address = Some(131072);
+        assert!(
+            memory
+                .validate(TargetBackend::Wasm, std::iter::empty())
+                .is_err()
+        );
+    }
 
     fn test_module(rules: Vec<moonutil::manifest::MoonModRule>) -> MoonMod {
         MoonMod {

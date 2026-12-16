@@ -55,6 +55,7 @@ use log::{debug, info};
 use moonutil::{
     compiler_flags::{NativeAllocator, Toolchain},
     cond_expr::OptLevel,
+    package::{ImportMemory, MemoryLimits},
     target::TargetBackend,
 };
 use tracing::instrument;
@@ -444,9 +445,19 @@ pub struct LinkCoreInfo {
     /// this includes the reachable stdlib packages, whose `.core` files are
     /// installed rather than produced by this plan.
     pub(crate) linked_order: Vec<BuildTarget>,
-    // we currently don't need this, as it's controlled by build-wise options
-    // /// Whether linking this target needs the standard library
-    // pub std: bool,
+    /// Only a final Wasm link can configure linear memory. In particular,
+    /// the per-package object actions never carry this configuration.
+    pub(crate) wasm_memory: Option<Box<WasmMemory>>,
+}
+
+/// The linked package's linear memory, shared by both final link commands.
+#[derive(Debug, Default)]
+pub(crate) struct WasmMemory {
+    pub export_name: Option<String>,
+    pub import: Option<ImportMemory>,
+    pub limits: Option<MemoryLimits>,
+    pub shared: bool,
+    pub heap_start_address: Option<u32>,
 }
 
 /// The objects `moonc wasm-ld` links into one executable, besides the object
@@ -457,6 +468,7 @@ pub struct WasmLinkInfo {
     /// the standard library's, then the program's. The linker initializes
     /// them in this order.
     pub(crate) library_objects: Vec<PackageId>,
+    pub(crate) wasm_memory: Option<Box<WasmMemory>>,
 }
 
 #[derive(Debug)]
@@ -571,6 +583,12 @@ pub enum BuildPlanConstructError {
     MalformedCCLinkFlags(PackageFQNWithSource),
     #[error("Malformed stub cc flags in package {0}")]
     MalformedStubCCFlags(PackageFQNWithSource),
+    #[error("Invalid link.{backend} memory in package {package}: {message}")]
+    InvalidWasmMemory {
+        package: PackageFQNWithSource,
+        backend: TargetBackend,
+        message: String,
+    },
     #[error("Invalid pre-build rule in package {package}: {message}")]
     InvalidPrebuildRule {
         package: PackageFQNWithSource,

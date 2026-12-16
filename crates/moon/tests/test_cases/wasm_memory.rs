@@ -21,6 +21,35 @@ use moonutil::constants::BUILD_DIR;
 use super::*;
 
 #[test]
+fn shared_memory_requires_a_maximum_on_the_linked_backend() {
+    let dir = Fixture::copied("wasm_module_name/versioned");
+    std::fs::write(
+        dir.join("app/moon.pkg"),
+        r#"pkgtype(kind: "executable")
+options(link: {"wasm": {"shared-memory": true}, "wasm-gc": {"shared-memory": true}})
+"#,
+    )
+    .unwrap();
+
+    // Both Wasm linkers silently emit unshared memory without a maximum.
+    for (backend, separate) in [("wasm", "1"), ("wasm", "0"), ("wasm-gc", "0")] {
+        moon_cmd(&dir)
+            .args(["build", "--target", backend, "--dry-run"])
+            .env("MOON_SEPARATE_COMPILATION", separate)
+            .assert()
+            .failure()
+            .stderr_eq(format!(
+                "...\n    1: Invalid link.{backend} memory in package example/wasm-module-name/app@0.0.0: shared-memory requires a maximum page count in memory-limits.max\n"
+            ));
+    }
+    // An unused link configuration should not prevent other builds.
+    moon_cmd(&dir)
+        .args(["build", "--target", "js", "--dry-run"])
+        .assert()
+        .success();
+}
+
+#[test]
 fn test_wasm_new_allocator() {
     let dir = TestDir::new("backend_config");
 

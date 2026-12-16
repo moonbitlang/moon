@@ -305,6 +305,7 @@ mod tests {
             target,
             LinkCoreInfo {
                 linked_order: vec![target],
+                wasm_memory: None,
             },
         );
         plan.test_insert_foreign_library_info(

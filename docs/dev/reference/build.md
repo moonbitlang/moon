@@ -264,7 +264,8 @@ With `MOON_SEPARATE_COMPILATION=1`, captured in `BackendConfig::Wasm`, an
 executable on the linear-memory Wasm backend is linked from one relocatable
 wasm1 object per package instead of one whole-program `link-core`, so that an
 edit recompiles only the objects that read the edited `.core` files. It needs
-a `moonc` that supports `-pkg-type library` and `moonc wasm-ld`.
+a `moonc` that supports `-pkg-type library` and `moonc wasm-ld` with the
+executable's [memory options](compiler-cmd-ref.md#wasm-memory).
 
 Every object reads the `.core` files of its package's transitive
 dependencies, followed by those of `moonbitlang/core/json`,
@@ -296,23 +297,25 @@ program package they are already among its dependencies through `prelude`.
   is not loaded; the packages each linked object reads are among those the
   main object reads, so every reference is linked. The objects and the linker
   get the same `-wasi`, allocator and trial-deletion settings, and `-g` keeps
-  names.
+  names. Only the final link receives the executable's memory settings.
+  Executables with different memory layouts can share library objects.
 
-`BuildPlanConstructor::links_wasm_objects` decides per target, and keeps the
-whole-program `LinkCore` for targets other
-than main packages and tests; the blackbox tests of main packages, which
-would need a main package's library object; packages with `link.wasm`
-settings and modules with link flags, which objects cannot carry;
-targets reaching a virtual package, since each executable resolves virtual
-packages with its own overrides while a library object is shared by every
-executable using it; and source, inline-test and
-whitebox-test targets that would link a library object depending on their
-own package, such as a whitebox test importing a dependent of the package
-under test, or a test of an error table package or of a package they depend
-on. A
-library object cannot refer to the package the main object compiles, and
-would be initialized before it. Release builds do not name the linked
-module.
+`BuildPlanConstructor::links_wasm_objects` considers main packages and tests
+for separate compilation. It keeps the whole-program `LinkCore` for all other
+targets and for the following cases.
+
+- Blackbox tests of a main package would need a library object for that package.
+- Nonempty `link.wasm.flags` or module `link-flags` may require whole-program
+  code generation.
+- A target reaching a virtual package resolves overrides per executable.
+  A shared library object cannot represent different resolutions.
+- A source, inline-test or whitebox-test target may depend on a library that
+  itself depends on the main object's package. This happens with some error
+  table packages and when a whitebox test imports a dependent of its own
+  package. A library object initializes before the main object and cannot
+  reference its definitions.
+
+Separately linked release builds omit the module name.
 
 ### Example
 

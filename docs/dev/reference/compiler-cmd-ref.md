@@ -9,10 +9,28 @@ to `moonc check`, `moonc build-package`, and `moonc-prove -emit-only`. Omitting
 the declaration leaves backend selection to the compiler. The check commands
 recorded in `packages.json` carry the same arguments.
 
-Moon passes the linked package's settings to `moonc link-core` as arguments.
+Moon passes the linked package's settings to `moonc link-core` or, for
+[separate compilation](#wasm-separate-compilation), to the relevant object
+and final link commands.
 On Wasm GC, an explicit `link.wasm-gc.imported-string-constants` supplies
 `-imported-string-constants <module>`. Only `use-js-builtin-string: true`
 adds `-use-js-builtin-string`.
+
+## Wasm memory
+
+The final link receives the selected package's `link.wasm` or `link.wasm-gc`
+memory settings. Both `moonc link-core` and `moonc wasm-ld` accept
+`-export-memory-name`, `-import-memory-module`, `-import-memory-name`,
+`-memory-limits-min`, `-memory-limits-max` and `-shared-memory`.
+The linear-memory Wasm backend also accepts `-heap-start-address`.
+With WASI, a custom export and `memory` refer to the same linear memory.
+
+Planning checks the structured options only for packages and backends being
+linked. Limits are in 64 KiB pages and must satisfy
+`min <= max <= 65536`. Shared memory requires a maximum, which can also
+come from a raw `-memory-limits-max` package or module flag. On `wasm`,
+the heap start is a byte address and must leave space below the maximum
+for program data. The exact size of that data depends on the linked program.
 
 ## Wasm allocator
 
@@ -41,15 +59,16 @@ invalidates affected incremental builds and cached actions.
 
 ## Wasm separate compilation
 
-The command adapter captures `MOON_SEPARATE_COMPILATION=1` in
-`BackendConfig::Wasm`; any other value or an unset variable disables it. For
-the executables that planning links from objects (see
-[the package build process](build.md#wasm-separate-compilation-experimental)):
+The command adapter enables separate compilation in `BackendConfig::Wasm`
+only when `MOON_SEPARATE_COMPILATION=1`. For
+[eligible executables](build.md#wasm-separate-compilation-experimental),
+Moon splits the work across three kinds of commands.
 
-- the main object is a `link-core` of the executable's target with a `.o`
-  output and without `-wasm-module-name`;
-- each library object is a `link-core` of its package with
-  `-pkg-type library`, a `.o` output, and no exports or module link flags;
+- `moonc link-core` writes the main package's `.o` with the program's function
+  exports or test entry points. It omits `-wasm-module-name` and memory settings.
+- `moonc link-core -pkg-type library` writes each library package's `.o`
+  without exports, memory settings or module link flags.
 - `moonc wasm-ld <objects> -o <executable>` links them, with `-g` when
   `link-core` gets it, and the `-wasi`, `-allocator tlsf-mbt` and
-  `-enable-trial-deletion` settings of the objects.
+  `-enable-trial-deletion` settings of the objects. It also receives the
+  executable's [memory options](#wasm-memory).

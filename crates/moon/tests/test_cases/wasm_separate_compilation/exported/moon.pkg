@@ -5,5 +5,13 @@ import {
 pkgtype(kind: "executable")
 
 options(
-  link: { "wasm": { "export-memory-name": "memory" } },
+  link: {
+    "wasm": {
+      "import-memory": { "module": "host", "name": "ram" },
+      "export-memory-name": "guest",
+      "memory-limits": { "min": 3, "max": 12 },
+      "shared-memory": true,
+      "heap-start-address": 65536,
+    },
+  },
 )

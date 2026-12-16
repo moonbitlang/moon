@@ -569,7 +569,10 @@ impl<'a> LoweringContext<'a> {
             direct_object_target: self.plan.backend_plan().direct_object_target(),
             flags: self.set_flags(),
             test_mode: target.kind.is_test(),
-            wasm_config: self.get_wasm_config(target, package),
+            wasm_config: WasmConfig {
+                memory: info.wasm_memory.as_deref(),
+                ..self.get_wasm_config(target, package)
+            },
             js_config: self.get_js_config(target, package),
             exports: package.exported_functions(self.opt.configuration().backend),
             extra_link_opts: module.link_flags.as_deref().unwrap_or_default(),
@@ -676,6 +679,7 @@ impl<'a> LoweringContext<'a> {
             wasi: config.wasi,
             new_allocator: config.new_allocator,
             collect_ref_cycle: config.collect_ref_cycle,
+            memory: info.wasm_memory.as_deref(),
         };
         let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &out_file)?;
 
@@ -834,11 +838,6 @@ impl<'a> LoweringContext<'a> {
             && let Some(cfg) = pkg.raw.link.as_ref().and_then(|x| x.wasm.as_ref())
         {
             WasmConfig {
-                export_memory_name: cfg.export_memory_name.as_deref().map(|x| x.into()),
-                import_memory: cfg.import_memory.as_ref(),
-                memory_limits: cfg.memory_limits.as_ref(),
-                shared_memory: cfg.shared_memory,
-                heap_start_address: cfg.heap_start_address,
                 link_flags: cfg.flags.as_deref(),
                 ..Default::default()
             }
@@ -846,10 +845,6 @@ impl<'a> LoweringContext<'a> {
             && let Some(cfg) = pkg.raw.link.as_ref().and_then(|x| x.wasm_gc.as_ref())
         {
             WasmConfig {
-                export_memory_name: cfg.export_memory_name.as_deref().map(|x| x.into()),
-                import_memory: cfg.import_memory.as_ref(),
-                memory_limits: cfg.memory_limits.as_ref(),
-                shared_memory: cfg.shared_memory,
                 use_js_builtin_string: cfg.use_js_builtin_string.unwrap_or(false),
                 imported_string_constants: cfg.imported_string_constants.as_deref(),
                 link_flags: cfg.flags.as_deref(),

@@ -22,6 +22,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use crate::build_lower::compiler::CmdlineAbstraction;
+use crate::build_plan::WasmMemory;
 
 /// Abstraction for `moonc wasm-ld`, which links relocatable wasm1 objects
 /// written by `moonc link-core` into a module.
@@ -44,6 +45,8 @@ pub(crate) struct MooncWasmLd<'a> {
     pub new_allocator: bool,
     /// The objects were compiled with trial-deletion cycle collection.
     pub collect_ref_cycle: bool,
+    /// Linear memory of the executable, independent of its library objects.
+    pub memory: Option<&'a WasmMemory>,
 }
 
 impl CmdlineAbstraction for MooncWasmLd<'_> {
@@ -70,6 +73,9 @@ impl CmdlineAbstraction for MooncWasmLd<'_> {
         if self.collect_ref_cycle {
             args.push("-enable-trial-deletion".to_string());
         }
+        if let Some(memory) = self.memory {
+            memory.append_args(args);
+        }
     }
 }
 
@@ -87,6 +93,7 @@ mod tests {
             wasi: true,
             new_allocator: false,
             collect_ref_cycle: true,
+            memory: None,
         };
         expect_test::expect![[r#"
             [

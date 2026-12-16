@@ -110,11 +110,77 @@ fn link_commands(dir: &TestDir, args: &[&str]) -> String {
 }
 
 #[test]
+fn separate_compilation_keeps_memory_local_to_each_executable() {
+    // Both executables use lib.o. Only `exported` imports shared memory, and
+    // disabling WASI makes its explicit export the only memory export.
+    let dir = Fixture::readonly("wasm_separate_compilation");
+    moon_cmd(&dir)
+        .args(["build", "--target", "wasm", "--strip"])
+        .env("MOON_SEPARATE_COMPILATION", "1")
+        .env("MOON_WASI_LINK", "0")
+        .assert()
+        .success();
+
+    let build = dir.target_dir().unwrap().join("wasm/debug/build");
+    let main = wasmprinter::print_file(build.join("main/main.wasm")).unwrap();
+    assert!(!main.contains(r#"(import "host" "ram""#));
+    assert!(
+        !main
+            .lines()
+            .any(|line| line.contains("(export ") && line.contains("(memory "))
+    );
+    let exported = wasmprinter::print_file(build.join("exported/exported.wasm")).unwrap();
+    assert!(exported.contains(r#"(import "host" "ram" (memory (;0;) 3 12 shared))"#));
+    assert!(exported.contains(r#"(export "guest" (memory 0))"#));
+    assert!(!exported.contains(r#"(export "memory""#));
+    assert!(exported.contains("(data (;0;) (i32.const 65536)"));
+}
+
+#[test]
+fn raw_memory_limits_keep_the_whole_program_link() {
+    // A maximum supplied by raw package or module flags must still reach
+    // link-core alongside the structured shared-memory setting.
+    for (package, module) in [
+        (
+            r#"options(link: {"wasm": {"shared-memory": true, "flags": ["-memory-limits-max", "8"]}})"#,
+            "",
+        ),
+        (
+            r#"options(link: {"wasm": {"shared-memory": true}})"#,
+            r#"options("link-flags": ["-memory-limits-max=8"])"#,
+        ),
+    ] {
+        let dir = Fixture::copied("wasm_module_name/versioned");
+        std::fs::write(
+            dir.join("moon.mod"),
+            format!("name = \"example/raw\"\n{module}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("app/moon.pkg"),
+            format!("pkgtype(kind: \"executable\")\n{package}\n"),
+        )
+        .unwrap();
+        let out = get_stdout_with_envs(
+            &dir,
+            ["build", "--target", "wasm", "--dry-run"],
+            SEPARATE_COMPILATION,
+        );
+        let link = out.lines().last().unwrap();
+        assert!(link.starts_with("moonc link-core "), "{link}");
+        assert!(
+            link.contains("-shared-memory") && link.contains("-memory-limits-max"),
+            "{link}"
+        );
+    }
+}
+
+#[test]
 fn test_wasm_separate_compilation_build() {
     let dir = TestDir::new("wasm_separate_compilation");
 
-    // `main` links its object with the library objects; `exported` has link
-    // settings the objects cannot carry, so it keeps the whole-program link.
+    // Both links reuse the same library object. Only the final wasm-ld
+    // command for `exported` should receive its memory settings.
     check(
         link_commands(
             &dir,
@@ -124,7 +190,8 @@ fn test_wasm_separate_compilation_build() {
             moonc link-core '<stdlib cores>' ./_build/wasm/debug/build/lib/lib.core ./_build/wasm/debug/build/main/main.core -main username/sep/main -o ./_build/wasm/debug/build/main/__moonbit_link_core__/main.o -pkg-sources username/sep/lib:./lib -pkg-sources username/sep/main:./main -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -target wasm -g -O0 -wasi
             moonc link-core '<stdlib cores>' ./_build/wasm/debug/build/lib/lib.core -main username/sep/lib -pkg-type library -o ./_build/wasm/debug/build/lib/lib.o -pkg-sources username/sep/lib:./lib -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -target wasm -g -O0 -wasi
             moonc wasm-ld '<stdlib objects>' ./_build/wasm/debug/build/lib/lib.o ./_build/wasm/debug/build/main/__moonbit_link_core__/main.o -o ./_build/wasm/debug/build/main/main.wasm -g -wasi
-            moonc link-core '<stdlib cores>' ./_build/wasm/debug/build/lib/lib.core ./_build/wasm/debug/build/exported/exported.core -main username/sep/exported -o ./_build/wasm/debug/build/exported/exported.wasm -pkg-sources username/sep/lib:./lib -pkg-sources username/sep/exported:./exported -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -target wasm -g -O0 -wasi -export-memory-name memory
+            moonc link-core '<stdlib cores>' ./_build/wasm/debug/build/lib/lib.core ./_build/wasm/debug/build/exported/exported.core -main username/sep/exported -o ./_build/wasm/debug/build/exported/__moonbit_link_core__/exported.o -pkg-sources username/sep/lib:./lib -pkg-sources username/sep/exported:./exported -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -target wasm -g -O0 -wasi
+            moonc wasm-ld '<stdlib objects>' ./_build/wasm/debug/build/lib/lib.o ./_build/wasm/debug/build/exported/__moonbit_link_core__/exported.o -o ./_build/wasm/debug/build/exported/exported.wasm -g -wasi -export-memory-name guest -import-memory-module host -import-memory-name ram -memory-limits-min 3 -memory-limits-max 12 -shared-memory -heap-start-address 65536
         "#]],
     );
 
@@ -152,7 +219,7 @@ fn test_wasm_separate_compilation_test() {
 
     // Test drivers link their objects with the library objects, except the
     // blackbox tests of main packages, which would need a main package's
-    // library object, and the tests of `exported`.
+    // library object. Both linkers must honor the test package's memory.
     check(
         link_commands(
             &dir,
@@ -169,8 +236,9 @@ fn test_wasm_separate_compilation_test() {
             moonc wasm-ld '<stdlib objects>' ./_build/wasm/debug/test/lib/__moonbit_link_core__/lib.internal_test.o -o ./_build/wasm/debug/test/lib/lib.internal_test.wasm -g -wasi
             moonc link-core '<stdlib cores>' ./_build/wasm/debug/test/lib/lib.core ./_build/wasm/debug/test/lib/lib.blackbox_test.core -main username/sep/lib_blackbox_test -o ./_build/wasm/debug/test/lib/__moonbit_link_core__/lib.blackbox_test.o -test-mode -pkg-sources username/sep/lib:./lib -pkg-sources username/sep/lib_blackbox_test:./lib -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm -g -O0 -wasi
             moonc wasm-ld '<stdlib objects>' ./_build/wasm/debug/test/lib/lib.o ./_build/wasm/debug/test/lib/__moonbit_link_core__/lib.blackbox_test.o -o ./_build/wasm/debug/test/lib/lib.blackbox_test.wasm -g -wasi
-            moonc link-core '<stdlib cores>' ./_build/wasm/debug/test/lib/lib.core ./_build/wasm/debug/test/exported/exported.internal_test.core -main username/sep/exported -o ./_build/wasm/debug/test/exported/exported.internal_test.wasm -test-mode -pkg-sources username/sep/lib:./lib -pkg-sources username/sep/exported:./exported -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm -g -O0 -wasi -export-memory-name memory
-            moonc link-core '<stdlib cores>' ./_build/wasm/debug/test/lib/lib.core ./_build/wasm/debug/test/exported/exported.core ./_build/wasm/debug/test/exported/exported.blackbox_test.core -main username/sep/exported_blackbox_test -o ./_build/wasm/debug/test/exported/exported.blackbox_test.wasm -test-mode -pkg-sources username/sep/lib:./lib -pkg-sources username/sep/exported:./exported -pkg-sources username/sep/exported_blackbox_test:./exported -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm -g -O0 -wasi -export-memory-name memory
+            moonc link-core '<stdlib cores>' ./_build/wasm/debug/test/lib/lib.core ./_build/wasm/debug/test/exported/exported.internal_test.core -main username/sep/exported -o ./_build/wasm/debug/test/exported/__moonbit_link_core__/exported.internal_test.o -test-mode -pkg-sources username/sep/lib:./lib -pkg-sources username/sep/exported:./exported -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm -g -O0 -wasi
+            moonc wasm-ld '<stdlib objects>' ./_build/wasm/debug/test/lib/lib.o ./_build/wasm/debug/test/exported/__moonbit_link_core__/exported.internal_test.o -o ./_build/wasm/debug/test/exported/exported.internal_test.wasm -g -wasi -export-memory-name guest -import-memory-module host -import-memory-name ram -memory-limits-min 3 -memory-limits-max 12 -shared-memory -heap-start-address 65536
+            moonc link-core '<stdlib cores>' ./_build/wasm/debug/test/lib/lib.core ./_build/wasm/debug/test/exported/exported.core ./_build/wasm/debug/test/exported/exported.blackbox_test.core -main username/sep/exported_blackbox_test -o ./_build/wasm/debug/test/exported/exported.blackbox_test.wasm -test-mode -pkg-sources username/sep/lib:./lib -pkg-sources username/sep/exported:./exported -pkg-sources username/sep/exported_blackbox_test:./exported -pkg-sources 'moonbitlang/core:$MOON_HOME/lib/core' -exported_functions 'moonbit_test_driver_internal_execute,moonbit_test_driver_finish' -target wasm -g -O0 -wasi -export-memory-name guest -import-memory-module host -import-memory-name ram -memory-limits-min 3 -memory-limits-max 12 -shared-memory -heap-start-address 65536
         "#]],
     );
 }
