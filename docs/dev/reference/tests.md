@@ -216,16 +216,16 @@ Moon recognizes a panic test by the `#panic` entry in its compiler-produced
 `attrs`, including on unnamed tests. During migration, a test whose name
 starts with `panic` also expects a panic.
 
-On JS, Wasm and WasmGC, a synchronous panic test passes only on a `panic`
-outcome. Examples include `None.unwrap()`,
-out-of-bounds `FixedArray` indexing, and a synchronous JS throw or Wasm trap
-from FFI. A normal return, `raise`, a failed assertion, or an `inspect`
-mismatch fails the panic test. A Node process exit or an explicit Wasm guest
-exit ends the invocation. On every backend Moon checks that all selected cases
-have terminal results, even when the executable exits with status zero.
-A failure during module initialization
-or finalization produces no per-case panic outcome. Ordinary
-tests report backend failures with their diagnostics.
+On JS, Wasm and WasmGC, Moon runs each synchronous panic test in its
+own process after the ordinary cases finish, under the same job limit.
+A reported panic (such as a Wasm trap or a synchronous JS throw) passes
+the test. So does a process exit after the matching `start` and before a
+result, including `@env.exit(0)`. A normal return, a raised MoonBit error,
+a failed assertion or an `inspect` mismatch fails the expectation.
+
+An exit during initialization or after a result cannot satisfy a panic
+expectation. Ordinary cases still need a result even if the executable
+exits with status zero.
 
 Moon records a selected async panic test
 as `unsupported` before launching the driver on any backend. The async
@@ -324,9 +324,9 @@ drivers additionally expand ranges into individual test entries, as before.
 
 - Execution command: `node --enable-source-maps <artifact>.js '<selection>'`.
 - The generated driver accepts the compact selection format.
-  `moon test --build-only --target js` reports the same compact argument in
-  `test_filter_args`. The outer artifact listing remains JSON; its strings must
-  be decoded before passing the argument directly to the emitted artifact.
+  `moon test --build-only --target js` reports the full selection for each
+  artifact in `test_filter_args`. Decode these JSON strings before passing
+  them to the artifact. Moon splits off panic cases at execution time.
 - The build emits a `package.json` beside the artifact so Node does not inherit
   surrounding workspace module settings.
 
