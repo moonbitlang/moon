@@ -40,7 +40,7 @@ fn in_memory_package_warnings_retain_source_locations() {
             path: warning_path,
             key,
         },
-        PackageManifestWarning::PackageKind {
+        PackageManifestWarning::DeprecatedSyntax {
             span: Some(span), ..
         },
     ] = warnings.as_slice()
@@ -68,7 +68,7 @@ rule(name: "duplicate", command: "second")"#;
     assert_eq!(field.message, "Duplicate rule name `duplicate`");
     let [
         PackageManifestWarning::DeprecatedImportAll { package },
-        PackageManifestWarning::PackageKind {
+        PackageManifestWarning::DeprecatedSyntax {
             span: Some(span),
             source_text: Some(text),
             warn_list,
@@ -80,6 +80,7 @@ rule(name: "duplicate", command: "second")"#;
         panic!("warnings before the error must survive: {warnings:?}")
     };
     assert_eq!(package, "example/lib");
+    assert_eq!(text.as_str(), source);
     assert!(std::sync::Arc::ptr_eq(
         text,
         field.source_text.as_ref().unwrap()
@@ -110,7 +111,7 @@ fn failed_json_decode_retains_earlier_warnings() {
     );
     let [
         PackageManifestWarning::DeprecatedImportAll { package },
-        PackageManifestWarning::PackageKind {
+        PackageManifestWarning::DeprecatedSyntax {
             span: None,
             fix: None,
             ..

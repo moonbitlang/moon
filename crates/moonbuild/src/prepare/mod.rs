@@ -173,7 +173,7 @@ pub fn report_discovery_warnings(
                 module_warn_list,
                 warning,
             } => match warning {
-                PackageManifestWarning::PackageKind {
+                PackageManifestWarning::DeprecatedSyntax {
                     message,
                     span,
                     source_text,

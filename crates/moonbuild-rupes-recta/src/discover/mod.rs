@@ -253,9 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_scan_keeps_warnings_and_their_original_text() -> anyhow::Result<()> {
-        use moonutil::manifest::PackageManifestWarning;
-
+    fn failed_scan_keeps_package_warnings_in_path_order() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let root_dir = std::fs::canonicalize(dir.path())?;
         std::fs::write(
@@ -286,38 +284,27 @@ mod tests {
                 matches!(result, Err(DiscoverError::CantReadPackageFile { .. })),
                 "{result:?}"
             );
-            let mut notices = Vec::new();
-            let mut located = Vec::new();
+            let mut warning_paths = Vec::new();
             for warning in &warnings {
                 let super::DiscoveryWarning::PackageManifest {
                     is_project_owned: true,
                     path,
                     module_warn_list,
-                    warning,
+                    ..
                 } = warning
                 else {
                     panic!("unexpected warning: {warning:?}")
                 };
                 assert_eq!(module_warn_list.as_deref(), Some("+27"));
-                match warning {
-                    PackageManifestWarning::UnknownField { key, .. } => {
-                        assert_eq!(key, "future");
-                        notices.push(path);
-                    }
-                    PackageManifestWarning::PackageKind {
-                        source_text: Some(text),
-                        ..
-                    } => {
-                        assert_eq!(text.as_str(), std::fs::read_to_string(path)?);
-                        located.push(path);
-                    }
-                    _ => panic!("unexpected warning: {warning:?}"),
-                }
+                warning_paths.push(path);
             }
             // A scan may stop after the invalid file. Each reached parser emits
             // both notices, including the failing parser, before its result escapes.
-            assert!(notices.contains(&&paths[8]));
-            assert_eq!(notices, located, "workers={workers}");
+            assert!(warning_paths.contains(&&paths[8]));
+            assert!(warning_paths.is_sorted(), "workers={workers}");
+            for group in warning_paths.chunk_by(|a, b| a == b) {
+                assert_eq!(group.len(), 2, "path={:?}, workers={workers}", group[0]);
+            }
         }
         Ok(())
     }

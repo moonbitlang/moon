@@ -39,7 +39,7 @@ use crate::{
         PackageKind, PkgJSONImport, PkgJSONImportItem, PkgType, SupportedTargetsDeclKind,
         pkg_json_imports_to_imports,
     },
-    source::SourceText,
+    source::{SourceText, Span},
     supported_targets::resolve_supported_targets,
     target::TargetBackend,
 };
@@ -79,10 +79,10 @@ pub enum PackageManifestWarning {
     DeprecatedExports {
         backend: &'static str,
     },
-    PackageKind {
+    DeprecatedSyntax {
         message: String,
         /// Legacy JSON declarations have no source location or automatic fix.
-        span: Option<crate::source::Span>,
+        span: Option<Span>,
         source_text: Option<Arc<SourceText>>,
         warn_list: String,
         fix: Option<ManifestFix>,
@@ -123,7 +123,7 @@ impl std::fmt::Display for PackageManifestWarning {
                 f,
                 "`link.{backend}.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
             ),
-            Self::PackageKind { message, .. } => f.write_str(message),
+            Self::DeprecatedSyntax { message, .. } => f.write_str(message),
         }
     }
 }
@@ -206,7 +206,7 @@ pub(super) fn parse_package_dsl(
     // Attach the input even on failure: declarations and notices may outlive
     // this parse attempt, and a later read may see different file contents.
     for warning in &mut warnings[first_warning..] {
-        if let PackageManifestWarning::PackageKind { source_text, .. } = warning {
+        if let PackageManifestWarning::DeprecatedSyntax { source_text, .. } = warning {
             *source_text = Some(Arc::clone(&source));
         }
     }
@@ -916,7 +916,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         &[],
         path,
         |migration| {
-            warnings.push(PackageManifestWarning::PackageKind {
+            warnings.push(PackageManifestWarning::DeprecatedSyntax {
                 message: migration.message,
                 span: None,
                 source_text: None,
