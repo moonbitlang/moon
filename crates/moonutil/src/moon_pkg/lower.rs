@@ -194,11 +194,24 @@ pub(crate) fn lower_declarations(
             } => {
                 if key.inner == "options" {
                     members = option_locations(source, &declaration.span, &fields);
-                    if let Some(Expr::Array(rules)) = fields
-                        .iter()
-                        .find(|field| field.key.inner == "rule")
-                        .map(|field| &field.value.inner)
-                    {
+                    let option = |name: &str| {
+                        fields
+                            .iter()
+                            .find(|field| field.key.inner == name)
+                            .map(|field| &field.value.inner)
+                    };
+                    if let Some(Expr::Object(backends)) = option("link") {
+                        for backend in backends {
+                            if let Expr::Object(settings) = &backend.value.inner
+                                && let Some(exports) =
+                                    settings.iter().find(|f| f.key.inner == "exports")
+                            {
+                                dsl.link_exports
+                                    .insert(backend.key.inner.clone(), exports.key.span.clone());
+                            }
+                        }
+                    }
+                    if let Some(Expr::Array(rules)) = option("rule") {
                         dsl.rule_names
                             .extend(rules.iter().filter_map(|rule| match &rule.inner {
                                 Expr::Object(fields) => rule_name_span(fields),

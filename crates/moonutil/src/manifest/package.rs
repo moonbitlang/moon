@@ -73,9 +73,6 @@ pub enum PackageManifestWarning {
         package: String,
         kind: &'static str,
     },
-    DeprecatedExports {
-        backend: &'static str,
-    },
     DeprecatedSyntax {
         message: String,
         /// Legacy JSON declarations have no source location or automatic fix.
@@ -111,10 +108,6 @@ impl std::fmt::Display for PackageManifestWarning {
             Self::DuplicateImport { package, kind } => write!(
                 f,
                 "Duplicate import of package `{package}` in `{kind}`.",
-            ),
-            Self::DeprecatedExports { backend } => write!(
-                f,
-                "`link.{backend}.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
             ),
             Self::DeprecatedSyntax { message, .. } => f.write_str(message),
         }
@@ -300,7 +293,12 @@ impl PkgJSONImport {
 impl Link {
     // TODO(1.0): Remove backend exports fields and their lowering after the
     // deprecation window; exports then belong to source-level #export_name.
-    fn collect_deprecated_exports(&self, warnings: &mut Vec<PackageManifestWarning>) {
+    fn collect_deprecated_exports(
+        &self,
+        dsl: Option<&moon_pkg::Dsl>,
+        warn_list: Option<&str>,
+        warnings: &mut Vec<PackageManifestWarning>,
+    ) {
         for (backend, exports) in [
             (
                 "wasm",
@@ -317,7 +315,11 @@ impl Link {
             ),
         ] {
             if exports.is_some() {
-                warnings.push(PackageManifestWarning::DeprecatedExports { backend });
+                warnings.push(PackageManifestWarning::deprecated(
+                    format!("`link.{backend}.exports` is deprecated; use `#export_name` attributes in MoonBit source instead."),
+                    dsl.and_then(|dsl| dsl.link_exports.get(backend)).cloned(),
+                    warn_list,
+                ));
             }
         }
     }
@@ -898,7 +900,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     };
     collect_unknown_fields(package.unknown_fields(), path, warnings);
     if let Some(link) = &package.link {
-        link.collect_deprecated_exports(warnings);
+        link.collect_deprecated_exports(Some(dsl), package.warn_list.as_deref(), warnings);
     }
     Ok((package, supported_targets_decl_kind))
 }
@@ -967,7 +969,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         local_rules: j.rule,
     };
     if let Some(link) = &result.link {
-        link.collect_deprecated_exports(warnings);
+        link.collect_deprecated_exports(None, result.warn_list.as_deref(), warnings);
     }
     Ok((result, supported_targets_decl_kind))
 }

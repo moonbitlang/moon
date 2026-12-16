@@ -169,9 +169,8 @@ warnings. Known fields with invalid types remain errors in every module, even
 when warnings are suppressed. This does not change the DSL's accepted declaration
 syntax or explicit errors for unsupported dependency sources.
 
-The same author-facing warning policy covers deprecated package `is-main`,
-boolean `link`, and `link.{wasm,wasm-gc,js,native}.exports`, including declarations
-without `pkgtype` and empty export lists. Package-kind flags still select their
+Warning 27 covers deprecated package `is-main`, boolean `link`, and backend
+`exports` keys, including empty export lists. Package-kind flags still select their
 existing kinds; use `pkgtype(kind: "executable")` or
 `pkgtype(kind: "foreign_library")` instead, and remove false flags. An executable
 declared with `pkgtype` takes precedence over either boolean `link` value and

@@ -63,6 +63,18 @@ fn deprecated_test_import_all_points_to_the_quoted_key() {
 }
 
 #[test]
+fn deprecated_link_exports_points_to_the_nested_key() {
+    assert_package_deprecation(
+        r#"pkgtype(kind: "library")
+options(link: {
+  "js": { "exports": [] }
+})"#,
+        "3:11-3:20",
+        "`link.js.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.",
+    );
+}
+
+#[test]
 fn fmt_reports_legacy_package_kind_warnings_before_migration() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
@@ -639,7 +651,13 @@ Warning: [0027]
    │     ╰─── Package manifest `[..]/moon.pkg` configures `link` without declaring `pkgtype`. Declare the intended package kind explicitly.
 ───╯
 Warning: Unknown configuration key `link.native.cc_link_flags` in `[..]/moon.pkg`.
-Warning: `link.wasm-gc.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.
+Warning: [0027]
+   ╭─[ [..]/moon.pkg:8:18 ]
+   │
+ 8 │     "wasm-gc": { "exports": [] }
+   │                  ────┬────[..]
+   │                      ╰────── `link.wasm-gc.exports` is deprecated; use `#export_name` attributes in MoonBit source instead.
+───╯
 Finished. moon: ran 2 tasks, now up to date
 
 "#]]);
