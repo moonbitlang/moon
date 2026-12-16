@@ -387,10 +387,11 @@ Name filters and backend support still apply.
 
 ### Benchmarks and skips
 
-- `moon bench` reuses the same filtering plumbing but passes `bench = true`, so only
-  benchmark entries (`with_bench_args_tests`) are collected. It also changes the process
-  model: every selected case is run in a process of its own (step 4 above) rather than
-  one process per test binary.
+- `moon bench` selects benchmark entries (`with_bench_args_tests`). A benchmark
+  must return to report measurements. A selected benchmark marked with
+  `#panic` or named with the `panic` prefix counts as `unsupported` on every
+  backend, even when selected by index. Build-only output omits it.
+  Each runnable benchmark gets its own process.
 - After package, file, and name filtering, matching tests marked `#skip`
   count toward both `skipped` and the total. The CLI counts them during
   selection, so they produce no driver events. Snapshot promotion preserves

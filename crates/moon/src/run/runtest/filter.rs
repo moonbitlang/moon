@@ -450,7 +450,8 @@ pub(super) fn apply_filter(
                       ranges: &mut Vec<Range<u32>>| {
         let supports_panic = match panic_support {
             PanicTestSupport::All => true, // Outlines list all selected tests.
-            PanicTestSupport::Synchronous => !is_async,
+            // A benchmark must return to report measurements.
+            PanicTestSupport::Synchronous => !is_async && !bench,
             PanicTestSupport::Unsupported => false,
         };
         let indices = tests.iter().filter_map(|test| {
