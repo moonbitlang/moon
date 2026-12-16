@@ -250,11 +250,9 @@ that track an explicit `@_` for the implicit prelude can still issue
 `unused_package` when the source uses no prelude symbols.
 
 A trailing `*` imports all symbols unqualified, with or without a named alias.
-This form is deprecated. Moon warns for declarations in the current project
-and standalone scripts, including legacy JSON imports with `"import-all": true`
-or the alias `"*"`. During deprecation, Moon continues passing import-all
-declarations to the compiler. The compiler supports unqualified import-all
-in `.mbtx` scripts and reports `E4228` in ordinary packages.
+Moon reports warning 27 at the `*` in project manifests and standalone scripts.
+Moon still passes the declaration to the compiler, which accepts it in
+`.mbtx` scripts and reports `E4228` in ordinary packages.
 
 An import without an explicit alias uses the package's last path component.
 For a module's root package, a major-version suffix is omitted: `a/b/v2`

@@ -75,6 +75,37 @@ options(link: {
 }
 
 #[test]
+fn deprecated_import_all_points_to_the_star_and_preserves_the_compiler_error() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        "import {\n  \"moonbitlang/core/math\" @named *\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib.mbt"), "pub fn answer() -> Int { 42 }\n").unwrap();
+    // Moon warns at the star. Disabling that warning still leaves moonc's
+    // independent rejection of import-all outside scripts.
+    for (flags, count) in [("--warn-list=-29", 1), ("--warn-list=-29-27", 0)] {
+        let output = moon_cmd(&dir)
+            .args(["check", "--json", "--quiet", flags])
+            .assert()
+            .code(1)
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(report["summary"]["diagnostic_warnings"], count);
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert!(diagnostics.iter().any(|d| d["error_code"] == 4228));
+        if count == 1 {
+            let warning = diagnostics.iter().find(|d| d["error_code"] == 27).unwrap();
+            assert_eq!(warning["level"], "warning");
+            assert_eq!(warning["loc"], "2:34-2:35");
+        }
+    }
+}
+
+#[test]
 fn fmt_reports_legacy_package_kind_warnings_before_migration() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();

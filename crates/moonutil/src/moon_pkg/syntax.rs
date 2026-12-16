@@ -124,6 +124,7 @@ pub struct ImportItem {
 pub(crate) struct ImportSpans {
     pub path: Span,
     pub alias: Option<Span>,
+    pub import_all: Option<Span>,
 }
 
 /// Source ranges for a declaration or a member decoded as a package setting.

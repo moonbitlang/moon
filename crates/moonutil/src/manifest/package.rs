@@ -66,9 +66,6 @@ pub enum PackageManifestWarning {
         path: PathBuf,
     },
     DeprecatedSupportedTargets,
-    DeprecatedImportAll {
-        package: String,
-    },
     DuplicateImport {
         package: String,
         kind: &'static str,
@@ -100,10 +97,6 @@ impl std::fmt::Display for PackageManifestWarning {
             ),
             Self::DeprecatedSupportedTargets => f.write_str(
                 "`options(\"supported-targets\": ...)` in `moon.pkg` is deprecated. Please use `supported_targets = ...` instead.",
-            ),
-            Self::DeprecatedImportAll { package } => write!(
-                f,
-                "Importing all symbols from `{package}` with `*` is deprecated. Use qualified names or explicit `using` declarations.",
             ),
             Self::DuplicateImport { package, kind } => write!(
                 f,
@@ -175,6 +168,7 @@ pub(super) fn parse_package_json_with_supported_targets_decl(
                 source_text: None,
             },
             alias: None,
+            import_all: None,
         }));
     }
     unknown.extend(package.0.unknown_fields());
@@ -385,7 +379,7 @@ impl MoonPkg {
 
 impl Import {
     // TODO: Remove import-all support after the deprecation window.
-    pub fn deprecated_import_all_warning(&self) -> Option<PackageManifestWarning> {
+    pub fn deprecated_import_all_warning(&self) -> Option<(String, Option<Span>)> {
         if let Self::Alias {
             path,
             alias,
@@ -394,9 +388,21 @@ impl Import {
         } = self
             && (*import_all || alias.as_deref() == Some("*"))
         {
-            Some(PackageManifestWarning::DeprecatedImportAll {
-                package: path.text.clone(),
-            })
+            // Compatibility options can spell import-all as the alias "*".
+            let span = path.source.as_ref().and_then(|source| {
+                source
+                    .import_all
+                    .as_ref()
+                    .or(source.alias.as_ref())
+                    .cloned()
+            });
+            Some((
+                format!(
+                    "Importing all symbols from `{}` with `*` is deprecated. Use qualified names or explicit `using` declarations.",
+                    path.text
+                ),
+                span,
+            ))
         } else {
             None
         }
@@ -412,10 +418,14 @@ struct PackageImports {
 }
 
 impl PackageImports {
-    fn collect_warnings(&self, warnings: &mut Vec<PackageManifestWarning>) {
-        collect_import_warnings(&self.regular, "import", warnings);
-        collect_import_warnings(&self.whitebox, "wbtest-import", warnings);
-        collect_import_warnings(&self.blackbox, "test-import", warnings);
+    fn collect_warnings(
+        &self,
+        warn_list: Option<&str>,
+        warnings: &mut Vec<PackageManifestWarning>,
+    ) {
+        collect_import_warnings(&self.regular, "import", warn_list, warnings);
+        collect_import_warnings(&self.whitebox, "wbtest-import", warn_list, warnings);
+        collect_import_warnings(&self.blackbox, "test-import", warn_list, warnings);
     }
 
     fn get_mut(&mut self, key: &str) -> Option<&mut Vec<Import>> {
@@ -431,12 +441,15 @@ impl PackageImports {
 fn collect_import_warnings(
     imports: &[Import],
     kind: &'static str,
+    warn_list: Option<&str>,
     warnings: &mut Vec<PackageManifestWarning>,
 ) {
     let mut seen = HashSet::new();
     let mut warned = HashSet::new();
     for import in imports {
-        warnings.extend(import.deprecated_import_all_warning());
+        if let Some((message, span)) = import.deprecated_import_all_warning() {
+            warnings.push(PackageManifestWarning::deprecated(message, span, warn_list));
+        }
         let path = import.get_path();
         for &backend in TargetBackend::all() {
             if import.supports_backend(backend)
@@ -554,6 +567,7 @@ fn normalize_pkg_dsl(
                     source_text: Some(Arc::clone(source)),
                 },
                 alias: spans.alias.clone(),
+                import_all: spans.import_all.clone(),
             }));
         }
         debug_assert!(spans.next().is_none());
@@ -835,7 +849,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
             warn_list.as_deref(),
         ));
     }
-    imports.collect_warnings(warnings);
+    imports.collect_warnings(warn_list.as_deref(), warnings);
     let (is_main, force_link) = resolve_package_kind(
         pkgtype.as_ref(),
         is_main,
@@ -923,7 +937,7 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
             j.warn_list.as_deref(),
         ));
     }
-    imports.collect_warnings(warnings);
+    imports.collect_warnings(j.warn_list.as_deref(), warnings);
 
     let (is_main, force_link) = resolve_package_kind(
         j.pkgtype.as_ref(),

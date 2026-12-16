@@ -67,7 +67,13 @@ rule(name: "duplicate", command: "second")"#;
     let field = moonutil::manifest::ManifestFieldError::in_chain(&error).unwrap();
     assert_eq!(field.message, "Duplicate rule name `duplicate`");
     let [
-        PackageManifestWarning::DeprecatedImportAll { package },
+        PackageManifestWarning::DeprecatedSyntax {
+            span: Some(star),
+            source_text: Some(import_text),
+            fix: None,
+            message,
+            ..
+        },
         PackageManifestWarning::DeprecatedSyntax {
             span: Some(span),
             source_text: Some(text),
@@ -79,7 +85,9 @@ rule(name: "duplicate", command: "second")"#;
     else {
         panic!("warnings before the error must survive: {warnings:?}")
     };
-    assert_eq!(package, "example/lib");
+    assert_eq!(&source[star.bytes.clone()], "*");
+    assert!(message.contains("`example/lib`"));
+    assert!(std::sync::Arc::ptr_eq(import_text, text));
     assert_eq!(text.as_str(), source);
     assert!(std::sync::Arc::ptr_eq(
         text,
@@ -110,9 +118,15 @@ fn failed_json_decode_retains_earlier_warnings() {
         "Duplicate rule name `duplicate` found in moon.pkg."
     );
     let [
-        PackageManifestWarning::DeprecatedImportAll { package },
         PackageManifestWarning::DeprecatedSyntax {
             span: None,
+            message: import,
+            fix: None,
+            ..
+        },
+        PackageManifestWarning::DeprecatedSyntax {
+            span: None,
+            message: link,
             fix: None,
             ..
         },
@@ -120,7 +134,8 @@ fn failed_json_decode_retains_earlier_warnings() {
     else {
         panic!("warnings before the error must survive: {warnings:?}")
     };
-    assert_eq!(package, "example/lib");
+    assert!(import.contains("`example/lib`"));
+    assert!(link.contains("`link: false`"));
 }
 
 #[test]

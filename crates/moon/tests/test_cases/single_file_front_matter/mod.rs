@@ -792,6 +792,46 @@ fn test_single_file_mbtx_builds_original_source() {
 }
 
 #[test]
+fn mbtx_import_all_obeys_header_and_command_warning_settings() {
+    let dir = TestDir::new_empty();
+    fs::write(
+        dir.join("script.mbtx"),
+        r#"----
+warnings = "-27"
+import {
+  "moonbitlang/core/math" *
+}
+----
+fn main { println(pow(2.0, 3.0)) }
+"#,
+    )
+    .unwrap();
+    moon_cmd(&dir)
+        .args(["check", "script.mbtx", "--quiet", "--output-json"])
+        .assert()
+        .success()
+        .stdout_eq("")
+        .stderr_eq("");
+    let output = moon_cmd(&dir)
+        .args([
+            "check",
+            "script.mbtx",
+            "--quiet",
+            "--output-json",
+            "--warn-list=+27@27",
+        ])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(diagnostic["error_code"], 27);
+    assert_eq!(diagnostic["level"], "error");
+    assert_eq!(diagnostic["loc"], "4:27-4:28");
+    assert!(std::path::Path::new(diagnostic["path"].as_str().unwrap()).ends_with("script.mbtx"));
+}
+
+#[test]
 fn test_single_file_mbtx_run_multiple_import_all_aliases() {
     let dir = TestDir::new("moon_test_single_file.in");
     moon_cmd(&dir)
@@ -800,8 +840,20 @@ fn test_single_file_mbtx_run_multiple_import_all_aliases() {
         .success()
         .stdout_eq("8\nhello\n")
         .stderr_eq(snapbox::str![[r#"
-Warning: Importing all symbols from `moonbitlang/core/math` with `*` is deprecated. Use qualified names or explicit `using` declarations.
-Warning: Importing all symbols from `moonbitlang/core/encoding/utf8` with `*` is deprecated. Use qualified names or explicit `using` declarations.
+Warning: [0027]
+   ╭─[ [..]/import_all_alias.mbtx:3:27 ]
+   │
+ 3 │   "moonbitlang/core/math" *,
+   │                           ┬[..]
+   │                           ╰── Importing all symbols from `moonbitlang/core/math` with `*` is deprecated. Use qualified names or explicit `using` declarations.
+───╯
+Warning: [0027]
+   ╭─[ [..]/import_all_alias.mbtx:4:36 ]
+   │
+ 4 │   "moonbitlang/core/encoding/utf8" *,
+   │                                    ┬[..]
+   │                                    ╰── Importing all symbols from `moonbitlang/core/encoding/utf8` with `*` is deprecated. Use qualified names or explicit `using` declarations.
+───╯
 
 "#]]);
 }
