@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use moonbuild::execution::{JsonBuildDiagnostic, OutputStyle, render_manifest_warning};
 use moonbuild_rupes_recta::{
-    ResolvedProject, pkg_solve::PackageResolutionError, resolve::PackageResolution,
+    ResolvedProject, discover::DiscoverError, pkg_solve::PackageResolutionError,
+    resolve::PackageResolution,
 };
 use moonutil::{
     command_output::CommandOutput,
@@ -45,11 +46,24 @@ pub(super) struct ManifestFailures<'a> {
 }
 
 pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailures<'_>> {
+    let mut failures = ManifestFailures::default();
     if let Some(field) = ManifestFieldError::in_chain(error) {
-        return Some(ManifestFailures {
-            diagnostics: vec![field.clone()],
-            other_errors: Vec::new(),
-        });
+        failures.diagnostics.push(field.clone());
+        return Some(failures);
+    }
+    if let Some(DiscoverError::SingleFileImportNotFound {
+        import,
+        location: Some(location),
+    }) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<DiscoverError>())
+    {
+        failures.diagnostics.push(import_diagnostic(
+            location,
+            import,
+            format!("Cannot find package `{import}`"),
+        ));
+        return Some(failures);
     }
     let resolution = error
         .chain()
@@ -58,7 +72,6 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
         PackageResolutionError::Multiple(group) => group.0.as_slice(),
         single => std::slice::from_ref(single),
     };
-    let mut failures = ManifestFailures::default();
     for err in errors {
         if let Some(diagnostic) = package_manifest_diagnostic(err) {
             failures.diagnostics.push(diagnostic);
@@ -98,12 +111,7 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
             import,
             location: Some(location),
             ..
-        } => {
-            // TODO: Extend file-only missing-import reporting alongside the
-            // single-file discovery error; preserve its existing channel meanwhile.
-            location.span.as_ref()?;
-            Some(import_diagnostic(location, import, error.to_string()))
-        }
+        } => Some(import_diagnostic(location, import, error.to_string())),
         PackageResolutionError::ImportNotImportedByModule {
             import,
             module,

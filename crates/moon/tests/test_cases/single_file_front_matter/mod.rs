@@ -138,6 +138,64 @@ fn minimal_core_with_internal_package(dir: &TestDir) -> std::path::PathBuf {
 }
 
 #[test]
+fn missing_front_matter_import_reports_the_original_input() {
+    let dir = TestDir::new_empty();
+    let core = minimal_core_with_internal_package(&dir);
+    // The script tracks the quoted path after its shebang. YAML only tracks the file.
+    for (file, source, loc) in [
+        (
+            "script.mbtx",
+            "#!/usr/bin/env moonx\n---\nimport { \"moonbitlang/core/missing\" @x }\n---\nfn main {}\n",
+            "3:10-3:36",
+        ),
+        (
+            "script.mbt.md",
+            "---\nmoonbit:\n  import:\n    - moonbitlang/core/missing\n---\n",
+            "0:0-0:0",
+        ),
+    ] {
+        let path = dir.join(file);
+        fs::write(&path, source).unwrap();
+        let output = moon_cmd(&dir)
+            .env("MOON_CORE_OVERRIDE", &core)
+            .args(["check", file, "--quiet", "--output-json"])
+            .assert()
+            .code(1)
+            .stderr_eq("");
+        let diagnostic: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(diagnostic["$message_type"], "diagnostic");
+        assert_eq!(diagnostic["error_code"], 4192);
+        assert_eq!(diagnostic["level"], "error");
+        assert_eq!(
+            diagnostic["message"],
+            "Cannot find package `moonbitlang/core/missing`"
+        );
+        assert_eq!(diagnostic["loc"], loc);
+        assert_eq!(
+            dunce::simplified(Path::new(diagnostic["path"].as_str().unwrap())),
+            dunce::canonicalize(&path).unwrap()
+        );
+    }
+    moon_cmd(&dir)
+        .env("MOON_CORE_OVERRIDE", &core)
+        .args(["check", "script.mbtx", "--quiet"])
+        .assert()
+        .code(1)
+        .stdout_eq("")
+        .stderr_eq(snapbox::str![[r#"
+[E4192] Error: Cannot find package `moonbitlang/core/missing`
+   ╭─[ [..]/script.mbtx:3:10 ]
+   │
+ 3 │ import { "moonbitlang/core/missing" @x }
+   │          ─────────────┬────────────[..]
+   │                       ╰────────────── package imported here
+───╯
+
+"#]]);
+}
+
+#[test]
 fn mbtx_forbidden_import_reports_the_original_script_range() {
     let dir = TestDir::new_empty();
     let core = minimal_core_with_internal_package(&dir);
