@@ -62,9 +62,6 @@ pub enum PackageManifestWarning {
         path: PathBuf,
         key: String,
     },
-    RemovedAlertList {
-        path: PathBuf,
-    },
     DeprecatedSupportedTargets,
     DuplicateImport {
         package: String,
@@ -88,11 +85,6 @@ impl std::fmt::Display for PackageManifestWarning {
             Self::UnknownField { path, key } => write!(
                 f,
                 "Unknown configuration key `{key}` in `{}`.",
-                path.display()
-            ),
-            Self::RemovedAlertList { path } => write!(
-                f,
-                "`alert-list` in `{}` is no longer supported by Moon. Use `warnings` in `moon.pkg`, for example `warnings = \"-alert_foo\"` for `-foo`.",
                 path.display()
             ),
             Self::DeprecatedSupportedTargets => f.write_str(
@@ -147,7 +139,7 @@ pub(super) fn parse_package_json_with_supported_targets_decl(
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let mut j: MoonPkgJSON = serde_json_lenient::from_str(source)
         .with_context(|| format!("Failed to parse {path:?}"))?;
-    collect_removed_alert_list(&mut j.extra, path, warnings);
+    collect_removed_alert_list(&mut j.extra, None, j.warn_list.as_deref(), warnings);
     let mut unknown = j.consumed_unknown_fields();
     let mut package = convert_pkg_json_to_package_with_supported_targets_decl(j, path, warnings)?;
     for import in package
@@ -219,16 +211,25 @@ impl BoolOrLink {
     }
 }
 
+fn option_key(dsl: &moon_pkg::Dsl, name: &str) -> Span {
+    dsl.field_keys()
+        .find_map(|(key, span)| (key == name).then(|| span.clone()))
+        .expect("a decoded option has a written key")
+}
+
 /// Consume the removed key so its migration notice replaces the generic unknown-key warning.
 fn collect_removed_alert_list(
     fields: &mut Map<String, Value>,
-    path: &Path,
+    dsl: Option<&moon_pkg::Dsl>,
+    warn_list: Option<&str>,
     warnings: &mut Vec<PackageManifestWarning>,
 ) {
     if fields.remove("alert-list").is_some() {
-        warnings.push(PackageManifestWarning::RemovedAlertList {
-            path: path.to_owned(),
-        });
+        warnings.push(PackageManifestWarning::deprecated(
+            r#"`alert-list` is no longer supported by Moon. Use `warnings` in `moon.pkg`, for example `warnings = "-alert_foo"` for `-foo`."#.into(),
+            dsl.map(|dsl| option_key(dsl, "alert-list")),
+            warn_list,
+        ));
     }
 }
 
@@ -829,7 +830,12 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
             format!("invalid `{spelling}`: {}", error.root_cause()),
         )
     })?;
-    collect_removed_alert_list(&mut options.fields, path, warnings);
+    collect_removed_alert_list(
+        &mut options.fields,
+        Some(dsl),
+        warn_list.as_deref(),
+        warnings,
+    );
     let mut unknown: Vec<_> = unknown_field_paths(&options.fields, "").collect();
     if let Some(formatter) = &formatter {
         unknown.extend(unknown_field_paths(&formatter.extra, "formatter"));
@@ -839,13 +845,9 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     }
     collect_unknown_fields(unknown, path, warnings);
     if legacy_test_import_all.is_some() {
-        let (_, key) = dsl
-            .field_keys()
-            .find(|(name, _)| *name == "test-import-all")
-            .expect("a decoded test-import-all option has a written key");
         warnings.push(PackageManifestWarning::deprecated(
             "`test-import-all` in moon.pkg is deprecated; use explicit imports instead.".into(),
-            Some(key.clone()),
+            Some(option_key(dsl, "test-import-all")),
             warn_list.as_deref(),
         ));
     }
