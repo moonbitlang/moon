@@ -38,20 +38,21 @@ pub(super) fn read_mbtx_config(
     let header = moonutil::front_matter::MbtxFrontMatter::from_file(file)?;
     // A relative import selects the project for the entire script, including
     // earlier unversioned imports. Never consult the registry index for these.
-    let relative_imports: Vec<_> = header
-        .imports
-        .iter()
-        .enumerate()
-        .filter_map(|(i, import)| {
-            let path = Path::new(import.get_path());
-            (path.starts_with(".") || path.starts_with("..")).then_some(i)
-        })
-        .collect();
+    let mut relative_imports = Vec::new();
+    let mut versioned_import = None;
+    for (i, import) in header.imports.iter().enumerate() {
+        let text = import.get_path();
+        let path = Path::new(text);
+        if path.starts_with(".") || path.starts_with("..") {
+            // A relative path is a filesystem name, even when it contains '@'.
+            relative_imports.push(i);
+        } else if text.contains('@') {
+            versioned_import.get_or_insert(text);
+        }
+    }
     if !relative_imports.is_empty() {
-        for import in &header.imports {
-            let path = import.get_path();
-            anyhow::ensure!(
-                !path.contains('@'),
+        if let Some(path) = versioned_import {
+            anyhow::bail!(
                 "move the dependency version from '{path}' to moon.mod when using relative imports"
             );
         }

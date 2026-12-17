@@ -221,7 +221,7 @@ fn test_mbtx_explicit_selection_inside_project() {
         .success()
         .stdout_eq("script test ran\nTotal tests: 1, passed: 1, failed: 0.\n");
 
-    // Explicit scripts do not load the surrounding project's manifests.
+    // Without relative imports the script ignores surrounding manifests.
     std::fs::write(dir.join("moon.mod"), "not a valid manifest").unwrap();
     moon_cmd(&dir)
         .args(["test", "script.mbtx"])
@@ -237,6 +237,74 @@ fn test_mbtx_explicit_selection_inside_project() {
             .failure()
             .stderr_eq("Error: standalone `.mbtx` `moon test` expects exactly one `PATH`\n");
     }
+}
+
+#[test]
+fn test_mbtx_relative_import_allows_at_in_local_paths() {
+    let dir = TestDir::new_empty();
+    std::fs::create_dir_all(dir.join("@src/lib")).unwrap();
+    std::fs::write(
+        dir.join("moon.mod"),
+        "name = \"test/project\"\nsource = \"@src\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("@src/lib/moon.pkg"), "").unwrap();
+    std::fs::write(dir.join("@src/lib/lib.mbt"), "pub fn value() -> Int { 42 }").unwrap();
+    std::fs::write(
+        dir.join("task.mbtx"),
+        "----\nimport { \"./@src/lib\" }\n----\nfn main { println(@lib.value()) }\n",
+    )
+    .unwrap();
+
+    moon_cmd(&dir)
+        .args(["run", "task.mbtx"])
+        .assert()
+        .success()
+        .stdout_eq("42\n");
+}
+
+#[test]
+fn test_mbtx_relative_import_keeps_single_alias() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"test/project\"\n").unwrap();
+    for pkg in ["single", "other"] {
+        std::fs::create_dir(dir.join(pkg)).unwrap();
+        std::fs::write(dir.join(format!("{pkg}/moon.pkg")), "").unwrap();
+        std::fs::write(
+            dir.join(format!("{pkg}/lib.mbt")),
+            format!("pub fn name() -> String {{ \"{pkg}\" }}"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        dir.join("task.mbtx"),
+        r#"----
+import { "./single", "./other" @single_1 }
+----
+fn main { println(@single.name() + " " + @single_1.name()) }
+test { assert_eq(@single.name(), "single") }
+
+/// ```mbt check
+/// test {
+///   assert_eq(@single_2.name(), "script")
+/// }
+/// ```
+pub fn name() -> String { "script" }
+"#,
+    )
+    .unwrap();
+
+    moon_cmd(&dir)
+        .args(["run", "task.mbtx", "--deny-warn"])
+        .assert()
+        .success()
+        .stdout_eq("single other\n")
+        .stderr_eq("");
+    moon_cmd(&dir)
+        .args(["test", "task.mbtx", "--deny-warn"])
+        .assert()
+        .success()
+        .stdout_eq("Total tests: 2, passed: 2, failed: 0.\n");
 }
 
 #[test]
@@ -337,6 +405,43 @@ fn test_mbtx_relative_import_rejects_other_members_and_script_versions() {
             .failure()
             .stderr_eq(format!("Error: Failed to parse single file front matter configuration\n\nCaused by:\n    {error}\n"));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_mbtx_relative_import_follows_symlinks_within_its_module() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TestDir::new("workspace_basic.in");
+    // Both the invoked script and the imported directory are links.
+    symlink("liba/task.mbtx", dir.join("alias.mbtx")).unwrap();
+    std::fs::write(
+        dir.join("liba/task.mbtx"),
+        "----\nimport { \"./link\" @lib }\n----\nfn main { println(@lib.hello()) }\n",
+    )
+    .unwrap();
+    let link = dir.join("liba/link");
+    symlink("src/lib", &link).unwrap();
+    moon_cmd(&dir)
+        .args(["run", "alias.mbtx"])
+        .assert()
+        .success()
+        .stdout_eq("workspace\n");
+
+    // A link to a sibling workspace member is still a cross-module import.
+    std::fs::remove_file(&link).unwrap();
+    symlink("../app/src/main", &link).unwrap();
+    moon_cmd(&dir)
+        .args(["run", "alias.mbtx"])
+        .assert()
+        .failure()
+        .stderr_eq(snapbox::str![[r#"
+Error: Failed to parse single file front matter configuration
+
+Caused by:
+    relative import './link' must name a package in the same module
+
+"#]]);
 }
 
 #[test]

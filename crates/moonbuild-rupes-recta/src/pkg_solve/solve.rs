@@ -16,11 +16,13 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+use std::collections::HashSet;
+
 use log::{debug, trace};
 use moonutil::constants::{
     MOONBITLANG_CORE_BUILTIN, MOONBITLANG_CORE_PRELUDE, MOONBITLANG_COVERAGE,
 };
-use moonutil::resolution::{ModuleDependencyGraph, ModuleId};
+use moonutil::resolution::{ModuleDependencyGraph, ModuleId, ModuleSourceKind};
 use moonutil::target::TargetBackend;
 use tracing::info;
 
@@ -217,15 +219,14 @@ fn solve_one_package(
 
 /// Add the dependency from black box test to source package.
 ///
-/// The dependency edge will be created with the default short alias of the
-/// source package. On collision, use the imported package's full name for its
-/// alias in every module. Warn when the importing package belongs to the project.
+/// Prefer the source package's short alias. Project scripts yield to written
+/// imports on collision. Other packages keep the self alias and qualify the import.
 fn insert_black_box_dep(
     builder: &mut PackageGraphBuilder<'_>,
     pid: PackageId,
     pkg_data: &DiscoveredPackage,
 ) {
-    let short_alias = pkg_data.fqn.short_alias_owned();
+    let mut short_alias = pkg_data.fqn.short_alias_owned();
     let mut violating = None;
 
     // Check for violation
@@ -248,13 +249,24 @@ fn insert_black_box_dep(
         }
     }
 
-    // Record the violation before replacing the conflicting alias.
-    //
-    // Note: If there are multiple violations, we only handle one of them.
-    // This is because multiple packages with the same short alias is already
-    // an error, so resolving it doesn't make much sense (and it fixes/hides the
-    // error instead).
-    if let Some((f, t, edge)) = violating {
+    if let Some((from, _, _)) = violating
+        && pkg_data.is_mbtx_single_file()
+        && matches!(pkg_data.fqn.module().source(), ModuleSourceKind::Local(_))
+    {
+        // A script can import a real package named `single`. Its doctests still
+        // need the synthetic source package under an unused alias.
+        let used: HashSet<_> = builder
+            .relations
+            .dep_graph
+            .edges(from)
+            .filter_map(|(_, _, edge)| edge.alias.as_deref())
+            .collect();
+        let mut suffix = 0;
+        while used.contains(short_alias.as_str()) {
+            suffix += 1;
+            short_alias = arcstr::format!("{}_{suffix}", pkg_data.fqn.short_alias()).substr(..);
+        }
+    } else if let Some((f, t, edge)) = violating {
         if builder.modules.is_project_owned(pkg_data.module) {
             let declaration = edge.binding_declaration();
             builder

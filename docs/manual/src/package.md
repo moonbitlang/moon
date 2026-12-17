@@ -48,10 +48,15 @@ import { "./common", "user/tools" }
 ----
 ```
 
-Paths starting with `./` or `../` resolve from the script directory and must
-name packages in the same module. Put dependency versions in `moon.mod` and
-use unversioned package names in the script. Scripts without relative imports
-keep their standalone dependencies.
+Paths starting with `./` or `../` resolve from the script's physical directory
+and must name packages in the same module, even through symlinks. An `@` in
+a relative path is part of the directory name. Put dependency versions in
+`moon.mod` and use unversioned package names in the script. Scripts without
+relative imports keep their standalone dependencies.
+
+If a relative import such as `"./single"` takes the name `@single`, doctests
+can refer to the script itself as `@single_1` (or the first unused numbered
+alias). Give the import an explicit alias to keep `@single` for the script.
 
 Multiple `import` blocks of the same kind still combine in source order, but
 cannot be combined with an `options(...)` import field of that kind. Empty
