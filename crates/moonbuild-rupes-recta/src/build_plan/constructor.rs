@@ -235,18 +235,8 @@ impl<'a> BuildPlanConstructor<'a> {
         }
         // Binaryen 125 cannot decode the wide arithmetic opcodes that moonc
         // emits on request. Remove this exception when the shipped tool can.
-        let package = self.input.pkg_dirs.get_package(target.package);
-        let module = self.input.pkg_dirs.module_info(package.module);
-        let wasm_flags = package
-            .raw
-            .link
-            .as_ref()
-            .and_then(|link| link.wasm.as_ref())
-            .and_then(|config| config.flags.as_deref())
-            .unwrap_or_default();
-        !wasm_flags
-            .iter()
-            .chain(module.link_flags.iter().flatten())
+        !self
+            .wasm_link_flags(target)
             .any(|flag| flag == "-wide-arithmetic")
     }
 

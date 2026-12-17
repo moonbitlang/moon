@@ -594,14 +594,11 @@ fn test_no_warn_deps() {
             Finished. moon: ran 5 tasks, now up to date
         "#]],
     );
-    check(
-        get_stderr_with_envs(
-            &dir,
-            ["-C", "user.in", "build"],
-            [("MOON_HOME", moon_home.path())],
-        ),
-        expect![[r#"
-            Finished. moon: ran 3 tasks, now up to date
-        "#]],
-    );
+    moon_cmd(&dir)
+        .args(["-C", "user.in", "build"])
+        .env("MOON_HOME", moon_home.path())
+        .envs(wasm_separate_compilation::WHOLE_PROGRAM)
+        .assert()
+        .success()
+        .stderr_eq("Finished. moon: ran 3 tasks, now up to date\n");
 }

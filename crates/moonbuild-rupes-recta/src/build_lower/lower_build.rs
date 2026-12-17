@@ -569,7 +569,10 @@ impl<'a> LoweringContext<'a> {
             direct_object_target: self.plan.backend_plan().direct_object_target(),
             flags: self.set_flags(),
             test_mode: target.kind.is_test(),
-            wasm_config: self.get_wasm_config(target, package),
+            wasm_config: WasmConfig {
+                memory: info.wasm_memory.as_deref(),
+                ..self.get_wasm_config(target, package)
+            },
             js_config: self.get_js_config(target, package),
             exports: package.exported_functions(self.opt.configuration().backend),
             extra_link_opts: module.link_flags.as_deref().unwrap_or_default(),
@@ -673,9 +676,11 @@ impl<'a> LoweringContext<'a> {
             objects: &objects,
             output_path: out_file.as_path().into(),
             symbols: self.set_flags().symbols,
+            module_name: self.wasm_module_name(self.get_package(target)),
             wasi: config.wasi,
             new_allocator: config.new_allocator,
             collect_ref_cycle: config.collect_ref_cycle,
+            memory: info.wasm_memory.as_deref(),
         };
         let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &out_file)?;
 
@@ -834,11 +839,6 @@ impl<'a> LoweringContext<'a> {
             && let Some(cfg) = pkg.raw.link.as_ref().and_then(|x| x.wasm.as_ref())
         {
             WasmConfig {
-                export_memory_name: cfg.export_memory_name.as_deref().map(|x| x.into()),
-                import_memory: cfg.import_memory.as_ref(),
-                memory_limits: cfg.memory_limits.as_ref(),
-                shared_memory: cfg.shared_memory,
-                heap_start_address: cfg.heap_start_address,
                 link_flags: cfg.flags.as_deref(),
                 ..Default::default()
             }
@@ -846,10 +846,6 @@ impl<'a> LoweringContext<'a> {
             && let Some(cfg) = pkg.raw.link.as_ref().and_then(|x| x.wasm_gc.as_ref())
         {
             WasmConfig {
-                export_memory_name: cfg.export_memory_name.as_deref().map(|x| x.into()),
-                import_memory: cfg.import_memory.as_ref(),
-                memory_limits: cfg.memory_limits.as_ref(),
-                shared_memory: cfg.shared_memory,
                 use_js_builtin_string: cfg.use_js_builtin_string.unwrap_or(false),
                 imported_string_constants: cfg.imported_string_constants.as_deref(),
                 link_flags: cfg.flags.as_deref(),
@@ -872,22 +868,26 @@ impl<'a> LoweringContext<'a> {
             wasm_config.wasi = true;
         }
 
-        if matches!(
+        wasm_config.module_name = self.wasm_module_name(pkg);
+        wasm_config
+    }
+
+    /// Name the final binary after the source package, including test links.
+    fn wasm_module_name(&self, pkg: &DiscoveredPackage) -> Option<String> {
+        if !matches!(
             self.opt.backend(),
             BackendConfig::Wasm { .. } | BackendConfig::WasmGc { use_wat: false }
-        ) && self.opt.configuration().profile == OptLevel::Release
+        ) || self.opt.configuration().profile != OptLevel::Release
         {
-            let module = self.packages.module_info(pkg.module);
-            // Use the manifest's optional version directly: version resolution
-            // may represent a missing version as `0.0.0` elsewhere.
-            let module_name = module.version.as_ref().map_or_else(
-                || pkg.fqn.to_string(),
-                |version| format!("{}@{version}", pkg.fqn),
-            );
-            wasm_config.module_name = Some(module_name.into());
+            return None;
         }
 
-        wasm_config
+        // Resolution can substitute 0.0.0 for an omitted manifest version.
+        let module = self.packages.module_info(pkg.module);
+        Some(match &module.version {
+            Some(version) => format!("{}@{version}", pkg.fqn),
+            None => pkg.fqn.to_string(),
+        })
     }
 
     fn should_link_wasi(&self, target: BuildTarget, pkg: &DiscoveredPackage) -> bool {

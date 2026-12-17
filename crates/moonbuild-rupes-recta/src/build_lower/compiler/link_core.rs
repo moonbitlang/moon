@@ -21,12 +21,13 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use moonutil::package::{ImportMemory, JsFormat, MemoryLimits};
+use moonutil::package::JsFormat;
 use moonutil::target::TargetBackend;
 
 use crate::build_lower::compiler::{
     CmdlineAbstraction, CompilationFlags, CompiledPackageName, PackageSource,
 };
+use crate::build_plan::WasmMemory;
 use crate::model::DirectObjectTarget;
 
 /// Abstraction for `moonc link-core`.
@@ -93,7 +94,7 @@ pub(crate) struct MooncLinkCore<'a> {
 pub(crate) struct WasmConfig<'a> {
     /// A human-readable module name stored in the optional WebAssembly `name`
     /// custom section. This is debugging information, not trusted provenance.
-    pub module_name: Option<Cow<'a, str>>,
+    pub module_name: Option<String>,
     /// Whether to enable WASI-oriented linking.
     pub wasi: bool,
     pub use_js_builtin_string: bool,
@@ -102,31 +103,33 @@ pub(crate) struct WasmConfig<'a> {
     pub new_allocator: bool,
     /// Enable trial-deletion cycle collection for the linear-memory Wasm backend.
     pub collect_ref_cycle: bool,
-    /// The name of the exported WASM memory, if any.
-    ///
-    /// See: https://www.w3.org/TR/2019/REC-wasm-core-1-20191205/#exports%E2%91%A0
-    pub export_memory_name: Option<Cow<'a, str>>,
-    /// The import memory configuration, if any.
-    ///
-    /// See: https://www.w3.org/TR/2019/REC-wasm-core-1-20191205/#imports%E2%91%A0
-    pub import_memory: Option<&'a ImportMemory>,
-    /// Memory limits configuration
-    ///
-    /// See: https://www.w3.org/TR/2019/REC-wasm-core-1-20191205/#syntax-limits
-    pub memory_limits: Option<&'a MemoryLimits>,
-    /// Whether to enable shared memory
-    ///
-    /// See: https://developer.mozilla.org/en-US/docs/WebAssembly/Guides/Understanding_the_text_format#shared_memories
-    pub shared_memory: Option<bool>,
-    /// The starting address of the heap in WASM linear memory.
-    ///
-    /// As the WASM linear memory only grows upwards, this affects the size of
-    /// the stack data segment. A value too small may cause the stack to be too
-    /// small and overflow during runtime, while a value too large may waste
-    /// memory.
-    pub heap_start_address: Option<u32>,
+    /// Linear memory belongs to the final module, never a relocatable object.
+    pub memory: Option<&'a WasmMemory>,
     /// Extra link flags to pass to the WASM linker.
     pub link_flags: Option<&'a [String]>,
+}
+
+impl WasmMemory {
+    /// Both whole-program link-core and wasm-ld accept the same memory flags.
+    pub(super) fn append_args(&self, args: &mut Vec<String>) {
+        if let Some(name) = &self.export_name {
+            args.extend(["-export-memory-name".into(), name.clone()]);
+        }
+        if let Some(import) = &self.import {
+            args.extend(["-import-memory-module".into(), import.module.clone()]);
+            args.extend(["-import-memory-name".into(), import.name.clone()]);
+        }
+        if let Some(limits) = &self.limits {
+            args.extend(["-memory-limits-min".into(), limits.min.to_string()]);
+            args.extend(["-memory-limits-max".into(), limits.max.to_string()]);
+        }
+        if self.shared {
+            args.push("-shared-memory".into());
+        }
+        if let Some(start) = self.heap_start_address {
+            args.extend(["-heap-start-address".into(), start.to_string()]);
+        }
+    }
 }
 
 /// JavaScript-specific linking configuration
@@ -258,39 +261,8 @@ impl CmdlineAbstraction for MooncLinkCore<'_> {
                 args.extend(["-imported-string-constants".into(), module.into()]);
             }
 
-            // Export memory name
-            if let Some(export_memory_name) = &self.wasm_config.export_memory_name {
-                args.push("-export-memory-name".to_string());
-                args.push(export_memory_name.to_string());
-            }
-
-            // Import memory
-            if let Some(import_memory) = self.wasm_config.import_memory {
-                args.push("-import-memory-module".to_string());
-                args.push(import_memory.module.clone());
-                args.push("-import-memory-name".to_string());
-                args.push(import_memory.name.clone());
-            }
-
-            // Memory limits
-            if let Some(memory_limits) = self.wasm_config.memory_limits {
-                args.push("-memory-limits-min".to_string());
-                args.push(memory_limits.min.to_string());
-                args.push("-memory-limits-max".to_string());
-                args.push(memory_limits.max.to_string());
-            }
-
-            // Shared memory
-            if let Some(shared_memory) = self.wasm_config.shared_memory
-                && shared_memory
-            {
-                args.push("-shared-memory".to_string());
-            }
-
-            // Heap start address
-            if let Some(heap_start_address) = self.wasm_config.heap_start_address {
-                args.push("-heap-start-address".to_string());
-                args.push(heap_start_address.to_string());
+            if let Some(memory) = self.wasm_config.memory {
+                memory.append_args(args);
             }
 
             // Link flags

@@ -467,6 +467,7 @@ mod tests {
             target,
             LinkCoreInfo {
                 linked_order: Vec::new(),
+                wasm_memory: None,
             },
         );
 
@@ -598,6 +599,7 @@ mod tests {
             target,
             LinkCoreInfo {
                 linked_order: vec![target],
+                wasm_memory: None,
             },
         );
         plan.test_insert_c_stubs_info(

@@ -1,5 +1,14 @@
 # Wasm build configuration
 
+## Separate compilation
+
+By default, Moon compiles each package to a reusable object and links
+eligible `wasm` executables with `moonc wasm-ld`. Set
+`MOON_SEPARATE_COMPILATION=0` to use whole-program `moonc link-core` for
+all `wasm` executables. This setting has no effect on `wasm-gc`.
+
+## Allocator
+
 Set `MOON_WASM_NEW_ALLOCATOR=1` to enable the MoonBit TLSF allocator:
 
 ```sh
@@ -8,7 +17,7 @@ MOON_WASM_NEW_ALLOCATOR=1 moon build --target wasm
 
 This applies to the `wasm` backend in `moon build`, `moon run`, `moon test`, and
 `moon bench`, including `--output-wat`. It passes `-allocator tlsf-mbt` to
-`moonc link-core` and requires a compiler that supports that option.
+`moonc link-core` and, for separate compilation, to `moonc wasm-ld`.
 
 When unset or set to any value other than `1`, the compiler's default allocator
 is used. Other target backends are unaffected.

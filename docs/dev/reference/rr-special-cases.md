@@ -132,8 +132,8 @@ builtin's coverage runtime without borrowing another package's sources.
 
 ## Wasm separate compilation
 
-- **Every wasm1 object reads the error table packages.** With
-  `MOON_SEPARATE_COMPILATION=1`, `wasm_object_inputs` appends the dependency
+- **Every wasm1 object reads the error table packages.**
+  `wasm_object_inputs` appends the dependency
   closures of `moonbitlang/core/json` and `moonbitlang/core/debug`
   (`WASM_ERROR_TABLE_PACKAGES`) to the `.core` inputs of every object, and the
   executable links their objects. `moonc` compiles an error table entry, whose

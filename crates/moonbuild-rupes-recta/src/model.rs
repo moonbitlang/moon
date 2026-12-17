@@ -64,8 +64,8 @@ pub enum BackendConfig {
         /// Select the MoonBit TLSF allocator when linking linear-memory Wasm.
         new_allocator: bool,
         collect_ref_cycle: bool,
-        /// Experimental: link executables from one relocatable wasm1 object
-        /// per package (`MOON_SEPARATE_COMPILATION=1`), so that an edit only
+        /// Link executables from one relocatable wasm1 object
+        /// per package by default, so that an edit only
         /// recompiles the objects it affects. Planning keeps a whole-program
         /// link for executables that need it.
         separate_compilation: bool,
