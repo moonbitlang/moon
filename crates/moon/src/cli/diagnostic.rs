@@ -31,6 +31,7 @@ use moonutil::{
         UNUSED_PACKAGE,
     },
     manifest::{ManifestFieldError, ManifestFieldLabel},
+    source::SourceLocation,
     user_log::UserLog,
 };
 
@@ -68,8 +69,31 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
     (!failures.diagnostics.is_empty()).then_some(failures)
 }
 
+fn import_diagnostic(
+    location: &SourceLocation,
+    import: impl ToString,
+    message: String,
+) -> ManifestFieldError {
+    ManifestFieldError {
+        error_code: INVALID_MOON_PKG_CONFIG,
+        message,
+        path: location.file.clone(),
+        source_text: location.source_text.clone(),
+        declarations: location
+            .span
+            .iter()
+            .map(|span| {
+                (
+                    ManifestFieldLabel::ImportPath(import.to_string()),
+                    span.clone(),
+                )
+            })
+            .collect(),
+    }
+}
+
 fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<ManifestFieldError> {
-    let (location, declarations) = match error {
+    match error {
         PackageResolutionError::ImportNotFound {
             import,
             location: Some(location),
@@ -77,29 +101,35 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
         } => {
             // TODO: Extend file-only missing-import reporting alongside the
             // single-file discovery error; preserve its existing channel meanwhile.
-            let span = location.span.as_ref()?;
-            (
-                location.as_ref(),
-                vec![(ManifestFieldLabel::ImportPath(import.clone()), span.clone())],
-            )
+            location.span.as_ref()?;
+            Some(import_diagnostic(location, import, error.to_string()))
+        }
+        PackageResolutionError::ImportNotImportedByModule {
+            import,
+            module,
+            location: Some(location),
+            ..
+        } => {
+            let package = import.fqn();
+            Some(import_diagnostic(
+                location,
+                package,
+                format!(
+                    "Module `{}` must declare a dependency on `{}` to import `{package}`",
+                    module.name(),
+                    package.module().name(),
+                ),
+            ))
         }
         PackageResolutionError::InternalImportForbidden {
             dependency,
             location: Some(location),
             ..
-        } => {
-            let labels = location
-                .span
-                .iter()
-                .map(|span| {
-                    (
-                        ManifestFieldLabel::ImportPath(dependency.fqn().to_string()),
-                        span.clone(),
-                    )
-                })
-                .collect();
-            (location.as_ref(), labels)
-        }
+        } => Some(import_diagnostic(
+            location,
+            dependency.fqn(),
+            error.to_string(),
+        )),
         PackageResolutionError::ConflictingImportAlias {
             alias,
             declarations: Some(bindings),
@@ -125,17 +155,16 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
                     })
                 })
                 .collect::<Option<Vec<_>>>()?;
-            (&later.location, labels)
+            Some(ManifestFieldError {
+                error_code: INVALID_MOON_PKG_CONFIG,
+                message: error.to_string(),
+                path: later.location.file.clone(),
+                source_text: later.location.source_text.clone(),
+                declarations: labels,
+            })
         }
-        _ => return None,
-    };
-    Some(ManifestFieldError {
-        error_code: INVALID_MOON_PKG_CONFIG,
-        message: error.to_string(),
-        path: location.file.clone(),
-        source_text: location.source_text.clone(),
-        declarations,
-    })
+        _ => None,
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
