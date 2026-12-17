@@ -100,6 +100,7 @@ pub struct PackageSubcommand {
     #[clap(flatten)]
     pub auto_sync_flags: AutoSyncFlags,
 
+    /// Create the module archive and list its files on stderr
     #[clap(long)]
     pub list: bool,
 }

@@ -1,5 +1,5 @@
 use crate::util::{check, moon_bin};
-use crate::{TestDir, get_stdout};
+use crate::{TestDir, get_stdout, moon_cmd};
 use expect_test::expect;
 
 #[test]
@@ -57,11 +57,11 @@ fn test_moon_help() {
             Common Options:
               -C <DIR>                                   Change to DIR before doing anything else (must appear before the subcommand). Relative paths in other options and arguments are interpreted relative to DIR. Example: `moon -C a run .` runs the same as invoking `moon run .` from within `a`
                   --target-dir <TARGET_DIR>              The target directory. Defaults to `<project-root>/_build`, or `<source-dir>/_build/<file-name>` for a standalone file
-              -q, --quiet                                Suppress output
+              -q, --quiet                                Reduce log output while keeping command results visible
               -v, --verbose                              Increase verbosity
                   --trace                                Trace the execution of the program
-                  --dry-run                              Do not actually run the command
-              -Z, --unstable-feature <UNSTABLE_FEATURE>  Unstable flags to MoonBuild [env: MOON_UNSTABLE=] [default: ]
+                  --dry-run                              Preview what the command would do, where supported
+              -Z, --unstable-feature <UNSTABLE_FEATURE>  Enable a comma-separated list of unstable features (must appear before the subcommand) [env: MOON_UNSTABLE=]
         "#]],
     );
 }
@@ -69,13 +69,21 @@ fn test_moon_help() {
 #[test]
 fn test_moon_info_help_explains_target_and_default_behavior() {
     let dir = TestDir::new_empty();
-    let output = get_stdout(&dir, ["help", "info"]);
-    assert!(output.contains("By default, `moon info` writes `pkg.generated.mbti`"));
-    assert!(output.contains("canonical backend: module `preferred-backend`, then workspace"));
-    assert!(
-        output.contains("`--target` inspects backend-specific interfaces and reports differences")
-    );
-    assert!(output.contains("Inspect one or more target backends without changing the canonical"));
+    moon_cmd(&dir)
+        .args(["help", "info"])
+        .assert()
+        .success()
+        .stdout_eq(snapbox::str![[r#"
+...
+By default, `moon info` writes `pkg.generated.mbti` for each selected package using its module's `preferred_target`, falling back to `wasm` if unset.
+
+`--target` inspects backend-specific interfaces and reports differences, but does not change which backend is written to `pkg.generated.mbti`.
+...
+      --target <TARGET>
+          Inspect one or more target backends without changing the canonical `pkg.generated.mbti` output
+...
+"#]])
+        .stderr_eq("");
 }
 
 #[test]

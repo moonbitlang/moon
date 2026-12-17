@@ -81,10 +81,10 @@ fn test_moon_explain_without_flags_shows_guidance() {
 
             Common Options:
                   --target-dir <TARGET_DIR>  The target directory. Defaults to `<project-root>/_build`, or `<source-dir>/_build/<file-name>` for a standalone file
-              -q, --quiet                    Suppress output
+              -q, --quiet                    Reduce log output while keeping command results visible
               -v, --verbose                  Increase verbosity
                   --trace                    Trace the execution of the program
-                  --dry-run                  Do not actually run the command
+                  --dry-run                  Preview what the command would do, where supported
 
             Resources:
                 Docs: https://docs.moonbitlang.com

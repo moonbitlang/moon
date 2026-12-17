@@ -144,7 +144,7 @@ struct UniversalFlags {
     #[serde(skip)]
     workspace_env: moonutil::project::WorkspaceEnv,
 
-    /// Suppress output
+    /// Reduce log output while keeping command results visible
     #[clap(long, short = 'q', global = true)]
     quiet: bool,
 
@@ -156,12 +156,18 @@ struct UniversalFlags {
     #[clap(long, global = true)]
     trace: bool,
 
-    /// Do not actually run the command
+    /// Preview what the command would do, where supported
     #[clap(long, global = true)]
     dry_run: bool,
 
-    /// Unstable flags to MoonBuild.
-    #[clap(long, short = 'Z', default_value = "", env = "MOON_UNSTABLE")]
+    /// Enable a comma-separated list of unstable features (must appear before the subcommand)
+    #[clap(
+        long,
+        short = 'Z',
+        default_value = "",
+        hide_default_value = true,
+        env = "MOON_UNSTABLE"
+    )]
     unstable_feature: Box<moonutil::features::FeatureGate>,
 }
 
@@ -271,6 +277,8 @@ enum MoonBuildSubcommands {
 }
 #[test]
 fn gen_docs_for_moon_help_page() {
+    use clap::CommandFactory;
+
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let error_codes_dir = std::path::PathBuf::from(&manifest_dir)
         .join("../../crates/moonutil/resources/error_codes/language/error_codes");
@@ -287,7 +295,37 @@ fn gen_docs_for_moon_help_page() {
         error_codes_dir.display()
     );
 
-    let markdown: String = clap_markdown::help_markdown::<MoonBuildSubcommands>();
+    // Building the command tree would repeat global options under every
+    // subcommand. Supply Clap's implicit help flag on the root only.
+    let mut command = MoonBuildCli::command()
+        .mut_arg("unstable_feature", |arg| {
+            // clap-markdown ignores hide_default_value and omits the env variable.
+            let env = arg.get_env().unwrap().to_string_lossy();
+            let help = format!("{}. You can also set `{env}`.", arg.get_help().unwrap());
+            arg.default_value(None).help(help)
+        })
+        .disable_help_flag(true)
+        .arg(clap::arg!(-h --help "Print help"));
+
+    // Keep the full installation guide in CLI help and publish it as a separate chapter.
+    let completion = command.find_subcommand_mut("shell-completion").unwrap();
+    let guide = completion
+        .get_after_help()
+        .unwrap()
+        .to_string()
+        .lines()
+        .map(|line| line.strip_prefix("    ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let guide_path =
+        std::path::PathBuf::from(&manifest_dir).join("../../docs/manual/src/shell-completion.md");
+    expect_test::expect_file!(guide_path)
+        .assert_eq(&format!("# Shell completion\n\n{}\n", guide.trim()));
+    *completion = completion.clone().after_help(
+        "For installation instructions, see <https://github.com/moonbitlang/moon/blob/main/docs/manual/src/shell-completion.md>.",
+    );
+
+    let markdown = clap_markdown::help_markdown_command(&command);
     let markdown = markdown.replace("Default value: `zsh`", "Default value: `<your shell>`");
     let markdown = markdown.replace("Default value: `bash`", "Default value: `<your shell>`");
     let markdown = markdown.replace("Default value: `fish`", "Default value: `<your shell>`");
@@ -295,30 +333,11 @@ fn gen_docs_for_moon_help_page() {
         "Default value: `powershell`",
         "Default value: `<your shell>`",
     );
-    let mut lines = Vec::new();
-    let mut need_trim = false;
-    for line in markdown.lines() {
-        if line.starts_with("## `moon shell-completion`") {
-            need_trim = true;
-        }
-        if need_trim {
-            if let Some(stripped) = line.strip_prefix("    ") {
-                lines.push(stripped)
-            } else {
-                lines.push(line)
-            }
-        } else {
-            lines.push(line);
-        }
-        if line.starts_with("  Possible values:") {
-            need_trim = false;
-        }
-    }
-    let markdown = lines.join("\n");
+    let markdown = markdown.trim_end_matches('\n');
     let file_path =
         std::path::PathBuf::from(&manifest_dir).join("../../docs/manual-zh/src/commands.md");
-    expect_test::expect_file!(file_path).assert_eq(&markdown);
+    expect_test::expect_file!(file_path).assert_eq(markdown);
     let file_path =
         std::path::PathBuf::from(&manifest_dir).join("../../docs/manual/src/commands.md");
-    expect_test::expect_file!(file_path).assert_eq(&markdown);
+    expect_test::expect_file!(file_path).assert_eq(markdown);
 }
