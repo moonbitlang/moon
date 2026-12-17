@@ -74,6 +74,30 @@ import { "demo/lib/math" @active }
     );
 }
 
+#[test]
+fn virtual_implementation_error_points_to_the_import() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/app\"\n").unwrap();
+    std::fs::create_dir(dir.join("api")).unwrap();
+    std::fs::write(dir.join("api/moon.pkg"), "virtual(has_default: false)\n").unwrap();
+    std::fs::write(dir.join("api/pkg.mbti"), "package \"demo/app/api\"\n").unwrap();
+    std::fs::create_dir(dir.join("impl")).unwrap();
+    std::fs::write(
+        dir.join("impl/moon.pkg"),
+        "virtual(implement: \"demo/app/api\")\n",
+    )
+    .unwrap();
+    // The implementation is valid. The importing package must name the virtual package.
+    let manifest = dir.join("moon.pkg");
+    std::fs::write(&manifest, "import {\n  \"demo/app/impl\" @app_impl,\n}\n").unwrap();
+    assert_import_error(
+        moon_cmd(&dir).arg("check"),
+        &manifest,
+        "2:3-2:18",
+        "Import the virtual package instead of its implementation `demo/app/impl`",
+    );
+}
+
 // Quiet JSON must still carry a diagnostic. A user log would disappear here.
 fn assert_package_deprecation(source: &str, loc: &str, message: &str) {
     let dir = TestDir::new_empty();
