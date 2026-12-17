@@ -795,7 +795,7 @@ Package the current module
 ###### **Options:**
 
 * `--frozen` — Do not sync dependencies, assuming local dependencies are up-to-date
-* `--list`
+* `--list` — Create the module archive and list its files on stderr
 
 
 
