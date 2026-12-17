@@ -258,14 +258,15 @@ This applies to both debug and release. The CLI reports the requested WAT path.
 The compiler's text-only `source_pos` and `prologue_end` comments are absent
 from the binary and therefore from this disassembly.
 
-### Wasm separate compilation (experimental)
+### Wasm separate compilation
 
-With `MOON_SEPARATE_COMPILATION=1`, captured in `BackendConfig::Wasm`, an
-executable on the linear-memory Wasm backend is linked from one relocatable
-wasm1 object per package instead of one whole-program `link-core`, so that an
-edit recompiles only the objects that read the edited `.core` files. It needs
-a `moonc` that supports `-pkg-type library` and `moonc wasm-ld` with the
-executable's [memory options](compiler-cmd-ref.md#wasm-memory).
+By default the linear-memory Wasm backend links eligible executables from
+one relocatable wasm1 object per package. An edit recompiles only the
+objects that read the edited `.core` files. This requires `moonc` support for
+`-pkg-type library` and `moonc wasm-ld` with the executable's
+[memory options](compiler-cmd-ref.md#wasm-memory).
+Set `MOON_SEPARATE_COMPILATION=0` to use whole-program `link-core` for all
+executables. Moon captures this choice in `BackendConfig::Wasm`.
 
 Every object reads the `.core` files of its package's transitive
 dependencies, followed by those of `moonbitlang/core/json`,

@@ -85,7 +85,7 @@ fn test_specify_source_dir_with_deps() {
         "#]],
     );
     check(
-        get_stderr(&dir, ["build"]),
+        get_stderr_with_envs(&dir, ["build"], wasm_separate_compilation::WHOLE_PROGRAM),
         expect![[r#"
             Finished. moon: ran 5 tasks, now up to date
         "#]],
@@ -119,7 +119,11 @@ fn test_specify_source_dir_with_deps_002() {
         "#]],
     );
     check(
-        get_stderr(&dir, ["build", "--no-render"]),
+        get_stderr_with_envs(
+            &dir,
+            ["build", "--no-render"],
+            wasm_separate_compilation::WHOLE_PROGRAM,
+        ),
         expect![[r#"
             Warning: $ROOT/deps/hello002/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello002/lib` as `@lib`. Give `just/hello001/lib` a different alias.
             Warning: $ROOT/deps/hello003/source003/lib/moon.pkg:2:3-2:22 [E0029] Blackbox tests implicitly import `just/hello003/lib` as `@lib`. Give `just/hello002/lib` a different alias.

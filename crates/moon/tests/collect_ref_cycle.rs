@@ -61,13 +61,16 @@ fn assert_collection_flags(commands: &[Vec<String>], backend: &str, enabled: boo
     let mut links = 0;
     let mut c_compiles = 0;
     for args in commands {
-        let is_link_core = args.get(1).is_some_and(|arg| arg == "link-core");
-        let is_c_compile = !is_link_core && args.iter().any(|arg| arg.ends_with(".c"));
-        links += usize::from(is_link_core);
+        let is_link = matches!(
+            args.get(1).map(String::as_str),
+            Some("link-core" | "wasm-ld")
+        );
+        let is_c_compile = !is_link && args.iter().any(|arg| arg.ends_with(".c"));
+        links += usize::from(is_link);
         c_compiles += usize::from(is_c_compile);
         assert_eq!(
             args.iter().any(|arg| arg == "-enable-trial-deletion"),
-            enabled && backend == "wasm" && is_link_core,
+            enabled && backend == "wasm" && is_link,
             "{args:?}"
         );
         assert_eq!(
@@ -79,7 +82,7 @@ fn assert_collection_flags(commands: &[Vec<String>], backend: &str, enabled: boo
             "{args:?}"
         );
     }
-    assert!(links > 0, "expected at least one link-core command");
+    assert!(links > 0, "expected at least one link command");
     if backend == "native" {
         assert!(c_compiles > 0, "expected native runtime compilation");
     }
@@ -152,9 +155,12 @@ options(link: {{ "wasm": {{ "flags": ["-allocator", {allocator:?}] }} }})
                 ),
         );
         assert_collection_flags(&commands, "wasm", true);
+        // Raw flags require a whole-program link. The environment setting
+        // reaches both the objects and the final wasm-ld command.
+        let linker = if use_env_var { "wasm-ld" } else { "link-core" };
         let link = commands
             .iter()
-            .find(|args| args.get(1).is_some_and(|arg| arg == "link-core"))
+            .find(|args| args.get(1).is_some_and(|arg| arg == linker))
             .unwrap();
         assert!(
             link.windows(2)

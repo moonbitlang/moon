@@ -59,10 +59,9 @@ invalidates affected incremental builds and cached actions.
 
 ## Wasm separate compilation
 
-The command adapter enables separate compilation in `BackendConfig::Wasm`
-only when `MOON_SEPARATE_COMPILATION=1`. For
-[eligible executables](build.md#wasm-separate-compilation-experimental),
-Moon splits the work across three kinds of commands.
+Unless `MOON_SEPARATE_COMPILATION=0` is set, Moon splits the work for
+[eligible executables](build.md#wasm-separate-compilation) across three
+kinds of commands.
 
 - `moonc link-core` writes the main package's `.o` with the program's function
   exports or test entry points. It omits `-wasm-module-name` and memory settings.

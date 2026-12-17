@@ -185,7 +185,11 @@ fn test_warn_list_real_run() {
     let dir = TestDir::new("warns/warn_list");
 
     check(
-        get_stderr(&dir, ["build", "--sort-input", "--no-render"]),
+        get_stderr_with_envs(
+            &dir,
+            ["build", "--sort-input", "--no-render"],
+            wasm_separate_compilation::WHOLE_PROGRAM,
+        ),
         expect![[r#"
             Finished. moon: ran 4 tasks, now up to date
         "#]],
@@ -431,7 +435,11 @@ fn test_deny_warn() {
     );
 
     check(
-        get_stderr(&dir, ["build", "--sort-input"]),
+        get_stderr_with_envs(
+            &dir,
+            ["build", "--sort-input"],
+            wasm_separate_compilation::WHOLE_PROGRAM,
+        ),
         expect![[r#"
             Warning: [0002]
                ╭─[ $ROOT/lib/hello.mbt:4:7 ]

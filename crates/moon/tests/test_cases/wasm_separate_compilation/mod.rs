@@ -4,6 +4,9 @@ use super::*;
 
 const SEPARATE_COMPILATION: [(&str, &str); 1] = [("MOON_SEPARATE_COMPILATION", "1")];
 
+// Keep exact build task counts independent of the installed stdlib's package graph.
+pub(super) const WHOLE_PROGRAM: [(&str, &str); 1] = [("MOON_SEPARATE_COMPILATION", "0")];
+
 fn is_stdlib_object_build(argv: &[String]) -> bool {
     argv.get(1).is_some_and(|arg| arg == "link-core")
         && argv
@@ -46,12 +49,11 @@ fn names_stdlib_file(argv: &[String], package: &str, extension: &str) -> bool {
     })
 }
 
-/// The `link-core` and `wasm-ld` commands of a dry run with separate
-/// compilation. Which standard library packages a target reaches depends on
-/// the installed core, so their objects are checked to be built and linked,
-/// then collapsed with the stdlib `.core` inputs.
-fn link_commands(dir: &TestDir, args: &[&str]) -> String {
-    let out = get_stdout_with_envs(dir, args, SEPARATE_COMPILATION);
+/// Which standard library packages a target reaches depends on the installed
+/// core. Check their object builds and links, then collapse the stdlib inputs
+/// while keeping every project command in the snapshot.
+pub(super) fn wasm_commands(dir: &TestDir, args: &[&str]) -> String {
+    let out = get_stdout(dir, args);
     let commands = out
         .lines()
         .map(|line| shlex::split(line).expect("valid command arguments"))
@@ -67,7 +69,7 @@ fn link_commands(dir: &TestDir, args: &[&str]) -> String {
         .collect::<HashSet<_>>();
 
     let mut rendered = Vec::new();
-    for argv in &commands {
+    for (line, argv) in out.lines().zip(&commands) {
         match argv.get(1).map(String::as_str) {
             Some("link-core") if is_stdlib_object_build(argv) => {
                 for package in ERROR_TABLE_PACKAGES {
@@ -103,10 +105,19 @@ fn link_commands(dir: &TestDir, args: &[&str]) -> String {
                 }
                 rendered.push(collapse_stdlib(argv));
             }
-            _ => {}
+            _ => rendered.push(line.to_owned()),
         }
     }
     rendered.join("\n") + "\n"
+}
+
+fn link_commands(dir: &TestDir, args: &[&str]) -> String {
+    wasm_commands(dir, args)
+        .lines()
+        .filter(|line| line.starts_with("moonc link-core ") || line.starts_with("moonc wasm-ld "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
 }
 
 #[test]
