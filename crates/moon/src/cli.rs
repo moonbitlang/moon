@@ -297,7 +297,7 @@ fn gen_docs_for_moon_help_page() {
 
     // Building the command tree would repeat global options under every
     // subcommand. Supply Clap's implicit help flag on the root only.
-    let command = MoonBuildCli::command()
+    let mut command = MoonBuildCli::command()
         .mut_arg("unstable_feature", |arg| {
             // clap-markdown ignores hide_default_value and omits the env variable.
             let env = arg.get_env().unwrap().to_string_lossy();
@@ -306,6 +306,25 @@ fn gen_docs_for_moon_help_page() {
         })
         .disable_help_flag(true)
         .arg(clap::arg!(-h --help "Print help"));
+
+    // Keep the full installation guide in CLI help and publish it as a separate chapter.
+    let completion = command.find_subcommand_mut("shell-completion").unwrap();
+    let guide = completion
+        .get_after_help()
+        .unwrap()
+        .to_string()
+        .lines()
+        .map(|line| line.strip_prefix("    ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let guide_path =
+        std::path::PathBuf::from(&manifest_dir).join("../../docs/manual/src/shell-completion.md");
+    expect_test::expect_file!(guide_path)
+        .assert_eq(&format!("# Shell completion\n\n{}\n", guide.trim()));
+    *completion = completion.clone().after_help(
+        "For installation instructions, see <https://github.com/moonbitlang/moon/blob/main/docs/manual/src/shell-completion.md>.",
+    );
+
     let markdown = clap_markdown::help_markdown_command(&command);
     let markdown = markdown.replace("Default value: `zsh`", "Default value: `<your shell>`");
     let markdown = markdown.replace("Default value: `bash`", "Default value: `<your shell>`");
@@ -314,30 +333,11 @@ fn gen_docs_for_moon_help_page() {
         "Default value: `powershell`",
         "Default value: `<your shell>`",
     );
-    let mut lines = Vec::new();
-    let mut need_trim = false;
-    for line in markdown.lines() {
-        if line.starts_with("## `moon shell-completion`") {
-            need_trim = true;
-        }
-        if need_trim {
-            if let Some(stripped) = line.strip_prefix("    ") {
-                lines.push(stripped)
-            } else {
-                lines.push(line)
-            }
-        } else {
-            lines.push(line);
-        }
-        if line.starts_with("  Possible values:") {
-            need_trim = false;
-        }
-    }
-    let markdown = lines.join("\n");
+    let markdown = markdown.trim_end_matches('\n');
     let file_path =
         std::path::PathBuf::from(&manifest_dir).join("../../docs/manual-zh/src/commands.md");
-    expect_test::expect_file!(file_path).assert_eq(&markdown);
+    expect_test::expect_file!(file_path).assert_eq(markdown);
     let file_path =
         std::path::PathBuf::from(&manifest_dir).join("../../docs/manual/src/commands.md");
-    expect_test::expect_file!(file_path).assert_eq(&markdown);
+    expect_test::expect_file!(file_path).assert_eq(markdown);
 }
