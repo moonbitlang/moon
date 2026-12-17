@@ -71,4 +71,6 @@ Moon splits the work across three kinds of commands.
 - `moonc wasm-ld <objects> -o <executable>` links them, with `-g` when
   `link-core` gets it, and the `-wasi`, `-allocator tlsf-mbt` and
   `-enable-trial-deletion` settings of the objects. It also receives the
-  executable's [memory options](#wasm-memory).
+  executable's [memory options](#wasm-memory). In release builds it receives
+  `-wasm-module-name` with the source package name and optional `@version`,
+  including when function names are stripped.

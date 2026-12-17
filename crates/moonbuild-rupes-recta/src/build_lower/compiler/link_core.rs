@@ -94,7 +94,7 @@ pub(crate) struct MooncLinkCore<'a> {
 pub(crate) struct WasmConfig<'a> {
     /// A human-readable module name stored in the optional WebAssembly `name`
     /// custom section. This is debugging information, not trusted provenance.
-    pub module_name: Option<Cow<'a, str>>,
+    pub module_name: Option<String>,
     /// Whether to enable WASI-oriented linking.
     pub wasi: bool,
     pub use_js_builtin_string: bool,

@@ -676,6 +676,7 @@ impl<'a> LoweringContext<'a> {
             objects: &objects,
             output_path: out_file.as_path().into(),
             symbols: self.set_flags().symbols,
+            module_name: self.wasm_module_name(self.get_package(target)),
             wasi: config.wasi,
             new_allocator: config.new_allocator,
             collect_ref_cycle: config.collect_ref_cycle,
@@ -867,22 +868,26 @@ impl<'a> LoweringContext<'a> {
             wasm_config.wasi = true;
         }
 
-        if matches!(
+        wasm_config.module_name = self.wasm_module_name(pkg);
+        wasm_config
+    }
+
+    /// Name the final binary after the source package, including test links.
+    fn wasm_module_name(&self, pkg: &DiscoveredPackage) -> Option<String> {
+        if !matches!(
             self.opt.backend(),
             BackendConfig::Wasm { .. } | BackendConfig::WasmGc { use_wat: false }
-        ) && self.opt.configuration().profile == OptLevel::Release
+        ) || self.opt.configuration().profile != OptLevel::Release
         {
-            let module = self.packages.module_info(pkg.module);
-            // Use the manifest's optional version directly: version resolution
-            // may represent a missing version as `0.0.0` elsewhere.
-            let module_name = module.version.as_ref().map_or_else(
-                || pkg.fqn.to_string(),
-                |version| format!("{}@{version}", pkg.fqn),
-            );
-            wasm_config.module_name = Some(module_name.into());
+            return None;
         }
 
-        wasm_config
+        // Resolution can substitute 0.0.0 for an omitted manifest version.
+        let module = self.packages.module_info(pkg.module);
+        Some(match &module.version {
+            Some(version) => format!("{}@{version}", pkg.fqn),
+            None => pkg.fqn.to_string(),
+        })
     }
 
     fn should_link_wasi(&self, target: BuildTarget, pkg: &DiscoveredPackage) -> bool {

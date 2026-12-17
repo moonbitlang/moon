@@ -39,6 +39,8 @@ pub(crate) struct MooncWasmLd<'a> {
     pub output_path: Cow<'a, Path>,
     /// Keep function names (the name section), as `link-core -g` does.
     pub symbols: bool,
+    /// The release module name is independent of function name stripping.
+    pub module_name: Option<String>,
     /// The objects were compiled to WASI.
     pub wasi: bool,
     /// The objects were compiled with the MoonBit TLSF allocator.
@@ -62,6 +64,9 @@ impl CmdlineAbstraction for MooncWasmLd<'_> {
 
         if self.symbols {
             args.push("-g".to_string());
+        }
+        if let Some(name) = &self.module_name {
+            args.extend(["-wasm-module-name".into(), name.clone()]);
         }
         if self.wasi {
             args.push("-wasi".to_string());
@@ -90,6 +95,7 @@ mod tests {
             objects: &objects,
             output_path: Path::new("main.wasm").into(),
             symbols: true,
+            module_name: Some("example/app@1.0.0".into()),
             wasi: true,
             new_allocator: false,
             collect_ref_cycle: true,
@@ -104,6 +110,8 @@ mod tests {
                 "-o",
                 "main.wasm",
                 "-g",
+                "-wasm-module-name",
+                "example/app@1.0.0",
                 "-wasi",
                 "-enable-trial-deletion",
             ]

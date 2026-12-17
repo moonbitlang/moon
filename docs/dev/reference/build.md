@@ -315,7 +315,9 @@ targets and for the following cases.
   package. A library object initializes before the main object and cannot
   reference its definitions.
 
-Separately linked release builds omit the module name.
+Both final linkers name release binaries after the linked package and its
+declared version, if present. Separate release builds require a
+`moonc wasm-ld` that accepts `-wasm-module-name`.
 
 ### Example
 
