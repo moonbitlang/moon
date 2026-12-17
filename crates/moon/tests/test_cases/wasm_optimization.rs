@@ -19,6 +19,30 @@
 use super::*;
 
 #[test]
+fn release_wasm_skips_only_binaryen_inlining() {
+    let dir = Fixture::readonly("wasm_module_name/versioned");
+    for command in ["build", "test"] {
+        let output = get_stdout(
+            &dir,
+            [command, "--release", "--target", "wasm", "--dry-run"],
+        );
+        let optimizers: Vec<_> = output
+            .lines()
+            .filter(|line| line.starts_with("moon-wasm-opt "))
+            .collect();
+        assert!(!optimizers.is_empty(), "{output}");
+        for line in optimizers {
+            let flags: Vec<_> = shlex::split(line)
+                .unwrap()
+                .into_iter()
+                .filter(|arg| arg.starts_with("-O") || arg.starts_with("--skip-pass"))
+                .collect();
+            assert_eq!(flags, ["-O2", "--skip-pass=inlining-optimizing"], "{line}");
+        }
+    }
+}
+
+#[test]
 fn release_wasm_optimizes_the_linked_binary() {
     let dir = Fixture::readonly("wasm_module_name/versioned");
     for (separate, linker) in [("0", "moonc link-core"), ("1", "moonc wasm-ld")] {
