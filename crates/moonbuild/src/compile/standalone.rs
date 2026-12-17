@@ -87,7 +87,7 @@ pub fn build_standalone_wasm(
         &preparation,
         &dirs,
         &input_path,
-        &moonutil::project::current_workspace_env()?.0,
+        None,
         true,
         user_log,
         &IgnoreDiagnostics,

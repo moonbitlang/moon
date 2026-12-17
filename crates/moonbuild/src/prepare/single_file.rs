@@ -51,12 +51,14 @@ use tracing::instrument;
 /// The caller chooses explicit/header/default backends before package resolution.
 /// `source_file` must be the absolute invoked path from
 /// `SingleFilePackageDirs::input_path`, preserving a file symlink's own filename.
+/// Callers without a preloaded workspace environment can pass `None`. Only
+/// scripts with relative imports need to load it.
 #[instrument(skip_all, fields(run_mode = run_mode))]
 pub fn discover_single_file_project(
     cfg: &ProjectPreparationConfig,
     dirs: &PackageDirs,
     source_file: &Path,
-    workspace_env: &WorkspaceEnv,
+    workspace_env: Option<&WorkspaceEnv>,
     run_mode: bool,
     user_log: &UserLog,
     reporter: &dyn DiagnosticReporter,

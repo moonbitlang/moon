@@ -72,6 +72,8 @@ fn test_moonx_runs_mbtx_as_linear_wasm_and_forwards_args() {
         .current_dir(&dir)
         .env("MOON_TOOLCHAIN_ROOT", toolchain_root_for_tests())
         .env("MOONRUN_OVERRIDE", moonrun_bin())
+        // Without relative imports moonx must ignore workspace settings.
+        .env("MOON_WORK", dir.join("missing/moon.work"))
         .args(["moonx_args.mbtx", "--help", "--target", "native", "-V"])
         .assert()
         .success()

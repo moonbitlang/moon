@@ -705,7 +705,7 @@ fn build_single_file_executable(
         &preparation_config,
         &dirs,
         &input_path,
-        &cli.workspace_env,
+        Some(&cli.workspace_env),
         true,
         user_log,
         &diagnostics,

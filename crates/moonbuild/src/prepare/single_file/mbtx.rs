@@ -27,7 +27,7 @@ use moonutil::{
     constants::MOONBITLANG_CORE,
     dependency::SourceDependencyInfo,
     package::Import,
-    project::{PackageDirs, SourceTargetDirs, WorkspaceEnv},
+    project::{PackageDirs, SourceTargetDirs, WorkspaceEnv, current_workspace_env},
     user_log::UserLog,
 };
 
@@ -68,9 +68,9 @@ pub(super) fn read_mbtx_config(
 
     let mut deps = IndexMap::new();
     let mut module_versions: IndexMap<String, String> = IndexMap::new();
-    let mut imports = header.imports;
+    let mut imports = Vec::with_capacity(header.imports.len());
 
-    for import in &mut imports {
+    for mut import in header.imports {
         let (module, version, package) = split_mbtx_import_path(import.get_path(), &registry)?;
 
         match module_versions.entry(module.clone()) {
@@ -86,8 +86,10 @@ pub(super) fn read_mbtx_config(
             _ => {}
         }
 
-        let (Import::Simple(path) | Import::Alias { path, .. }) = import;
-        path.text = package;
+        match &mut import {
+            Import::Simple(path) | Import::Alias { path, .. } => path.text = package,
+        }
+        imports.push(import);
     }
 
     for (module, version) in module_versions {
@@ -109,14 +111,18 @@ pub(super) fn read_mbtx_config(
 /// Discover from the physical script directory, retaining per-script build storage.
 pub(super) fn select_project(
     dirs: &PackageDirs,
-    workspace_env: &WorkspaceEnv,
+    workspace_env: Option<&WorkspaceEnv>,
     user_log: &UserLog,
 ) -> anyhow::Result<(PackageDirs, PathBuf)> {
+    let workspace_env = match workspace_env {
+        Some(env) => env.clone(),
+        None => current_workspace_env()?.0,
+    };
     let selected = SourceTargetDirs {
         cwd: None,
         target_dir: Some(dirs.target_dir.clone()),
     }
-    .query_from(&dirs.source_dir, workspace_env.clone())?
+    .query_from(&dirs.source_dir, workspace_env)?
     .select(user_log)
     .context("relative imports require an enclosing moon.mod")?;
     let module = selected

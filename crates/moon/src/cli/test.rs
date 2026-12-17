@@ -590,7 +590,7 @@ fn run_test_in_single_file_rr(
         &preparation_config,
         dirs,
         single_file_path,
-        &cli.workspace_env,
+        Some(&cli.workspace_env),
         false,
         user_log,
         &diagnostics,

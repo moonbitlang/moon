@@ -153,7 +153,7 @@ fn run_build_for_single_file_rr(
         &preparation_config,
         dirs,
         single_file_path,
-        &cli.workspace_env,
+        Some(&cli.workspace_env),
         true,
         user_log,
         &diagnostics,
