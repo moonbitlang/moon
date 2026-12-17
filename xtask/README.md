@@ -23,9 +23,3 @@ If any check fails, `xtask` prints plain copy-paste commands, for example:
 - `cargo fmt`
 
 `xtask ci` does not fail fast; it runs all checks and reports all failures at the end.
-
-## Sync commands docs to moonbit-docs
-
-```bash
-cargo xtask sync-docs --moonbit-docs-dir <path-to-moonbit-docs>
-```
