@@ -18,6 +18,62 @@
 
 use super::*;
 
+fn assert_import_error(command: snapbox::cmd::Command, path: &Path, loc: &str, message: &str) {
+    let output = command
+        .args(["--quiet", "--json"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["messages"], serde_json::json!([]));
+    assert_eq!(report["summary"]["moon_errors"], 0);
+    assert_eq!(report["summary"]["diagnostic_errors"], 1);
+    let [diagnostic] = report["diagnostics"].as_array().unwrap().as_slice() else {
+        panic!("expected one diagnostic: {report}");
+    };
+    assert_eq!(diagnostic["error_code"], 4192);
+    assert_eq!(diagnostic["level"], "error");
+    assert_eq!(diagnostic["message"], message);
+    assert_eq!(diagnostic["loc"], loc);
+    assert_eq!(
+        dunce::simplified(Path::new(diagnostic["path"].as_str().unwrap())),
+        dunce::canonicalize(path).unwrap()
+    );
+}
+
+#[test]
+fn undeclared_module_dependency_points_to_the_active_import() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.work"), "members = [\"./app\", \"./lib\"]\n").unwrap();
+    for member in ["app", "lib"] {
+        std::fs::create_dir(dir.join(member)).unwrap();
+        std::fs::write(
+            dir.join(format!("{member}/moon.mod")),
+            format!("name = \"demo/{member}\"\n"),
+        )
+        .unwrap();
+    }
+    // Both modules are visible in the workspace, but app has no dependency on lib.
+    std::fs::create_dir(dir.join("lib/math")).unwrap();
+    std::fs::write(dir.join("lib/math/moon.pkg"), "").unwrap();
+    let manifest = dir.join("app/moon.pkg");
+    std::fs::write(
+        &manifest,
+        r#"#cfg(target = "js")
+import { "demo/lib/math" @first }
+#cfg(target = "native")
+import { "demo/lib/math" @active }
+"#,
+    )
+    .unwrap();
+    assert_import_error(
+        moon_cmd(&dir).args(["check", "--target", "native"]),
+        &manifest,
+        "4:10-4:25",
+        "Module `demo/app` must declare a dependency on `demo/lib` to import `demo/lib/math`",
+    );
+}
+
 // Quiet JSON must still carry a diagnostic. A user log would disappear here.
 fn assert_package_deprecation(source: &str, loc: &str, message: &str) {
     let dir = TestDir::new_empty();
