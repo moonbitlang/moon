@@ -242,9 +242,11 @@ builds or WasmGC WAT output.
 
 ### Wasm post-link steps
 
-On the linear-memory Wasm backend, `OptimizeWasm` runs `moon-wasm-opt -O2 -g`
-on the release linker's `.{artifact}.unoptimized.wasm` and produces
-`{artifact}.wasm`. Binaryen's `-g` preserves the module name in stripped
+On the linear-memory Wasm backend, `OptimizeWasm` runs
+`moon-wasm-opt -O2 --skip-pass=inlining-optimizing -g` on the release linker's
+`.{artifact}.unoptimized.wasm` and produces `{artifact}.wasm`. Skipping Binaryen's
+inliner lets V8 optimize a frequently called helper independently while its
+caller is still running. Binaryen's `-g` preserves the module name in stripped
 whole-program links and the names of surviving functions when available.
 Optimization can discard local variable names even with `--no-strip`.
 An explicit `-wide-arithmetic` in the module or package link flags bypasses

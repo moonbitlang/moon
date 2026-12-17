@@ -701,6 +701,9 @@ impl<'a> LoweringContext<'a> {
                     .to_string(),
                 dunce::simplified(&input).display().to_string(),
                 "-O2".into(),
+                // A loop can call a helper many times from a single call site.
+                // Keep it separate so V8 can tier it up while the caller is running.
+                "--skip-pass=inlining-optimizing".into(),
                 // Even stripped release modules can carry a package name.
                 "-g".into(),
                 // moonc emits bulk operations, multivalue results, SIMD, and
