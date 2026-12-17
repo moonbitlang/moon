@@ -49,7 +49,9 @@ This document contains the help content for the `moon` command-line program.
 
 ## `moon`
 
-**Usage:** `moon <COMMAND>`
+The build system and package manager for MoonBit.
+
+**Usage:** `moon [OPTIONS] <COMMAND>`
 
 ###### **Subcommands:**
 
@@ -88,6 +90,18 @@ This document contains the help content for the `moon` command-line program.
 * `upgrade` — Upgrade toolchains
 * `shell-completion` — Generate shell completion for bash/elvish/fish/pwsh/zsh to stdout
 * `version` — Print version information and exit
+
+###### **Options:**
+
+* `-V`, `--version` — Print all version information and exit
+* `-C <DIR>` — Change to DIR before doing anything else (must appear before the subcommand). Relative paths in other options and arguments are interpreted relative to DIR. Example: `moon -C a run .` runs the same as invoking `moon run .` from within `a`
+* `--target-dir <TARGET_DIR>` — The target directory. Defaults to `<project-root>/_build`, or `<source-dir>/_build/<file-name>` for a standalone file
+* `-q`, `--quiet` — Reduce log output while keeping command results visible
+* `-v`, `--verbose` — Increase verbosity
+* `--trace` — Trace the execution of the program
+* `--dry-run` — Preview what the command would do, where supported
+* `-Z`, `--unstable-feature <UNSTABLE_FEATURE>` — Enable a comma-separated list of unstable features (must appear before the subcommand). You can also set `MOON_UNSTABLE`.
+* `-h`, `--help` — Print help
 
 
 
