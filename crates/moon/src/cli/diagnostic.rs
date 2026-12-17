@@ -121,6 +121,18 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
                 ),
             ))
         }
+        PackageResolutionError::CannotImportVirtualImplementation {
+            dependency,
+            location: Some(location),
+            ..
+        } => {
+            let package = dependency.fqn();
+            Some(import_diagnostic(
+                location,
+                package,
+                format!("Import the virtual package instead of its implementation `{package}`"),
+            ))
+        }
         PackageResolutionError::InternalImportForbidden {
             dependency,
             location: Some(location),
