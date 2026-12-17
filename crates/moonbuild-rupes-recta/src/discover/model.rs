@@ -27,6 +27,7 @@ use std::{
 use moonutil::manifest::{ManifestFormat, MoonMod, MoonModRule};
 use moonutil::package::{MoonPkg, SupportedTargetsDeclKind};
 use moonutil::resolution::{ModuleId, ModuleSource, ResolvedModule};
+use moonutil::source::SourceLocation;
 use moonutil::{constants::MOON_PKG_JSON, target::TargetBackend};
 use slotmap::{SecondaryMap, SlotMap};
 
@@ -514,7 +515,10 @@ pub enum DiscoverError {
     #[error(
         "Front matter import '{import}' could not be resolved. Make sure its module is listed in moonbit.deps."
     )]
-    SingleFileImportNotFound { import: String },
+    SingleFileImportNotFound {
+        import: String,
+        location: Option<Box<SourceLocation>>,
+    },
 }
 
 #[cfg(test)]

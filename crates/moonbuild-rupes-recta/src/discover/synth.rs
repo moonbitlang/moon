@@ -65,10 +65,14 @@ pub(crate) fn build_synth_single_file_package(
     let pkg_path = PackagePath::new("single").expect("synthetic package path should be valid");
 
     for import in &imports {
-        let path = import.get_path();
-        if discovered.get_package_id_by_name(path).is_none() {
+        let path = import.path();
+        if discovered.get_package_id_by_name(&path.text).is_none() {
             return Err(DiscoverError::SingleFileImportNotFound {
-                import: path.to_string(),
+                import: path.text.clone(),
+                location: path
+                    .source
+                    .as_ref()
+                    .map(|source| Box::new(source.location.clone())),
             });
         }
     }
