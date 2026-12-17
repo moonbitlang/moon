@@ -590,11 +590,12 @@ fn run_test_in_single_file_rr(
         &preparation_config,
         dirs,
         single_file_path,
+        &cli.workspace_env,
         false,
         user_log,
         &diagnostics,
     );
-    let (discovered, backend) = diagnostics.finish(discovery.map_err(Into::into))?;
+    let (discovered, pkg, backend) = diagnostics.finish(discovery.map_err(Into::into))?;
     let target_backends =
         super::selection::single_file_target_backends(&discovered, &targets, backend, user_log);
     let configurations = target_backends
@@ -606,9 +607,6 @@ fn run_test_in_single_file_rr(
         diagnostics.finish_resolution(discovered.resolve_packages(&target_backends), user_log)?;
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
-    let pkg = super::selection::local_packages(&resolved)
-        .next()
-        .expect("Single-file project must synthesize exactly one package");
 
     let test_index = if let Some(index) = cmd.index {
         Some(TestIndex::Regular(index))

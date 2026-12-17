@@ -24,17 +24,22 @@ use super::{ProjectPreparationConfig, ProjectPreparationError};
 use anyhow::Context;
 use indexmap::IndexMap;
 use mbtx::read_mbtx_config;
-use moonbuild_rupes_recta::{DiscoveredProject, DiscoveryConfig, discover::SingleFileSourceKind};
+use moonbuild_rupes_recta::{
+    DiscoveredProject,
+    discover::{SingleFileSourceKind, build_synth_single_file_package},
+    model::PackageId,
+};
 use mooncake::{pkg::sync::sync_roots, registry::path as registry_path};
 use moonutil::{
+    cache::{CacheKind, CacheRoot, resolve_cache_root},
     constants::{MOONBITLANG_CORE, SINGLE_FILE_TEST_MODULE},
     dependency::SourceDependencyInfo,
     diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning},
     front_matter::{MbtMdHeader, parse_front_matter_config},
     manifest::MoonMod,
     package::{Import, PkgJSONImport, pkg_json_imports_to_imports},
-    project::PackageDirs,
-    resolution::{ModuleSource, ResolvedModule},
+    project::{PackageDirs, WorkspaceEnv},
+    resolution::{ModuleId, ModuleSource, ResolvedModule},
     target::TargetBackend,
     user_log::UserLog,
 };
@@ -42,7 +47,7 @@ use semver::Version;
 use std::{path::Path, str::FromStr, sync::Arc};
 use tracing::instrument;
 
-/// Discover a single-file project and read its preferred backend.
+/// Discover the script, returning its project, exact entry package and preferred backend.
 /// The caller chooses explicit/header/default backends before package resolution.
 /// `source_file` must be the absolute invoked path from
 /// `SingleFilePackageDirs::input_path`, preserving a file symlink's own filename.
@@ -51,10 +56,11 @@ pub fn discover_single_file_project(
     cfg: &ProjectPreparationConfig,
     dirs: &PackageDirs,
     source_file: &Path,
+    workspace_env: &WorkspaceEnv,
     run_mode: bool,
     user_log: &UserLog,
     reporter: &dyn DiagnosticReporter,
-) -> Result<(DiscoveredProject, Option<TargetBackend>), ProjectPreparationError> {
+) -> Result<(DiscoveredProject, PackageId, Option<TargetBackend>), ProjectPreparationError> {
     let source_kind = if source_file.extension().is_some_and(|ext| ext == "mbtx") {
         SingleFileSourceKind::Mbtx
     } else if source_file.extension().is_some_and(|ext| ext == "md") {
@@ -67,7 +73,7 @@ pub fn discover_single_file_project(
             "Standalone `.mbt` files are deprecated. Use `.mbtx` for scripts and declare imports in front matter.",
         );
     }
-    let (header, front_matter_config) = if source_kind == SingleFileSourceKind::Mbtx {
+    let (header, mut front_matter_config) = if source_kind == SingleFileSourceKind::Mbtx {
         let config = read_mbtx_config(source_file, user_log)
             .map_err(ProjectPreparationError::SingleFileParseError)?;
         (None, config)
@@ -124,50 +130,113 @@ pub fn discover_single_file_project(
         .context("Unable to parse target backend from front matter")
         .map_err(ProjectPreparationError::SingleFileParseError)?;
 
-    // A script supplies its root declaration through front matter rather than a
-    // module manifest. Mooncake synchronizes it like any other supplied root.
+    let (mut project, mid, backend) = if front_matter_config.relative_imports.is_empty() {
+        let (project, mid) =
+            discover_standalone(cfg, dirs, front_matter_config.deps, user_log, reporter)?;
+        (project, mid, backend)
+    } else {
+        let (project_dirs, root) = mbtx::select_project(dirs, workspace_env, user_log)
+            .map_err(ProjectPreparationError::SyncModulesError)?;
+        let synced = super::sync_module_dependencies(cfg, &project_dirs, user_log)?;
+        let project = super::discover_project(cfg, synced, user_log, reporter)?;
+        let mid = project
+            .local_modules()
+            .iter()
+            .copied()
+            .find(|&id| project.module_dirs[id] == root)
+            .context("script module was not discovered")
+            .map_err(ProjectPreparationError::SyncModulesError)?;
+        front_matter_config
+            .bind_relative_imports(&project, mid, &dirs.source_dir)
+            .map_err(ProjectPreparationError::SingleFileParseError)?;
+        // Other workspace members must not choose the script's default target.
+        let target = project
+            .module_info(mid)
+            .preferred_target
+            .unwrap_or_default();
+        (project, mid, Some(target))
+    };
+    let package = build_synth_single_file_package(
+        source_file,
+        source_kind,
+        &mut project,
+        mid,
+        run_mode,
+        front_matter_config.imports,
+        front_matter_config.warn_list,
+    )?;
+    Ok((project, package, backend))
+}
+
+fn discover_standalone(
+    cfg: &ProjectPreparationConfig,
+    dirs: &PackageDirs,
+    deps: IndexMap<String, SourceDependencyInfo>,
+    user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
+) -> Result<(DiscoveredProject, ModuleId), ProjectPreparationError> {
     let module = Arc::new(MoonMod {
         name: SINGLE_FILE_TEST_MODULE.to_string(),
         version: Some(Version::new(0, 0, 1)),
-        deps: front_matter_config.deps,
+        deps,
         ..Default::default()
     });
     let source = ModuleSource::single_file(&module, &dirs.source_dir)
         .map_err(|err| ProjectPreparationError::SyncModulesError(err.into()))?;
-    let (roots, _) = ResolvedModule::only_one_module(source, module);
-    let synced_modules = sync_roots(
-        roots,
-        &dirs.mooncakes_dir,
-        &cfg.dependency_source_cache,
-        &cfg.sync,
-        user_log,
-    )
-    .map_err(ProjectPreparationError::SyncModulesError)?;
-    log::debug!("Dir sync result: {:?}", synced_modules.1);
-    let mut warnings = Vec::new();
-    let result = moonbuild_rupes_recta::resolve::discover_single_file_project(
-        &DiscoveryConfig {
-            enable_coverage: cfg.enable_coverage,
-            jobs: cfg.sync.jobs,
-        },
-        synced_modules,
-        source_file,
-        source_kind,
-        run_mode,
-        front_matter_config.imports,
-        front_matter_config.warn_list,
-        &mut warnings,
-    );
-    super::report_discovery_warnings(warnings, user_log, reporter)
-        .map_err(ProjectPreparationError::DiagnosticOutput)?;
-    Ok((result?, backend))
+    let (roots, mid) = ResolvedModule::only_one_module(source, module);
+    let cache = if cfg.use_dependency_source_cache {
+        resolve_cache_root(CacheKind::DependencySources)
+            .map_err(ProjectPreparationError::SyncModulesError)?
+    } else {
+        CacheRoot::Disabled
+    };
+    let synced = sync_roots(roots, &dirs.mooncakes_dir, &cache, &cfg.sync, user_log)
+        .map_err(ProjectPreparationError::SyncModulesError)?;
+    Ok((
+        super::discover_project(cfg, synced, user_log, reporter)?,
+        mid,
+    ))
 }
 
 #[derive(Default)]
 struct FrontMatterConfig {
     deps: IndexMap<String, SourceDependencyInfo>,
     imports: Vec<Import>,
+    relative_imports: Vec<usize>,
     warn_list: Option<String>,
+}
+
+impl FrontMatterConfig {
+    fn bind_relative_imports(
+        &mut self,
+        project: &DiscoveredProject,
+        mid: ModuleId,
+        dir: &Path,
+    ) -> anyhow::Result<()> {
+        // Match only packages discovered under this module's source root.
+        // Canonical paths follow symlinks without admitting other workspace members.
+        let packages = project
+            .pkg_dirs
+            .packages_for_module(mid)
+            .context("missing script module")?;
+        for &i in &self.relative_imports {
+            let (Import::Simple(path) | Import::Alias { path, .. }) = &mut self.imports[i];
+            let target = std::fs::canonicalize(dir.join(&path.text))
+                .with_context(|| format!("cannot resolve relative import '{}'", path.text))?;
+            let package = packages
+                .values()
+                .map(|&id| project.pkg_dirs.get_package(id))
+                .find(|pkg| pkg.root_path == target)
+                .with_context(|| {
+                    format!(
+                        "relative import '{}' must name a package in the same module",
+                        path.text
+                    )
+                })?;
+            path.text = package.fqn.to_string();
+        }
+        Ok(())
+    }
 }
 
 fn extract_front_matter_config(header: Option<&MbtMdHeader>) -> anyhow::Result<FrontMatterConfig> {
@@ -240,7 +309,7 @@ fn parse_front_matter_imports(imports: Option<PkgJSONImport>) -> anyhow::Result<
     Ok(FrontMatterConfig {
         deps,
         imports: normalized_imports,
-        warn_list: None,
+        ..Default::default()
     })
 }
 

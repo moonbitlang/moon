@@ -240,6 +240,106 @@ fn test_mbtx_explicit_selection_inside_project() {
 }
 
 #[test]
+fn test_mbtx_relative_import_keeps_the_script_entry_in_a_workspace() {
+    use std::fs;
+
+    // The script belongs to the second workspace member, an unversioned app
+    // with a real package called single. Both imports must use this same copy.
+    let dir = TestDir::new("workspace_basic.in");
+    let write = |file: &str, text: &str| fs::write(dir.join(file), text).unwrap();
+    write("moon.work", r#"members = ["./liba", "./app"]"#);
+    write(
+        "app/moon.mod",
+        r#"name = "alice/app"
+source = "src"
+import { "alice/liba@0.1.0" }
+"#,
+    );
+    fs::create_dir(dir.join("app/src/single")).unwrap();
+    write("app/src/single/moon.pkg", "");
+    write("app/src/single/lib.mbt", "pub fn value() -> Int { 42 }");
+
+    // A transitive request for a published app must still reach the local copy.
+    write(
+        "liba/moon.mod",
+        r#"name = "alice/liba"
+version = "0.1.1"
+source = "src"
+import { "alice/app@0.21.2" }
+"#,
+    );
+    write("liba/src/lib/moon.pkg", r#"import { "alice/app/single" }"#);
+    write(
+        "liba/src/lib/lib.mbt",
+        "pub fn indirect() -> Int { @single.value() }",
+    );
+    let script = "app/src/main/task.mbtx";
+    write(
+        script,
+        r#"----
+import { "alice/liba/lib", "../single" @direct }
+----
+fn main {
+  println(@direct.value())
+  println(@lib.indirect())
+}
+test { assert_eq(@lib.indirect(), @direct.value()) }
+"#,
+    );
+
+    // Checking and building the script must skip the enclosing package's source.
+    write("app/src/main/main.mbt", "fn main { missing() }");
+    for command in ["check", "build"] {
+        moon_cmd(&dir)
+            .args([command, script, "--target", "wasm-gc"])
+            .assert()
+            .success();
+    }
+    // A change to the local source must affect both calls on the next Wasm-GC run.
+    let run = || {
+        moon_cmd(&dir)
+            .args(["run", script, "--target", "wasm-gc"])
+            .assert()
+            .success()
+    };
+    run().stdout_eq("42\n42\n");
+    write("app/src/single/lib.mbt", "pub fn value() -> Int { 73 }");
+    run().stdout_eq("73\n73\n");
+    moon_cmd(&dir)
+        .args(["test", script, "--target", "wasm-gc"])
+        .assert()
+        .success()
+        .stdout_eq("Total tests: 1, passed: 1, failed: 0.\n");
+}
+
+#[test]
+fn test_mbtx_relative_import_rejects_other_members_and_script_versions() {
+    let dir = TestDir::new("workspace_basic.in");
+    let script = "app/task.mbtx";
+    for (imports, error) in [
+        (
+            r#""../liba/src/lib""#,
+            "relative import '../liba/src/lib' must name a package in the same module",
+        ),
+        (
+            r#""alice/liba@0.1.0/lib", "./src/main""#,
+            "move the dependency version from 'alice/liba@0.1.0/lib' to moon.mod when using relative imports",
+        ),
+    ] {
+        std::fs::write(
+            dir.join(script),
+            format!("----\nimport {{ {imports} }}\n----\nfn main {{}}\n"),
+        )
+        .unwrap();
+        moon_cmd(&dir)
+            .args(["run", script])
+            .assert()
+            .failure()
+            .stderr_eq(format!("Error: Failed to parse single file front matter configuration\n\nCaused by:\n    {error}\n"));
+    }
+}
+
+#[test]
 fn test_mbtx_directory_selects_package() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/project\"\n").unwrap();

@@ -38,6 +38,21 @@ warnings = "-unused_value"
 ---
 ```
 
+A relative import in an `.mbtx` script makes the whole script use its enclosing
+module and workspace. For example, if `moon.mod` declares `user/tools`, the
+script can import that dependency alongside a local package.
+
+```moonbit
+----
+import { "./common", "user/tools" }
+----
+```
+
+Paths starting with `./` or `../` resolve from the script directory and must
+name packages in the same module. Put dependency versions in `moon.mod` and
+use unversioned package names in the script. Scripts without relative imports
+keep their standalone dependencies.
+
 Multiple `import` blocks of the same kind still combine in source order, but
 cannot be combined with an `options(...)` import field of that kind. Empty
 blocks and empty option lists also count as declarations. Regular, test, and

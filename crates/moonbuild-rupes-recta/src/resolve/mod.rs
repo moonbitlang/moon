@@ -23,23 +23,19 @@
 //! and script declaration preparation belong to `moonbuild::prepare`.
 
 use crate::{
-    discover::{
-        DiscoverError, DiscoverResult, DiscoveryWarning, SingleFileSourceKind, discover_for_build,
-    },
+    discover::{DiscoverError, DiscoverResult, DiscoveryWarning, discover_for_build},
     pkg_solve::{self, PackageRelations, PackageResolutionError, PackageWarning},
     special_cases::self_coverage,
 };
 use log::{debug, info};
 use moonutil::{
     manifest::MoonMod,
-    package::Import,
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleId},
     target::TargetBackend,
 };
 use std::{
     collections::{BTreeMap, HashSet},
     ops::Deref,
-    path::Path,
 };
 use tracing::instrument;
 
@@ -244,44 +240,4 @@ pub fn discover_synced_project(
         pkg_dirs: discover_result,
         enable_coverage: cfg.enable_coverage,
     })
-}
-
-/// Discover the supplied modules and synthesize a package from a prepared
-/// single-file declaration. Dependencies must already be available on disk.
-/// `source_file` preserves the invoked filename, including symlinks.
-/// Warnings are appended independently of success; the caller owns reporting.
-#[instrument(skip_all)]
-#[allow(clippy::too_many_arguments)]
-pub fn discover_single_file_project(
-    cfg: &DiscoveryConfig,
-    synced_dependencies: (ModuleDependencyGraph, DirSyncResult),
-    source_file: &Path,
-    source_kind: SingleFileSourceKind,
-    run_mode: bool,
-    imports: Vec<Import>,
-    warn_list: Option<String>,
-    warnings: &mut Vec<DiscoveryWarning>,
-) -> Result<DiscoveredProject, DiscoverError> {
-    let (module_graph, dir_sync_result) = synced_dependencies;
-    // Discover all packages in resolved modules
-    let mut discover_result =
-        discover_for_build(&module_graph, &dir_sync_result, cfg.jobs, warnings)?;
-    // Synthesize the single-file package with only its declared imports.
-    crate::discover::synth::build_synth_single_file_package(
-        source_file,
-        source_kind,
-        &module_graph,
-        &mut discover_result,
-        run_mode,
-        imports,
-        warn_list,
-    )?;
-
-    let discovered = DiscoveredProject {
-        module_graph,
-        module_dirs: dir_sync_result,
-        pkg_dirs: discover_result,
-        enable_coverage: cfg.enable_coverage,
-    };
-    Ok(discovered)
 }

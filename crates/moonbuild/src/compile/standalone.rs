@@ -32,13 +32,8 @@ use moonbuild_rupes_recta::{
     model::{DebugInfoRequest, DebugSymbols},
 };
 use moonutil::{
-    cache::{CacheKind, resolve_cache_root},
-    cond_expr::OptLevel,
-    diagnostic::IgnoreDiagnostics,
-    front_matter::MbtxFrontMatter,
-    project::SingleFilePackageDirs,
-    target::TargetBackend,
-    user_log::UserLog,
+    cond_expr::OptLevel, diagnostic::IgnoreDiagnostics, front_matter::MbtxFrontMatter,
+    project::SingleFilePackageDirs, target::TargetBackend, user_log::UserLog,
 };
 use std::path::PathBuf;
 
@@ -87,15 +82,12 @@ pub fn build_standalone_wasm(
     std::fs::create_dir_all(&dirs.target_dir).context("failed to create target directory")?;
     let preparation = ProjectPreparationConfig::new(frozen, false)
         .with_quiet_sync(!verbose)
-        .with_dependency_source_cache(
-            resolve_cache_root(CacheKind::DependencySources)
-                .context("Failed to resolve the module dependency graph")?,
-        );
-    // The root is synthesized from the script. All packages read from disk are dependencies.
-    let (discovered, _) = discover_single_file_project(
+        .with_dependency_source_cache();
+    let (discovered, package, _) = discover_single_file_project(
         &preparation,
         &dirs,
         &input_path,
+        &moonutil::project::current_workspace_env()?.0,
         true,
         user_log,
         &IgnoreDiagnostics,
@@ -123,18 +115,6 @@ pub fn build_standalone_wasm(
         },
     );
     config.moonc_output_json = true;
-    let package = resolved
-        .local_modules()
-        .iter()
-        .flat_map(|module| {
-            resolved
-                .pkg_dirs
-                .packages_for_module(*module)
-                .into_iter()
-                .flat_map(|packages| packages.values().copied())
-        })
-        .next()
-        .expect("Single-file project must synthesize exactly one package");
     let (meta, input) = session.plan(
         config,
         vec![UserIntent::Run(package)].into(),
