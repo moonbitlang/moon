@@ -25,9 +25,11 @@ is used. Other target backends are unaffected.
 ## Release optimization and WAT
 
 `moon build --target wasm --release` optimizes the linked module with
-`moon-wasm-opt -O2 --skip-pass=inlining-optimizing`. Skipping Binaryen's
-inliner lets the runtime decide which hot calls to inline. The same settings
-apply when running, testing, or benchmarking with the release profile.
+`moon-wasm-opt -O2 --skip-pass=inlining-optimizing --skip-pass=coalesce-locals`.
+Skipping Binaryen's inliner lets the runtime decide which hot calls to inline.
+Skipping local coalescing speeds up builds for functions with many locals
+but can increase module size. The same settings apply when running, testing,
+or benchmarking with the release profile.
 The optimizer preserves the module name and the names of surviving functions
 when the linker emitted them.
 Builds that explicitly request `-wide-arithmetic` use the linker output
