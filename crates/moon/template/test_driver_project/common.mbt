@@ -15,7 +15,7 @@ fn moonbit_test_driver_internal_escape_json(value : String) -> String {
   for i in 0..<value.length() {
     let code = value[i]
     if code == '"' || code == '\\' || code < 0x20 {
-      buf.write_substring(value, start, i - start)
+      buf.write_view(value[start:i])
       match code {
         '"' => buf.write_string("\\\"")
         '\\' => buf.write_string("\\\\")
@@ -27,13 +27,14 @@ fn moonbit_test_driver_internal_escape_json(value : String) -> String {
         _ => {
           buf.write_string("\\u00")
           buf.write_char(if code < 0x10 { '0' } else { '1' })
-          buf.write_substring("0123456789abcdef", code.to_int() & 0xf, 1)
+          let digit = code.to_int() & 0xf
+          buf.write_view("0123456789abcdef"[digit:digit + 1])
         }
       }
       start = i + 1
     }
   }
-  buf.write_substring(value, start, value.length() - start)
+  buf.write_view(value[start:])
   buf.write_char('"')
   buf.to_string()
 }
