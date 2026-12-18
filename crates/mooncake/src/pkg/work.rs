@@ -31,6 +31,7 @@ use moonutil::{
         write_module_json_to_file,
     },
     module_name::ModuleName,
+    package_features::FeatureSelection,
     project::{
         MoonWork, WorkspaceEditTarget, WorkspaceLayout, workspace_manifest_path, write_workspace,
     },
@@ -190,7 +191,7 @@ fn resolve_workspace(
     roots: ResolvedRootModules,
     user_log: &UserLog,
 ) -> anyhow::Result<ModuleDependencyGraph> {
-    let module_graph = prepare_build_modules(roots)?;
+    let module_graph = prepare_build_modules(roots, &FeatureSelection::default())?;
 
     let registry = registry::default_registry(user_log);
     let module_resolution_config = ModuleResolutionConfig {

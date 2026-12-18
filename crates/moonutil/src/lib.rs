@@ -40,6 +40,7 @@ pub mod module_name;
 mod moon_dir;
 pub mod moon_pkg;
 pub mod package;
+pub mod package_features;
 pub mod path;
 pub mod path_normalizer;
 pub mod policy_transport;

@@ -36,6 +36,7 @@ use moonutil::{
     cache::CacheRoot,
     diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning, UNUSED_PACKAGE},
     manifest::PackageManifestWarning,
+    package_features::FeatureSelection,
     project::PackageDirs,
     resolution::{DirSyncResult, ModuleDependencyGraph},
     user_log::UserLog,
@@ -62,6 +63,12 @@ impl ProjectPreparationConfig {
             dependency_source_cache: CacheRoot::Disabled,
             enable_coverage,
         }
+    }
+
+    /// Select the Cargo-style features enabled for root modules.
+    pub fn with_features(mut self, features: FeatureSelection) -> Self {
+        self.sync.features = features;
+        self
     }
 
     /// Use the same parallelism limit for dependency preparation and package discovery.

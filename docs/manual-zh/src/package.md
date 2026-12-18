@@ -161,3 +161,43 @@ dev_build(rule: "lexer", input: "lexer.mbl", output: "lexer.mbt")
 直接位于包目录中的 `.mbl` 或 `.mby` 文件必须声明为自定义规则的输入或输出，
 旧的 `pre-build` 配置也可以使用。否则 Moon 会报告迁移错误。
 发布包时应包含生成的 `.mbt` 文件，因为依赖该包的项目不会运行其包级预构建规则。
+
+## 模块特性与可选依赖
+
+模块可以在 `moon.mod` 中声明类似 Cargo 的特性，并在 `import` 中将依赖标记为可选：
+
+```moonbit
+name = "example/app"
+version = "0.1.0"
+
+import {
+  "moonbitlang/core@0.1.0",
+  optional "alice/json@1.2.0",
+  optional "alice/http@0.3.0",
+}
+
+features = {
+  default: ["json"],
+  json: ["dep:alice/json"],
+  http: ["dep:alice/http"],
+  all: ["json", "http"],
+}
+```
+
+默认会启用 `default` 特性，除非禁用默认特性。未被 `dep:` 引用的可选依赖还会
+拥有一个同名的隐式特性，可以直接通过 `--features alice/json`（或声明的特性名）
+启用。`dep:<name>` 只能引用可选依赖；其他特性引用必须是已声明或隐式的特性。
+无效声明会在加载模块清单时报错。
+
+在构建类命令中可以选择特性：
+
+```sh
+moon build --features json,http
+moon build --features http --no-default-features
+moon build --all-features
+```
+
+`--features` 接受以逗号分隔的名称，也可以重复指定。启用的特性会以
+`-cfg 'feature=<name>'` 传给编译器，可用于源码中的 `#cfg(feature = "...")`。
+被禁用的可选依赖的导入会被跳过，因此构建不会解析、下载或依赖这些模块。
+这些声明仍会被校验；启用的可选依赖则必须像普通依赖一样成功解析。

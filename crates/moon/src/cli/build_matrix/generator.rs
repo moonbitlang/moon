@@ -166,6 +166,7 @@ pub(super) fn write(config: &Config, base_dir: &Path) {
         supported_targets: None,
 
         __moonbit_unstable_prebuild: None,
+        features: None,
     };
     write_module_json_to_file(&module, base_dir).unwrap();
     fs::create_dir_all(base_dir.join("main")).unwrap();

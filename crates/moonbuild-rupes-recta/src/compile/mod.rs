@@ -228,6 +228,7 @@ mod tests {
             supported_targets: None,
             scripts: None,
             __moonbit_unstable_prebuild: None,
+            features: Default::default(),
         }
     }
 

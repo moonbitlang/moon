@@ -30,6 +30,8 @@ pub struct SourceRegistryDependencyInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub version: Option<Version>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optional: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -39,6 +41,12 @@ pub struct SourceLocalDependencyInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub version: Option<Version>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optional: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Information about a specific dependency. This supports both simple string
@@ -54,7 +62,10 @@ pub enum SourceDependencyInfo {
 
 impl Default for SourceDependencyInfo {
     fn default() -> Self {
-        Self::Registry(SourceRegistryDependencyInfo { version: None })
+        Self::Registry(SourceRegistryDependencyInfo {
+            version: None,
+            optional: false,
+        })
     }
 }
 
@@ -75,6 +86,7 @@ impl SourceDependencyInfo {
                 } else {
                     *self = SourceDependencyInfo::Registry(SourceRegistryDependencyInfo {
                         version: None,
+                        optional: false,
                     });
                 }
             }
@@ -87,6 +99,29 @@ impl SourceDependencyInfo {
         match self {
             SourceDependencyInfo::Local(info) => Some(info.path.as_str()),
             _ => None,
+        }
+    }
+
+    pub fn is_optional(&self) -> bool {
+        match self {
+            SourceDependencyInfo::Simple(_) => false,
+            SourceDependencyInfo::Local(info) => info.optional,
+            SourceDependencyInfo::Registry(info) => info.optional,
+        }
+    }
+
+    pub fn set_optional(&mut self, optional: bool) {
+        match self {
+            SourceDependencyInfo::Simple(_) => {
+                if optional {
+                    *self = SourceDependencyInfo::Registry(SourceRegistryDependencyInfo {
+                        version: self.version().cloned(),
+                        optional: true,
+                    });
+                }
+            }
+            SourceDependencyInfo::Local(info) => info.optional = optional,
+            SourceDependencyInfo::Registry(info) => info.optional = optional,
         }
     }
 }
@@ -108,6 +143,7 @@ impl std::fmt::Debug for SourceDependencyInfo {
                     "version",
                     &info.version.as_ref().map(std::string::ToString::to_string),
                 )
+                .field("optional", &info.optional)
                 .finish(),
             SourceDependencyInfo::Registry(info) => f
                 .debug_struct("SourceDependencyInfo::Registry")
@@ -115,6 +151,7 @@ impl std::fmt::Debug for SourceDependencyInfo {
                     "version",
                     &info.version.as_ref().map(std::string::ToString::to_string),
                 )
+                .field("optional", &info.optional)
                 .finish(),
         }
     }

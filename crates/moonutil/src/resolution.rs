@@ -221,9 +221,13 @@ mod result {
     use std::{collections::HashMap, convert::Infallible, str::FromStr, sync::Arc};
 
     use petgraph::graphmap::DiGraphMap;
-    use slotmap::SlotMap;
+    use slotmap::{SecondaryMap, SlotMap};
 
     use crate::{constants::MOD_NAME_STDLIB, module::MoonMod};
+
+    use crate::package_features::{
+        FeatureError, FeatureSelection, ModuleFeatures, available_features, resolve_features,
+    };
 
     use super::{ModuleId, ModuleName, ModuleSource, ModuleSourceKind};
 
@@ -301,6 +305,9 @@ mod result {
         ///
         /// Edges should point from dependents (downstream) to dependencies (upstream).
         dep_graph: DiGraphMap<ModuleId, DependencyEdge>,
+
+        /// Resolved Cargo-style feature state for each module in the graph.
+        features: SecondaryMap<ModuleId, ModuleFeatures>,
     }
 
     impl ModuleDependencyGraph {
@@ -390,6 +397,16 @@ mod result {
                 .iter()
                 .map(|(id, module)| (module.source().clone(), id))
                 .collect();
+            let mut features = SecondaryMap::new();
+            for (id, module) in root_modules.iter() {
+                let resolved = resolve_features(
+                    &module.module_info().features,
+                    &module.module_info().deps,
+                    &FeatureSelection::default(),
+                )
+                .unwrap_or_default();
+                features.insert(id, resolved);
+            }
 
             Self {
                 input_module_ids,
@@ -397,6 +414,7 @@ mod result {
                 mapping: root_modules,
                 dep_graph: DiGraphMap::new(),
                 rev_map,
+                features,
             }
         }
 
@@ -407,6 +425,7 @@ mod result {
                 mapping: SlotMap::with_key(),
                 dep_graph: DiGraphMap::new(),
                 rev_map: HashMap::new(),
+                features: SecondaryMap::new(),
             }
         }
 
@@ -439,6 +458,13 @@ mod result {
                 let val = ResolvedModule::new(mod_source.clone(), module);
                 let id = self.mapping.insert(val);
                 self.rev_map.insert(mod_source, id);
+                let features = resolve_features(
+                    &self.mapping[id].module_info().features,
+                    &self.mapping[id].module_info().deps,
+                    &FeatureSelection::default(),
+                )
+                .unwrap_or_default();
+                self.features.insert(id, features);
 
                 // Add a dependency to the standard library module
                 if let Some(stdlib) = self.stdlib {
@@ -453,6 +479,70 @@ mod result {
 
                 id
             }
+        }
+
+        pub fn module_features(&self, id: ModuleId) -> &ModuleFeatures {
+            use std::sync::LazyLock;
+            static EMPTY: LazyLock<ModuleFeatures> = LazyLock::new(ModuleFeatures::default);
+            self.features.get(id).unwrap_or(&EMPTY)
+        }
+
+        /// Resolve and store feature state for root modules using user selection.
+        pub fn apply_feature_selection(
+            &mut self,
+            selection: &FeatureSelection,
+        ) -> Result<(), FeatureError> {
+            let mut matched_requested = false;
+            let mut all_available = std::collections::BTreeSet::new();
+            for &id in &self.input_module_ids {
+                let module = self.module_info(id);
+                let available = available_features(&module.features, &module.deps);
+                all_available.extend(available.iter().cloned());
+                let requested = selection
+                    .features
+                    .iter()
+                    .filter(|name| available.contains(*name))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if !requested.is_empty() {
+                    matched_requested = true;
+                }
+                let root_selection = FeatureSelection {
+                    features: requested,
+                    all_features: selection.all_features,
+                    no_default_features: selection.no_default_features,
+                };
+                let resolved = resolve_features(&module.features, &module.deps, &root_selection)?;
+                self.features.insert(id, resolved);
+            }
+            if !selection.features.is_empty() && !matched_requested && !selection.all_features {
+                let available = all_available.into_iter().collect::<Vec<_>>().join(", ");
+                return Err(FeatureError::UnknownRequested {
+                    feature: selection.features.join(", "),
+                    available,
+                });
+            }
+            Ok(())
+        }
+
+        /// Whether an import path belongs to a module declared as an optional
+        /// dependency of `module` whose feature is currently disabled.
+        pub fn import_is_disabled_optional_dependency(
+            &self,
+            module: ModuleId,
+            import_path: &str,
+        ) -> bool {
+            let features = self.module_features(module);
+            features.disabled_optional_deps.iter().any(|dep| {
+                import_path == dep
+                    || import_path
+                        .strip_prefix(dep.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        }
+
+        pub fn module_features_mut(&mut self, id: ModuleId) -> Option<&mut ModuleFeatures> {
+            self.features.get_mut(id)
         }
 
         pub fn add_dependency(&mut self, from: ModuleId, to: ModuleId, key: &DependencyEdge) {

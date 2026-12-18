@@ -34,6 +34,7 @@ use moonutil::{
     constants::{BLACKBOX_TEST_PATCH, WHITEBOX_TEST_PATCH},
     features::FeatureGate,
     package::SupportedTargetsDeclKind,
+    package_features::FeatureSelection,
     target::TargetBackend,
     user_log::UserLog,
 };
@@ -104,6 +105,18 @@ pub(super) struct BuildFlags {
     /// Limit the number of rendered diagnostics
     #[clap(long = "diagnostic-limit", value_name = "N")]
     pub diagnostic_limit: Option<usize>,
+
+    /// Comma-separated list of features to activate
+    #[clap(long, value_delimiter = ',')]
+    pub features: Vec<String>,
+
+    /// Activate all available features
+    #[clap(long)]
+    pub all_features: bool,
+
+    /// Do not activate the `default` feature
+    #[clap(long)]
+    pub no_default_features: bool,
 }
 
 impl Default for BuildFlags {
@@ -125,11 +138,22 @@ impl Default for BuildFlags {
             jobs: None,
             render_no_loc: DiagnosticLevel::Error,
             diagnostic_limit: None,
+            features: Vec::new(),
+            all_features: false,
+            no_default_features: false,
         }
     }
 }
 
 impl BuildFlags {
+    pub(super) fn feature_selection(&self) -> FeatureSelection {
+        FeatureSelection {
+            features: self.features.clone(),
+            all_features: self.all_features,
+            no_default_features: self.no_default_features,
+        }
+    }
+
     /// Prepare compiler options for a project resolved under the selected configuration.
     ///
     /// Commands select backend and profile before package resolution. This stage
@@ -377,6 +401,7 @@ mod tests {
     use clap::{Parser, error::ErrorKind};
 
     use crate::cli::MoonBuildCli;
+    use crate::cli::build_flags::BuildFlags;
 
     #[test]
     fn build_commands_reject_removed_stdlib_flags() {
@@ -389,5 +414,25 @@ mod tests {
                 assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{command} {flag}");
             }
         }
+    }
+
+    #[test]
+    fn parses_cargo_style_feature_flags() {
+        let flags = BuildFlags::try_parse_from([
+            "moon",
+            "--features",
+            "json,http",
+            "--features",
+            "extra",
+            "--no-default-features",
+        ])
+        .unwrap();
+        let selection = flags.feature_selection();
+        assert_eq!(selection.features, ["json", "http", "extra"]);
+        assert!(!selection.all_features);
+        assert!(selection.no_default_features);
+
+        let flags = BuildFlags::try_parse_from(["moon", "--all-features"]).unwrap();
+        assert!(flags.feature_selection().all_features);
     }
 }

@@ -148,6 +148,7 @@ fn run_build_for_single_file_rr(
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs)
+    .with_features(cmd.build_flags.feature_selection())
     .with_dependency_source_cache(
         resolve_cache_root(CacheKind::DependencySources)
             .context("Failed to resolve the module dependency graph")?,
@@ -241,7 +242,8 @@ fn sync_and_discover_build_project(
         cmd.auto_sync_flags.frozen,
         cmd.build_flags.enable_coverage,
     )
-    .with_jobs(cmd.build_flags.jobs);
+    .with_jobs(cmd.build_flags.jobs)
+    .with_features(cmd.build_flags.feature_selection());
     let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
     let discovery = moonbuild::prepare::sync_and_discover_project(
         &preparation_config,

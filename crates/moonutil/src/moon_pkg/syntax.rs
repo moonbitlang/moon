@@ -114,6 +114,7 @@ pub enum CfgOp {
 
 #[derive(Debug)]
 pub struct ImportItem {
+    pub optional: Option<Span>,
     pub path: Located<String>,
     pub alias: Option<Located<String>>,
     pub star: Option<Span>,

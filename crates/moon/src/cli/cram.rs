@@ -148,7 +148,8 @@ fn run_cram_test(
         build_cmd.auto_sync_flags.frozen,
         build_cmd.build_flags.enable_coverage,
     )
-    .with_jobs(build_cmd.build_flags.jobs);
+    .with_jobs(build_cmd.build_flags.jobs)
+    .with_features(build_cmd.build_flags.feature_selection());
     let diagnostics = ManifestDiagnostics::rendered(output, None);
     let discovery = moonbuild::prepare::sync_and_discover_project(
         &preparation_config,
