@@ -150,6 +150,7 @@ pub enum PackageResolutionError {
         import: PackageFQNWithSource,
         module: ModuleSource,
         pkg: PackagePath,
+        location: Option<Box<SourceLocation>>,
     },
 
     #[error("Import loop detected: {loop_path}")]
@@ -182,6 +183,7 @@ pub enum PackageResolutionError {
     CannotImportVirtualImplementation {
         package: PackageFQNWithSource,
         dependency: PackageFQNWithSource,
+        location: Option<Box<SourceLocation>>,
     },
 
     #[error(

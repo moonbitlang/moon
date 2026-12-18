@@ -308,13 +308,8 @@ fn resolve_import<'a>(
     import: &'a moonutil::package::Import,
 ) -> Result<ResolvedImport<'a>, PackageResolutionError> {
     let path = import.path();
-    let (import_pid, imported) = resolve_import_raw(
-        builder,
-        mid,
-        pid,
-        &path.text,
-        path.source.as_ref().map(|source| &source.location),
-    )?;
+    let location = path.source.as_ref().map(|source| &source.location);
+    let (import_pid, imported) = resolve_import_raw(builder, mid, pid, &path.text, location)?;
 
     // A virtual package implementation cannot be imported
     if imported.is_virtual_impl() {
@@ -325,6 +320,7 @@ fn resolve_import<'a>(
         return Err(PackageResolutionError::CannotImportVirtualImplementation {
             package: builder.packages.fqn(pid).clone().into(),
             dependency: imported.fqn.clone().into(),
+            location: location.cloned().map(Box::new),
         });
     }
 
@@ -402,6 +398,7 @@ fn resolve_import_raw<'a>(
             import: imported.fqn.clone().into(),
             module: builder.modules.module_source(mid).clone(),
             pkg: builder.packages.get_package(pid).fqn.package().clone(),
+            location: location.cloned().map(Box::new),
         });
     }
 
