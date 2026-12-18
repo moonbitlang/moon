@@ -28,7 +28,8 @@
 mod model;
 mod prepare;
 mod scan;
-pub(crate) mod synth;
+mod synth;
+pub use synth::build_synth_single_file_package;
 
 pub use model::{
     DiscoverError, DiscoverResult, DiscoveredPackage, DiscoveryWarning, FmtProject,

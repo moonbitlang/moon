@@ -288,15 +288,15 @@ package relationships. RR callers that already have synchronized modules can use
 coverage and discovery parallelism settings; they do not need registry, workspace,
 or download settings.
 
-Single-file preparation also belongs to `moonbuild::prepare`: it reads script
-declarations, normalizes versioned imports, consults cached registry metadata
-when required, and constructs the synthetic root module. It synchronizes that
-root through `mooncake::pkg::sync::sync_roots`, the same module-resolution and
-source-acquisition implementation used for ordinary projects and workspaces.
-RR receives the synchronized modules, invoked source path, source kind, and
-normalized imports, then discovers dependency packages and synthesizes the
-single-file package. Module version selection remains in `mooncake`; RR has no
-dependency on registry access or downloading.
+Single-file preparation in `moonbuild::prepare` selects the dependency source
+before looking up imports. Standalone files supply a synthetic root module
+through front matter. For an `.mbtx` script with a relative import, the
+physical script directory selects the enclosing module and applicable workspace.
+The project supplies all dependency versions. Relative paths must resolve to
+discovered packages in the selected module, including after following symlinks.
+Both paths use the same Mooncake synchronization and RR package discovery.
+RR adds one executable script package to its owning module and returns its
+package ID for command selection. Build storage remains scoped to the file.
 
 Mooncake's synchronization interface accepts root declarations and `SyncOptions`
 without command-line types. Its `auto_sync` convenience entry loads the selected
@@ -350,8 +350,7 @@ Script declarations use `moon.pkg` grammar in leading front matter fenced by
 three or more hyphens, such as `----`:
 `import { ... }` declares dependencies, `warnings = "..."` sets the synthetic
 package's warning list, and `permission(...)` declares the embedded Moonrun
-Policy. Dependency resolution selects module versions from the parsed imports,
-and Moonrun validates the effective permission schema. An optional
+Policy. Moonrun validates the effective permission schema. An optional
 first-line shebang is skipped when interpreting either declaration format.
 This is header-parser behavior only; compiler tools receive the original script
 unchanged.

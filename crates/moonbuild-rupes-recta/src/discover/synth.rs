@@ -18,66 +18,63 @@
 
 //! Synthetic single-file project discovery
 //!
-//! Synthesizes a package `single` with the imports declared by its source.
+//! Synthesizes a package with the imports declared by its source.
 //! Prelude is supplied by ordinary package resolution, just as for project packages.
 
 use std::{path::Path, sync::Arc};
 
-use indexmap::IndexSet;
 use moonutil::package::{Import, MoonPkg, MoonPkgFormatter, SupportedTargetsDeclKind};
-use moonutil::resolution::ModuleDependencyGraph;
-use moonutil::target::TargetBackend;
+use moonutil::resolution::{ModuleId, ModuleSourceKind};
+use moonutil::supported_targets::resolve_supported_targets;
+use relative_path::RelativePath;
 
-use crate::discover::{DiscoverError, DiscoverResult, DiscoveredPackage, SingleFileSourceKind};
+use crate::DiscoveredProject;
+use crate::discover::{DiscoverError, DiscoveredPackage, SingleFileSourceKind};
 use crate::model::PackageId;
 use crate::pkg_name::{PackageFQN, PackagePath};
 
 /// Build and insert a synthetic single-file package into the discovery result,
 /// returning the newly created package ID.
 ///
-/// The synthetic package is named `single` and uses explicit front matter imports.
-///
 /// Scripts are executable packages. Other single-file formats are marked as
 /// main packages only in `run_mode`.
-pub(crate) fn build_synth_single_file_package(
+pub fn build_synth_single_file_package(
     file: &Path,
     source_kind: SingleFileSourceKind,
-    env: &ModuleDependencyGraph,
-    discovered: &mut DiscoverResult,
+    project: &mut DiscoveredProject,
+    mid: ModuleId,
     run_mode: bool,
     imports: Vec<Import>,
     warn_list: Option<String>,
 ) -> Result<PackageId, DiscoverError> {
-    // Expect exactly one local module for single-file synth
-    let &[mid] = env.input_module_ids() else {
-        panic!("No multiple main modules are supported")
-    };
-    discovered.set_module_info(mid, Arc::clone(env.module_info(mid)));
-
-    // Resolve ModuleSource for the ModuleId
-    let module_src = env
-        .all_modules_and_id()
-        .find(|(id, _)| *id == mid)
-        .map(|(_, src)| src.clone())
-        .expect("Cannot find module source for single-file module");
-
-    // Synthetic package path: "single"
-    let pkg_path = PackagePath::new("single").expect("synthetic package path should be valid");
-
-    for import in &imports {
-        let path = import.get_path();
-        if discovered.get_package_id_by_name(path).is_none() {
-            return Err(DiscoverError::SingleFileImportNotFound {
-                import: path.to_string(),
-            });
+    let env = &project.module_graph;
+    let discovered = &mut project.pkg_dirs;
+    let module_src = env.module_source(mid).clone();
+    let pkg_path = if matches!(module_src.source(), ModuleSourceKind::SingleFile(_)) {
+        discovered.set_module_info(mid, Arc::clone(env.module_info(mid)));
+        // Only standalone files use the legacy missing-dependency diagnostic.
+        for import in &imports {
+            let path = import.get_path();
+            if discovered.get_package_id_by_name(path).is_none() {
+                return Err(DiscoverError::SingleFileImportNotFound {
+                    import: path.to_string(),
+                });
+            }
         }
-    }
+        PackagePath::new("single").expect("valid standalone package path")
+    } else {
+        let source = env.module_info(mid).source.as_deref().unwrap_or_default();
+        project_script_path(file, &project.module_dirs[mid].join(source)).map_err(|inner| {
+            DiscoverError::InvalidPackageDirectory {
+                module: module_src.clone(),
+                path: file.to_owned(),
+                inner,
+            }
+        })?
+    };
 
-    // Construct MoonPkg for synthetic package
-    let mut supported = IndexSet::new();
-    for &b in TargetBackend::all() {
-        supported.insert(b);
-    }
+    let (supported, _) = resolve_supported_targets(env.module_info(mid).supported_targets.as_ref())
+        .expect("module targets were validated during discovery");
     let moon_pkg = MoonPkg {
         experimental: false,
         allow_experimental_packages: None,
@@ -139,4 +136,16 @@ pub(crate) fn build_synth_single_file_package(
 
     // Insert and return the new package ID
     discovered.add_package(mid, pkg_path, synth_pkg)
+}
+
+/// Keep nested `internal` visibility tied to the script's directory. A script
+/// outside the source tree has module-root visibility. Discovery excludes dot
+/// directories, so the synthetic name cannot collide with an ordinary package.
+fn project_script_path(file: &Path, source: &Path) -> anyhow::Result<PackagePath> {
+    let root = std::fs::canonicalize(source)?;
+    let file = std::fs::canonicalize(file)?;
+    let dir = file.parent().expect("a script has a parent directory");
+    let prefix = dir.strip_prefix(root).unwrap_or(Path::new(""));
+    let path = RelativePath::from_path(prefix)?.join(".mbtx/single");
+    Ok(PackagePath::new_from_rel_path(&path)?)
 }

@@ -14,16 +14,18 @@ Tests retain symbols in both debug and release builds by default, including
 function names and source locations for stack traces. Pass `--strip` to remove
 them.
 
-An explicit `.mbtx` file path selects a standalone script before project discovery.
-It uses the script's imports and does not load the surrounding project. Exactly
-one path is accepted in this mode; package-wide testing does not discover scripts.
+An explicit `.mbtx` file path selects the script as a separate entry point.
+Only scripts with relative imports load the enclosing module and workspace.
+This mode accepts exactly one path. Package-wide testing excludes scripts.
 Directories ending in `.mbtx` still select packages. Standalone tests accept
 `--target all` and comma-separated backends, composing their plans before any test
 runs. Without `--target`, the script's preferred backend supplies the default.
 The synthesized script package is always executable. Building, running, and
-testing it require a user `fn main`. Inline tests compile alongside the script;
-doctests remain blackbox tests and import its source compilation. Test targets
-use the generated test entrypoint and do not execute the script's main.
+testing it require a user `fn main`. Inline tests compile alongside the script.
+Doctests import the script as `@single`. For scripts with relative imports,
+declared aliases take precedence. If `@single` is taken, doctests use the first
+free alias in the sequence `@single_1`, `@single_2`, and so on for the script.
+Test targets use the generated test entrypoint and do not execute the script's main.
 Legacy standalone `.mbt` and `.mbt.md` tests retain their library package
 declaration and do not require a main.
 For file symlinks, these semantics follow the invoked filename, and the compiler

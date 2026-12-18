@@ -17,14 +17,17 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use super::FrontMatterConfig;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::Context;
 use indexmap::IndexMap;
 use mooncake::registry::{Registry, RegistryClient, path as registry_path};
 use moonutil::{
-    constants::MOONBITLANG_CORE, dependency::SourceDependencyInfo, package::Import,
+    constants::MOONBITLANG_CORE,
+    dependency::SourceDependencyInfo,
+    package::Import,
+    project::{PackageDirs, SourceTargetDirs, WorkspaceEnv, current_workspace_env},
     user_log::UserLog,
 };
 
@@ -32,10 +35,35 @@ pub(super) fn read_mbtx_config(
     file: &Path,
     user_log: &UserLog,
 ) -> anyhow::Result<FrontMatterConfig> {
-    let content = std::fs::read_to_string(file)
-        .with_context(|| format!("failed to read .mbtx file `{}`", file.display()))?;
-    let header = moonutil::front_matter::MbtxFrontMatter::parse(&content, file)
-        .with_context(|| format!("invalid .mbtx front matter in `{}`", file.display()))?;
+    let header = moonutil::front_matter::MbtxFrontMatter::from_file(file)?;
+    // A relative import selects the project for the entire script, including
+    // earlier unversioned imports. Never consult the registry index for these.
+    let mut relative_imports = Vec::new();
+    let mut versioned_import = None;
+    for (i, import) in header.imports.iter().enumerate() {
+        let text = import.get_path();
+        let path = Path::new(text);
+        if path.starts_with(".") || path.starts_with("..") {
+            // A relative path is a filesystem name, even when it contains '@'.
+            relative_imports.push(i);
+        } else if text.contains('@') {
+            versioned_import.get_or_insert(text);
+        }
+    }
+    if !relative_imports.is_empty() {
+        if let Some(path) = versioned_import {
+            anyhow::bail!(
+                "move the dependency version from '{path}' to moon.mod when using relative imports"
+            );
+        }
+        return Ok(FrontMatterConfig {
+            relative_imports,
+            imports: header.imports,
+            warn_list: header.warn_list,
+            ..Default::default()
+        });
+    }
+
     let registry = RegistryClient::configured(user_log);
 
     let mut deps = IndexMap::new();
@@ -76,7 +104,32 @@ pub(super) fn read_mbtx_config(
         deps,
         imports,
         warn_list: header.warn_list,
+        ..Default::default()
     })
+}
+
+/// Discover from the physical script directory, retaining per-script build storage.
+pub(super) fn select_project(
+    dirs: &PackageDirs,
+    workspace_env: Option<&WorkspaceEnv>,
+    user_log: &UserLog,
+) -> anyhow::Result<(PackageDirs, PathBuf)> {
+    let workspace_env = match workspace_env {
+        Some(env) => env.clone(),
+        None => current_workspace_env()?.0,
+    };
+    let selected = SourceTargetDirs {
+        cwd: None,
+        target_dir: Some(dirs.target_dir.clone()),
+    }
+    .query_from(&dirs.source_dir, workspace_env)?
+    .select(user_log)
+    .context("relative imports require an enclosing moon.mod")?;
+    let module = selected
+        .context()
+        .selected_module()
+        .context("relative imports require a script in a workspace member")?;
+    Ok((selected.package_dirs()?, module.root))
 }
 
 fn split_mbtx_import_path(

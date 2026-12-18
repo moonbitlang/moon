@@ -38,6 +38,47 @@ warnings = "-unused_value"
 ---
 ```
 
+A relative import in an `.mbtx` script makes the whole script use the dependencies
+of its enclosing module and workspace. Scripts without relative imports keep
+their standalone dependencies.
+
+For example, start with a `moon.mod` containing `name = "example/demo"`.
+Create an empty `common/moon.pkg` and define a function in `common/greet.mbt`.
+
+```moonbit
+pub fn greet(name : String) -> String {
+  "Hello, \{name}!"
+}
+```
+
+In `scripts/hello.mbtx`, import the package relative to the script's directory.
+
+```moonbit
+----
+import { "../common" }
+----
+
+fn main {
+  println(@common.greet("MoonBit"))
+}
+```
+
+Run `moon run scripts/hello.mbtx` from the module root. It prints
+`Hello, MoonBit!`. If you move `hello.mbtx` to the module root, change the
+import to `"./common"`.
+
+Paths starting with `./` or `../` resolve from the script's physical directory
+and must name packages in the same module, even through symlinks. An `@` in
+a relative path is part of the directory name.
+
+When using relative imports, declare dependency versions in `moon.mod` and use
+unversioned package names in the script. If `moon.mod` declares `user/tools@1.2.3`,
+`scripts/hello.mbtx` can use `import { "../common", "user/tools" }`.
+
+If a relative import such as `"./single"` takes the name `@single`, doctests
+can refer to the script itself as `@single_1` (or the first unused numbered
+alias). Give the import an explicit alias to keep `@single` for the script.
+
 Multiple `import` blocks of the same kind still combine in source order, but
 cannot be combined with an `options(...)` import field of that kind. Empty
 blocks and empty option lists also count as declarations. Regular, test, and

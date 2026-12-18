@@ -36,11 +36,7 @@ use moonbuild_rupes_recta::{
 use mooncake::cli::AutoSyncFlags;
 use moonutil::command_output::CommandOutput;
 use moonutil::project::{PackageDirs, ProjectProbe};
-use moonutil::{
-    cache::{CacheKind, resolve_cache_root},
-    constants::is_moon_pkg_exist,
-    target::TargetBackend,
-};
+use moonutil::{constants::is_moon_pkg_exist, target::TargetBackend};
 use tracing::{Level, instrument};
 
 use super::selection::ensure_package_supports_backend;
@@ -703,20 +699,18 @@ fn build_single_file_executable(
     )
     .with_jobs(cmd.build_flags.jobs)
     .with_quiet_sync(!options.output.verbose)
-    .with_dependency_source_cache(
-        resolve_cache_root(CacheKind::DependencySources)
-            .context("Failed to resolve the module dependency graph")?,
-    );
+    .with_dependency_source_cache();
     let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
     let discovery = moonbuild::prepare::discover_single_file_project(
         &preparation_config,
         &dirs,
         &input_path,
+        Some(&cli.workspace_env),
         true,
         user_log,
         &diagnostics,
     );
-    let (discovered, backend) = diagnostics.finish(discovery.map_err(Into::into))?;
+    let (discovered, package, backend) = diagnostics.finish(discovery.map_err(Into::into))?;
     let selected_target_backend = selected_target_backend
         .or(backend)
         .unwrap_or(options.default_target_backend);
@@ -737,9 +731,6 @@ fn build_single_file_executable(
         user_log,
         &resolved,
     )?;
-    let package = super::selection::local_packages(&resolved)
-        .next()
-        .expect("Single-file project must synthesize exactly one package");
     let directive = if value_tracing {
         InputDirective {
             value_tracing: Some(package),

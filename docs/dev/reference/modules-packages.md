@@ -505,8 +505,9 @@ relationships.
 The outer workflow uses `ProjectPreparationConfig` and `ProjectPreparationError`
 for dependency and script preparation. `moonbuild::prepare::sync_and_discover_project`
 synchronizes module dependencies and delegates package discovery to RR;
-`discover_single_file_project` synchronizes and discovers a script's synthesized
-project. Both return `DiscoveredProject` without resolving package imports.
+`discover_single_file_project` adds the script package to its standalone or
+enclosing module and returns its ID and preferred backend alongside the
+`DiscoveredProject`. Both paths defer package resolution until target selection.
 RR exposes `discover_synced_project` for callers that already have synchronized
 modules. Package resolution performs no user-facing output;
 `moonbuild::prepare::report_package_resolution` converts its warnings into

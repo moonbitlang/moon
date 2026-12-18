@@ -203,6 +203,82 @@ fn main {}
 }
 
 #[test]
+fn mbtx_relative_import_respects_nested_internal_visibility() {
+    let dir = TestDir::new_empty();
+    fs::write(
+        dir.join("moon.mod"),
+        "name = \"example/tools\"\nsource = \"src\"\n",
+    )
+    .unwrap();
+    let hidden = dir.join("src/area/internal/hidden");
+    fs::create_dir_all(&hidden).unwrap();
+    fs::write(hidden.join("moon.pkg"), "").unwrap();
+    fs::write(hidden.join("lib.mbt"), "pub fn value() -> Int { 42 }").unwrap();
+    fs::create_dir(dir.join("src/other")).unwrap();
+
+    // The same path resolves to the same package from both directories, but
+    // only scripts under area may import its internal packages.
+    for script in ["src/area/task.mbtx", "src/other/task.mbtx"] {
+        fs::write(
+            dir.join(script),
+            "----\nimport { \"../area/internal/hidden\" }\n----\nfn main { println(@hidden.value()) }\n",
+        )
+        .unwrap();
+    }
+    moon_cmd(&dir)
+        .args(["check", "src/area/task.mbtx"])
+        .assert()
+        .success();
+    let output = moon_cmd(&dir)
+        .args(["check", "src/other/task.mbtx", "--output-json", "--quiet"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(diagnostic["error_code"], 4192);
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("Cannot import internal package example/tools/area/internal/hidden")
+    );
+    assert_eq!(diagnostic["loc"], "2:10-2:35");
+}
+
+#[test]
+fn mbtx_relative_import_takes_its_target_from_the_script_module() {
+    let dir = TestDir::new("workspace_conflicting_preferred_targets.in");
+    let script = "js_preferred/src/task.mbtx";
+    fs::write(
+        dir.join(script),
+        "----\nimport { \"./lib\" }\n----\nfn main { println(@lib.js_value()) }\n",
+    )
+    .unwrap();
+    let check_target = |args: &[&str], expected: &str| {
+        moon_cmd(&dir)
+            .args(["check", script, "--dry-run"])
+            .args(args)
+            .assert()
+            .success()
+            .stdout_eq(format!(
+                "...\nmoonc check [..]task.mbtx[..] -target {expected} [..]\n...\n"
+            ));
+    };
+    check_target(&[], "js");
+    check_target(&["--target", "wasm-gc"], "wasm-gc");
+
+    // Removing this module's preference must not promote the other member's
+    // native target to the script's default.
+    fs::write(
+        dir.join("js_preferred/moon.mod"),
+        "name = \"workspace/js_preferred\"\nsource = \"src\"\n",
+    )
+    .unwrap();
+    check_target(&[], "wasm");
+}
+
+#[test]
 fn mbtx_lexical_error_uses_the_original_script_position() {
     let dir = TestDir::new_empty();
     // The fragment starts after a shebang and a fence. The multibyte character

@@ -823,11 +823,12 @@ fn run_check_for_single_file_rr(
         &preparation_config,
         dirs,
         single_file_path,
+        Some(&cli.workspace_env),
         false,
         user_log,
         reporter,
     );
-    let (discovered, backend) = reporter.finish(discovery.map_err(Into::into))?;
+    let (discovered, package, backend) = reporter.finish(discovery.map_err(Into::into))?;
     let target_backends = super::selection::single_file_target_backends(
         &discovered,
         selected_target_backends,
@@ -858,13 +859,11 @@ fn run_check_for_single_file_rr(
             user_log,
             &resolved,
         )?;
-        let intent =
-            get_user_intents_single_file(&resolved, compile_config.configuration().backend)?;
         planned_runs.push(
             session
                 .plan(
                     compile_config,
-                    intent,
+                    vec![UserIntent::Check(package)].into(),
                     resolved.clone(),
                     cmd.build_flags.jobs,
                     cmd.auto_sync_flags.frozen,
@@ -875,23 +874,6 @@ fn run_check_for_single_file_rr(
 
     run_planned_checks(&session, cli, cmd, dirs, planned_runs, true, output, json)
         .map(|ok| if ok { 0 } else { 1 })
-}
-
-fn get_user_intents_single_file(
-    discovered: &moonbuild_rupes_recta::DiscoveredProject,
-    _backend: TargetBackend,
-) -> Result<BuildRequest, anyhow::Error> {
-    let m_packages = discovered
-        .pkg_dirs
-        .packages_for_module(discovered.local_modules()[0])
-        .context("single-file project must resolve a local module")?;
-    let pkg = *m_packages
-        .iter()
-        .next()
-        .context("single-file project must resolve exactly one package")?
-        .1;
-
-    Ok(vec![UserIntent::Check(pkg)].into())
 }
 
 #[instrument(skip_all)]

@@ -33,7 +33,6 @@ use moonbuild_rupes_recta::{
 };
 use mooncake::pkg::sync::{SyncOptions, auto_sync};
 use moonutil::{
-    cache::CacheRoot,
     diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning, UNUSED_PACKAGE},
     manifest::PackageManifestWarning,
     project::PackageDirs,
@@ -46,7 +45,7 @@ use tracing::{debug, info, instrument};
 #[derive(Debug)]
 pub struct ProjectPreparationConfig {
     sync: SyncOptions,
-    dependency_source_cache: CacheRoot,
+    use_dependency_source_cache: bool,
     enable_coverage: bool,
 }
 
@@ -59,7 +58,7 @@ impl ProjectPreparationConfig {
                 frozen,
                 ..Default::default()
             },
-            dependency_source_cache: CacheRoot::Disabled,
+            use_dependency_source_cache: false,
             enable_coverage,
         }
     }
@@ -78,8 +77,8 @@ impl ProjectPreparationConfig {
 
     /// Use a shared source cache for single-file dependencies.
     /// Normal project dependencies remain in the project's `.mooncakes` directory.
-    pub fn with_dependency_source_cache(mut self, cache: CacheRoot) -> Self {
-        self.dependency_source_cache = cache;
+    pub fn with_dependency_source_cache(mut self) -> Self {
+        self.use_dependency_source_cache = true;
         self
     }
 }
@@ -138,6 +137,15 @@ pub fn sync_and_discover_project(
         )
     })?;
     let synced_modules = sync_module_dependencies(preparation_config, dirs, user_log)?;
+    discover_project(preparation_config, synced_modules, user_log, reporter).map_err(Into::into)
+}
+
+fn discover_project(
+    preparation_config: &ProjectPreparationConfig,
+    synced_modules: (ModuleDependencyGraph, DirSyncResult),
+    user_log: &UserLog,
+    reporter: &dyn DiagnosticReporter,
+) -> Result<DiscoveredProject, ProjectPreparationError> {
     let mut warnings = Vec::new();
     let result = moonbuild_rupes_recta::discover_synced_project(
         &DiscoveryConfig {
@@ -147,8 +155,9 @@ pub fn sync_and_discover_project(
         synced_modules,
         &mut warnings,
     );
-    report_discovery_warnings(warnings, user_log, reporter)?;
-    result.context("Failed when discovering packages")
+    report_discovery_warnings(warnings, user_log, reporter)
+        .map_err(ProjectPreparationError::DiagnosticOutput)?;
+    Ok(result?)
 }
 
 /// Deliver discovery notices before propagating the discovery result, including

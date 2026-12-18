@@ -33,6 +33,43 @@ warnings = "-unused_value"
 ---
 ```
 
+只要 `.mbtx` 脚本中有相对路径导入，整个脚本就会使用所属模块和工作区的依赖。
+没有相对路径导入的脚本仍独立管理依赖。
+
+例如，先在 `moon.mod` 中写入 `name = "example/demo"`，并创建空文件 `common/moon.pkg`。
+然后在 `common/greet.mbt` 中定义一个函数。
+
+```moonbit
+pub fn greet(name : String) -> String {
+  "Hello, \{name}!"
+}
+```
+
+在 `scripts/hello.mbtx` 中，用相对于脚本所在目录的路径导入这个包。
+
+```moonbit
+----
+import { "../common" }
+----
+
+fn main {
+  println(@common.greet("MoonBit"))
+}
+```
+
+在模块根目录执行 `moon run scripts/hello.mbtx`，会输出 `Hello, MoonBit!`。
+如果把 `hello.mbtx` 移到模块根目录，导入路径就改为 `"./common"`。
+
+以 `./` 或 `../` 开头的路径相对于脚本文件实际所在的目录解析。即使经过符号链接，
+目标包也必须属于同一模块。相对路径中的 `@` 是目录名的一部分。
+
+使用相对导入时，依赖版本统一写在 `moon.mod` 中，脚本只写包名。
+例如，如果 `moon.mod` 声明了 `user/tools@1.2.3`，就可以在 `scripts/hello.mbtx`
+中使用 `import { "../common", "user/tools" }`。
+
+如果 `"./single"` 等相对导入占用了 `@single`，文档测试可用 `@single_1` 引用脚本自身。
+若该名称已被占用，编号会依次递增。为导入的包显式指定其他别名即可为脚本保留 `@single`。
+
 同一种类的多个 `import` 块仍按源码顺序合并，但不能同时使用 `options(...)` 中对应种类的
 import 配置。空块和空的选项列表也算显式声明。普通、黑盒测试和白盒测试 import 相互独立。
 仍可声明多个 `rule` 和 `dev_build`，其中规则名必须唯一。

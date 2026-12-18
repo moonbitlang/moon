@@ -29,7 +29,6 @@ use moonbuild_rupes_recta::build_plan::ArtifactKey;
 use moonbuild_rupes_recta::intent::UserIntent;
 use moonbuild_rupes_recta::pkg_name::PackageFQN;
 use mooncake::cli::AutoSyncFlags;
-use moonutil::cache::{CacheKind, resolve_cache_root};
 use moonutil::command_output::CommandOutput;
 use moonutil::project::PackageDirs;
 use moonutil::target::TargetBackend;
@@ -148,20 +147,18 @@ fn run_build_for_single_file_rr(
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs)
-    .with_dependency_source_cache(
-        resolve_cache_root(CacheKind::DependencySources)
-            .context("Failed to resolve the module dependency graph")?,
-    );
+    .with_dependency_source_cache();
     let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
     let discovery = moonbuild::prepare::discover_single_file_project(
         &preparation_config,
         dirs,
         single_file_path,
+        Some(&cli.workspace_env),
         true,
         user_log,
         &diagnostics,
     );
-    let (discovered, backend) = diagnostics.finish(discovery.map_err(Into::into))?;
+    let (discovered, package, backend) = diagnostics.finish(discovery.map_err(Into::into))?;
     let target_backends = super::selection::single_file_target_backends(
         &discovered,
         selected_target_backends,
@@ -177,9 +174,6 @@ fn run_build_for_single_file_rr(
 
     let session = BuildSession::new(target_dir, cli.dry_run, user_log)?;
 
-    let package = super::selection::local_packages(&resolved)
-        .next()
-        .context("single-file project must resolve exactly one local package")?;
     let mut planned_runs = Vec::with_capacity(target_backends.len());
     for configuration in configurations {
         let compile_config = cmd.build_flags.compile_config(
