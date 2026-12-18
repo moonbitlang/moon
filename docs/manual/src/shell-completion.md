@@ -106,27 +106,22 @@ how to add such directives.
 
 PowerShell:
 
-The powershell completion scripts require PowerShell v5.0+ (which
-comes with Windows 10, but can be downloaded separately for windows 7
-or 8.1).
+In PowerShell 5.0 or later, create your profile if needed and save
+the completion script in a separate file next to it. The script's
+`using namespace` statements must come before other statements.
 
-First, check if a profile has already been set
+    if (-not (Test-Path -LiteralPath $PROFILE)) {
+        New-Item -ItemType File -Path $PROFILE -Force | Out-Null
+    }
+    moon shell-completion --shell powershell |
+        Set-Content -LiteralPath "${PROFILE}.moon.ps1" -Encoding UTF8
 
-    PS C:\> Test-Path $profile
+Add the following line to the file at `$PROFILE` once, including
+the leading dot and space.
 
-If the above command returns `False` run the following
+    . "${PROFILE}.moon.ps1"
 
-    PS C:\> New-Item -path $profile -type file -force
-
-Now open the file provided by `$profile` (if you used the
-`New-Item` command it will be
-`${env:USERPROFILE}\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1`
-
-Next, we either save the completions file into our profile, or
-into a separate file and source it inside our profile. To save the
-completions into our profile simply use
-
-    PS C:\> moon shell-completion --shell powershell >>
-    ${env:USERPROFILE}\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1
+Restart PowerShell to enable completion. To update the script,
+rerun the `moon shell-completion` pipeline above.
 
 This discussion is taken from `rustup completions` command with some changes.
