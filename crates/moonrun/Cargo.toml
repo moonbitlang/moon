@@ -106,3 +106,8 @@ wat.workspace = true
 [[bin]]
 name = "moonrun"
 bench = false
+
+# This regression must exercise glibc's initial thread, not a libtest worker.
+[[test]]
+name = "restricted_main_stack"
+harness = false

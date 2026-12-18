@@ -307,17 +307,23 @@ impl Engine {
     }
 
     /// Resolve the guest budget and native allocation once for any execution
-    /// thread, including IPC workers. Preserve the caller's native headroom.
+    /// thread, including IPC workers. Preserve the caller's stack size when available.
     pub(crate) fn execution_stack(&self) -> Result<(usize, usize), ProcessError> {
         let guest_stack_budget = self.guest_stack_budget()?;
         let required_stack = guest_stack_budget
             .checked_add(2 * 1024 * 1024)
             .ok_or(ProcessError::InvalidStackSize)?;
-        let (low, high) = crate::native_stack::bounds()?;
-        let native_stack_size = high
-            .checked_sub(low)
-            .ok_or_else(|| std::io::Error::other("invalid native thread stack bounds"))?;
-        let thread_stack_size = required_stack.max(native_stack_size);
+        let thread_stack_size = match crate::native_stack::bounds() {
+            Ok((low, high)) => {
+                let caller_stack = high
+                    .checked_sub(low)
+                    .ok_or_else(|| std::io::Error::other("invalid native thread stack bounds"))?;
+                required_stack.max(caller_stack)
+            }
+            // A sandbox can deny glibc access to /proc/self/maps on the initial thread.
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => required_stack,
+            Err(error) => return Err(error.into()),
+        };
         Ok((guest_stack_budget, thread_stack_size))
     }
 
