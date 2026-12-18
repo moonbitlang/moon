@@ -67,6 +67,22 @@ fn test_moon_help() {
 }
 
 #[test]
+fn test_shell_completion_defaults_to_powershell_for_pwsh() {
+    let dir = TestDir::new_empty();
+    moon_cmd(&dir)
+        .env("SHELL", "/usr/bin/pwsh")
+        .args(["shell-completion", "--help"])
+        .assert()
+        .success()
+        .stdout_eq(snapbox::str![[r#"
+...
+[..]--shell <SHELL>[..][default: powershell][..]
+...
+"#]])
+        .stderr_eq("");
+}
+
+#[test]
 fn test_moon_info_help_explains_target_and_default_behavior() {
     let dir = TestDir::new_empty();
     moon_cmd(&dir)

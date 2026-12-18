@@ -107,7 +107,7 @@ text-size = "1.1.1"
 log = "0.4.20"
 thiserror = "2.0"
 ariadne = { version = "0.5.1", features = ["auto-color"] }
-clap_complete = { version = "4.5.4" }
+clap_complete = { version = "4.6.7" }
 clap-markdown = "0.1.4"
 schemars = "0.8"
 nucleo-matcher = "0.3.1"

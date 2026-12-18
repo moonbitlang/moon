@@ -226,6 +226,7 @@ enum MoonBuildSubcommands {
         arg = clap::Arg::new("args")
             .value_name("ARGS")
             .num_args(0..)
+            .value_hint(clap::ValueHint::Other)
             .help("Arguments forwarded to mooncram")
     )]
     TestCli,

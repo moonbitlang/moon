@@ -134,8 +134,9 @@ assert_contains "$build_completions" --verbose
 complete_moon 'moon testc' testcli
 assert_contains "$REPLY" testcli
 
-complete_moon 'moon testcli --' --help
-testcli_completions=$REPLY
-for option in --verbose --quiet --trace --dry-run --target-dir; do
-  assert_not_contains "$testcli_completions" "$option"
+for subcommand in testcli new; do
+  complete_moon "moon $subcommand --" --help
+  for option in --verbose --quiet --trace --dry-run --target-dir; do
+    assert_not_contains "$REPLY" "$option"
+  done
 done

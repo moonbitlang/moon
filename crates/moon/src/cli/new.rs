@@ -31,6 +31,7 @@ use crate::run::{ExecutionMode, command_for};
 #[derive(Debug, clap::Parser)]
 pub(super) struct NewSubcommand {
     /// Arguments forwarded to the project generator
+    #[arg(value_hint = clap::ValueHint::Other)]
     pub args: Vec<OsString>,
 }
 
