@@ -53,7 +53,7 @@ pub(super) struct PlannedGraph {
 }
 
 /// The command and declared file dependencies in a dumped execution action.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
 pub(super) struct GraphAction {
     pub(super) command: String,
     pub(super) inputs: Vec<String>,

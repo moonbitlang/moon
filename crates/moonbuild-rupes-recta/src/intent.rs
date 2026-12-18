@@ -44,12 +44,12 @@ pub enum UserIntent {
     Check(PackageId),
     /// Prove a package (source only).
     Prove(PackageId),
-    /// Test a package (emit test driver and build for all test targets).
-    Test(PackageId),
-    /// List a package's tests (generate test metadata without building executables).
-    TestOutline(PackageId),
-    /// Bench a package (same artifact set as Test; runtime behavior differs elsewhere).
-    Bench(PackageId),
+    /// Build the driver and executable for a selected test target.
+    Test(BuildTarget),
+    /// List a target's tests without building the executable.
+    TestOutline(BuildTarget),
+    /// Bench a target (same artifacts as Test, different runtime behavior).
+    Bench(BuildTarget),
     /// Build per-package artifacts for module packaging.
     Bundle {
         module: ModuleId,
@@ -136,13 +136,6 @@ impl UserIntent {
             UserIntent::Check(pkg) => {
                 let pkg_info = resolved.pkg_dirs.get_package(pkg);
                 if pkg_info.has_implementation() {
-                    let source_target = pkg.build_target(TargetKind::Source);
-                    // Backend support is target-specific: test-only imports can
-                    // make whitebox/blackbox unrealizable even when the source
-                    // target is still valid for the selected backend.
-                    let source_supports_backend =
-                        target_supports_backend(resolved, relations, source_target, target_backend);
-
                     // - Always check Source.
                     // - If this package is not a virtual implementation, we can
                     //   check tests (virtual impls cannot be tested).
@@ -164,7 +157,6 @@ impl UserIntent {
                             if !should_skip_test_target(
                                 resolved,
                                 relations,
-                                source_supports_backend,
                                 whitebox_target,
                                 target_backend,
                                 skipped_tests,
@@ -179,7 +171,6 @@ impl UserIntent {
                         if !should_skip_test_target(
                             resolved,
                             relations,
-                            source_supports_backend,
                             blackbox_target,
                             target_backend,
                             skipped_tests,
@@ -201,62 +192,44 @@ impl UserIntent {
                     target_kind: TargetKind::Source,
                 });
             }
-            UserIntent::Test(pkg) | UserIntent::TestOutline(pkg) | UserIntent::Bench(pkg) => {
-                let pkg_info = resolved.pkg_dirs.get_package(pkg);
-                if !pkg_info.has_implementation() {
-                    // Pure virtual package: we can't do anything
-                } else if pkg_info.is_virtual_impl() {
-                    // Virtual package implementation cannot be tested directly
-                } else {
-                    // `moon test` should still run realizable targets of the
-                    // package even if test-only imports make some test targets
-                    // backend-incompatible.
-                    let source_supports_backend = target_supports_backend(
-                        resolved,
-                        relations,
-                        pkg.build_target(TargetKind::Source),
-                        target_backend,
-                    );
+            UserIntent::Test(target)
+            | UserIntent::TestOutline(target)
+            | UserIntent::Bench(target) => {
+                let BuildTarget { package, kind } = target;
+                debug_assert!(kind.is_test());
+                let pkg_info = resolved.pkg_dirs.get_package(package);
+                if !pkg_info.has_implementation() || pkg_info.is_virtual_impl() {
+                    return Ok(());
+                }
+                if kind == TargetKind::WhiteboxTest
+                    && !has_whitebox_decl(resolved, package, directive)
+                {
+                    return Ok(());
+                }
 
-                    // Use the same target selection for execution and outline; skip
-                    // Whitebox if no *_wbtest.mbt is declared.
-                    for &k in TargetKind::all_tests() {
-                        if k == TargetKind::WhiteboxTest
-                            && !has_whitebox_decl(resolved, pkg, directive)
-                        {
-                            continue;
-                        }
-                        let t = pkg.build_target(k);
-                        if matches!(k, TargetKind::WhiteboxTest | TargetKind::BlackboxTest)
-                            && should_skip_test_target(
-                                resolved,
-                                relations,
-                                source_supports_backend,
-                                t,
-                                target_backend,
-                                skipped_tests,
-                            )
-                        {
-                            continue;
-                        }
-                        if !matches!(self, UserIntent::TestOutline(_)) {
-                            self.append_program(out, backend, t);
-                            out.push(ArtifactKey::GeneratedTestDriver {
-                                package: pkg,
-                                target_kind: k,
-                            });
-                        }
-                        out.push(ArtifactKey::GeneratedTestMetadata {
-                            package: pkg,
-                            target_kind: k,
-                        });
-                    }
-                    if target_backend == TargetBackend::Js
-                        && !matches!(self, UserIntent::TestOutline(_))
-                    {
-                        out.push(ArtifactKey::NodeTestPackageConfig { package: pkg });
+                if should_skip_test_target(
+                    resolved,
+                    relations,
+                    target,
+                    target_backend,
+                    skipped_tests,
+                ) {
+                    return Ok(());
+                }
+                if !matches!(self, UserIntent::TestOutline(_)) {
+                    self.append_program(out, backend, target);
+                    out.push(ArtifactKey::GeneratedTestDriver {
+                        package,
+                        target_kind: kind,
+                    });
+                    if target_backend == TargetBackend::Js {
+                        out.push(ArtifactKey::NodeTestPackageConfig { package });
                     }
                 }
+                out.push(ArtifactKey::GeneratedTestMetadata {
+                    package,
+                    target_kind: kind,
+                });
             }
             UserIntent::Bundle {
                 module,
@@ -346,23 +319,27 @@ fn has_whitebox_decl(
 fn should_skip_test_target(
     resolved: &ResolvedProject,
     relations: &PackageRelations,
-    source_supports_backend: bool,
     target: BuildTarget,
     target_backend: TargetBackend,
     skipped_tests: &mut Vec<BuildTarget>,
 ) -> bool {
-    if !source_supports_backend
-        || target_supports_backend(resolved, relations, target, target_backend)
+    // Only test-specific imports can make a test skippable. If the source
+    // itself is incompatible, preserve the ordinary backend diagnostic.
+    if !matches!(
+        target.kind,
+        TargetKind::WhiteboxTest | TargetKind::BlackboxTest
+    ) || target_supports_backend(resolved, relations, target, target_backend)
+        || !target_supports_backend(
+            resolved,
+            relations,
+            target.package.build_target(TargetKind::Source),
+            target_backend,
+        )
     {
         return false;
     }
 
-    if matches!(
-        target.kind,
-        TargetKind::WhiteboxTest | TargetKind::BlackboxTest
-    ) {
-        skipped_tests.push(target);
-    }
+    skipped_tests.push(target);
     true
 }
 
