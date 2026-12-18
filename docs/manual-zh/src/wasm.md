@@ -23,8 +23,10 @@ MOON_WASM_NEW_ALLOCATOR=1 moon build --target wasm
 
 ## Release 优化和 WAT
 
-`moon build --target wasm --release` 会用 `moon-wasm-opt -O2 --skip-pass=inlining-optimizing`
+`moon build --target wasm --release` 会用
+`moon-wasm-opt -O2 --skip-pass=inlining-optimizing --skip-pass=coalesce-locals`
 优化链接后的模块。Moon 跳过 Binaryen 的内联优化，运行时仍可根据调用频率决定是否内联。
+Moon 还会跳过局部变量合并。对于有大量局部变量的函数，这能缩短构建时间，但可能增大模块体积。
 使用 release 配置运行程序、测试和基准测试时也会应用同样的设置。优化器会保留链接器写入的模块名，
 以及优化后仍然存在的函数的名称。
 对于显式指定 `-wide-arithmetic` 的构建，随工具链分发的优化器暂时无法读取这类指令，Moon 会直接使用链接结果。

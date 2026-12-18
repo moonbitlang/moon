@@ -19,7 +19,7 @@
 use super::*;
 
 #[test]
-fn release_wasm_skips_only_binaryen_inlining() {
+fn release_wasm_skips_binaryen_inlining_and_local_coalescing() {
     let dir = Fixture::readonly("wasm_module_name/versioned");
     for command in ["build", "test"] {
         let output = get_stdout(
@@ -37,7 +37,15 @@ fn release_wasm_skips_only_binaryen_inlining() {
                 .into_iter()
                 .filter(|arg| arg.starts_with("-O") || arg.starts_with("--skip-pass"))
                 .collect();
-            assert_eq!(flags, ["-O2", "--skip-pass=inlining-optimizing"], "{line}");
+            assert_eq!(
+                flags,
+                [
+                    "-O2",
+                    "--skip-pass=inlining-optimizing",
+                    "--skip-pass=coalesce-locals",
+                ],
+                "{line}"
+            );
         }
     }
 }
