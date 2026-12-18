@@ -497,6 +497,7 @@ fn build_package_executable(
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs)
+    .with_features(cmd.build_flags.feature_selection())
     .with_quiet_sync(!options.output.verbose);
     let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
     let discovery = moonbuild::prepare::sync_and_discover_project(
@@ -702,6 +703,7 @@ fn build_single_file_executable(
         cmd.build_flags.enable_coverage,
     )
     .with_jobs(cmd.build_flags.jobs)
+    .with_features(cmd.build_flags.feature_selection())
     .with_quiet_sync(!options.output.verbose)
     .with_dependency_source_cache(
         resolve_cache_root(CacheKind::DependencySources)

@@ -193,6 +193,16 @@ fn solve_one_package(
             if !import.supports_backend(builder.backend) {
                 continue;
             }
+            if builder
+                .modules
+                .import_is_disabled_optional_dependency(mid, import.get_path())
+            {
+                trace!(
+                    "Skipping import '{}' from disabled optional dependency",
+                    import.get_path()
+                );
+                continue;
+            }
             let resolved = resolve_import(builder, mid, pid, import)?;
             add_dep_edges_for_import(builder, pid, resolved, kind);
         }

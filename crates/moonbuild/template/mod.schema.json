@@ -21,6 +21,19 @@
         "null"
       ]
     },
+    "features": {
+      "description": "Cargo-style feature definitions declared in `moon.mod`.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
     "import": {
       "description": "third-party dependencies of the module",
       "type": [
@@ -166,6 +179,9 @@
         "path"
       ],
       "properties": {
+        "optional": {
+          "type": "boolean"
+        },
         "path": {
           "type": "string"
         },
@@ -178,6 +194,9 @@
     "SourceRegistryDependencyInfo": {
       "type": "object",
       "properties": {
+        "optional": {
+          "type": "boolean"
+        },
         "version": {
           "type": "string"
         }

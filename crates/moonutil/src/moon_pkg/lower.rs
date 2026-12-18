@@ -260,11 +260,19 @@ pub(crate) fn lower_declarations(
                             alias: item.alias.as_ref().map(|alias| alias.span.clone()),
                             import_all: item.star.clone(),
                         });
-                        if item.alias.is_none() && item.star.is_none() && allowed.is_none() {
+                        let optional = item.optional.is_some();
+                        if item.alias.is_none()
+                            && item.star.is_none()
+                            && allowed.is_none()
+                            && !optional
+                        {
                             return Value::String(item.path.inner);
                         }
                         let mut object = Map::new();
                         object.insert("path".into(), Value::String(item.path.inner));
+                        if optional {
+                            object.insert("optional".into(), Value::Bool(true));
+                        }
                         if let Some(alias) = item.alias {
                             object.insert("alias".into(), Value::String(alias.inner));
                         }

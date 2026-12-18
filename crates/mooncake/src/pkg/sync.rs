@@ -29,6 +29,7 @@ pub use moonutil::{
 };
 use moonutil::{
     manifest::read_module_desc_file_in_dir,
+    package_features::FeatureSelection,
     project::{PackageDirs, ProjectManifest},
     user_log::UserLog,
 };
@@ -40,7 +41,7 @@ use crate::{
 };
 
 /// Policy for module resolution and dependency source acquisition.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct SyncOptions {
     /// Require locally available dependency metadata and sources.
     pub frozen: bool,
@@ -49,6 +50,8 @@ pub struct SyncOptions {
     pub quiet: bool,
     /// Limit concurrent dependency acquisition jobs.
     pub jobs: Option<usize>,
+    /// Feature selection applied to root modules.
+    pub features: FeatureSelection,
 }
 
 /// Load root modules from the selected project and synchronize their dependencies
@@ -103,7 +106,7 @@ pub fn sync_roots(
     options: &SyncOptions,
     user_log: &UserLog,
 ) -> anyhow::Result<(ModuleDependencyGraph, DirSyncResult)> {
-    let module_graph = prepare_build_modules(roots)?;
+    let module_graph = prepare_build_modules(roots, &options.features)?;
 
     let registry = if options.frozen {
         registry::default_registry(user_log).for_frozen_dependencies()

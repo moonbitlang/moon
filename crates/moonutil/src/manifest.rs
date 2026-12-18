@@ -334,6 +334,7 @@ fn read_module_dsl_file(path: &Path, display_path: &Path) -> anyhow::Result<Moon
         ("source", false),
         ("supported_targets", false),
         ("preferred_target", false),
+        ("features", false),
     ]);
     let mut map = serde_json_lenient::Map::new();
     for (key, value) in dsl.iter() {
@@ -399,9 +400,25 @@ fn read_module_dsl_file(path: &Path, display_path: &Path) -> anyhow::Result<Moon
         for item in
             Vec::<Value>::deserialize(imports).context("`import` in moon.mod must be an array")?
         {
-            let spec = match item {
-                Value::String(spec) => spec,
-                Value::Object(_) => bail!("\"xxx\"@pkg is not supported in moon.mod"),
+            let (spec, optional) = match item {
+                Value::String(spec) => (spec, false),
+                Value::Object(mut fields) => {
+                    let path = fields
+                        .remove("path")
+                        .and_then(|value| value.as_str().map(str::to_owned))
+                        .context("`optional` imports in moon.mod must have a string `path`")?;
+                    let optional = fields
+                        .remove("optional")
+                        .map(|value| {
+                            bool::deserialize(value).context("`optional` must be a boolean")
+                        })
+                        .transpose()?
+                        .unwrap_or(false);
+                    if !fields.is_empty() {
+                        bail!("\"xxx\"@pkg is not supported in moon.mod");
+                    }
+                    (path, optional)
+                }
                 _ => bail!("module imports must be versioned dependency strings"),
             };
             let (name, version) = spec.rsplit_once('@')
@@ -409,20 +426,26 @@ fn read_module_dsl_file(path: &Path, display_path: &Path) -> anyhow::Result<Moon
                 .with_context(|| format!(
                     "moon.mod only supports versioned registry dependencies in `import`, found `{spec}`"
                 ))?;
-            if deps
-                .insert(
-                    name.to_owned(),
-                    SourceDependencyInfo::Simple(
-                        version.parse().map_err(ModuleValidationError::Version)?,
-                    ),
-                )
-                .is_some()
-            {
+            let version = version.parse().map_err(ModuleValidationError::Version)?;
+            let dependency = if optional {
+                SourceDependencyInfo::Registry(crate::dependency::SourceRegistryDependencyInfo {
+                    version: Some(version),
+                    optional: true,
+                })
+            } else {
+                SourceDependencyInfo::Simple(version)
+            };
+            if deps.insert(name.to_owned(), dependency).is_some() {
                 bail!("Duplicate dependency `{name}` found in moon.mod.");
             }
         }
     }
     validate_module_dsl_deps(Some(&deps))?;
+    let features: Option<IndexMap<String, Vec<String>>> = map
+        .remove("features")
+        .map(IndexMap::<String, Vec<String>>::deserialize)
+        .transpose()
+        .context("`features` in moon.mod must map feature names to string arrays")?;
 
     let mut options = ManifestOptions {
         fields: map,
@@ -465,6 +488,7 @@ fn read_module_dsl_file(path: &Path, display_path: &Path) -> anyhow::Result<Moon
         supported_targets: options.read("supported_targets", None)?,
         __moonbit_unstable_prebuild: options.read("--moonbit-unstable-prebuild", None)?,
         ext: Value::Object(options.fields),
+        features: features.unwrap_or_default(),
     };
     module.validated().map_err(anyhow::Error::new)
 }

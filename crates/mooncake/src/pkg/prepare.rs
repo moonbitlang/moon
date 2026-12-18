@@ -28,6 +28,7 @@ use anyhow::Context;
 use moonutil::{
     constants::MOONBITLANG_CORE,
     manifest::read_dependency_module_manifest,
+    package_features::FeatureSelection,
     resolution::{ModuleDependencyGraph, ModuleSource, ResolvedRootModules},
     toolchain,
 };
@@ -38,6 +39,7 @@ use crate::resolver::prepare_roots;
 /// Building core itself does not add the installed standard library.
 pub(super) fn prepare_build_modules(
     roots: ResolvedRootModules,
+    features: &FeatureSelection,
 ) -> anyhow::Result<ModuleDependencyGraph> {
     let includes_core = roots
         .iter()
@@ -52,6 +54,9 @@ pub(super) fn prepare_build_modules(
         inject_std(&mut module_graph)
             .context("Cannot inject the standard library `moonbitlang/core`")?;
     }
+    module_graph
+        .apply_feature_selection(features)
+        .context("Failed to resolve module features")?;
     Ok(module_graph)
 }
 

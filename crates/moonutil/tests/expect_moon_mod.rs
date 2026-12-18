@@ -540,6 +540,7 @@ fn module_json_exposes_rule_arrays() {
         preferred_target: None,
         supported_targets: None,
         __moonbit_unstable_prebuild: None,
+        features: None,
     };
 
     let actual = serde_json_lenient::to_string_pretty(&module_json).unwrap();

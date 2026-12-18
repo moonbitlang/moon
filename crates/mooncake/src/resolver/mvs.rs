@@ -29,6 +29,7 @@ use moonutil::{
     dependency::SourceDependencyInfo,
     manifest::MoonMod,
     module_name::ModuleName,
+    package_features::{FeatureSelection, ModuleFeatures, resolve_features},
     resolution::{DependencyEdge, ModuleDependencyGraph, ModuleSource, ModuleSourceKind},
     user_log::UserLog,
 };
@@ -231,6 +232,16 @@ async fn gather_requirements<R: Registry>(
     // Mark roots visited before traversal, and retain each visited manifest so
     // final graph construction uses the same metadata without further lookups.
     let mut loaded_modules = working_list.iter().cloned().collect::<HashMap<_, _>>();
+    let mut module_features = module_graph
+        .input_module_ids()
+        .iter()
+        .map(|&id| {
+            (
+                module_graph.module_source(id).clone(),
+                module_graph.module_features(id).clone(),
+            )
+        })
+        .collect::<HashMap<ModuleSource, ModuleFeatures>>();
     let mut registry_requests = HashMap::<ModuleSource, Vec<ModuleName>>::new();
     let mut read_failures = Vec::new();
     let reader = Rc::new(context.version_reader());
@@ -244,7 +255,11 @@ async fn gather_requirements<R: Registry>(
     loop {
         while let Some((source, module)) = working_list.pop() {
             tracing::debug!(module = %source, "visiting module dependencies");
+            let active_features = module_features.get(&source).cloned().unwrap_or_default();
             for (name, req) in &module.deps {
+                if req.is_optional() && !active_features.is_optional_dep_enabled(name) {
+                    continue;
+                }
                 let module_name = name.as_str().into();
                 let target = match locate_module_dependency(
                     req,
@@ -338,6 +353,13 @@ async fn gather_requirements<R: Registry>(
                 };
                 if let Entry::Vacant(entry) = loaded_modules.entry(ms.clone()) {
                     entry.insert(Arc::clone(&module));
+                    let features = resolve_features(
+                        &module.features,
+                        &module.deps,
+                        &FeatureSelection::default(),
+                    )
+                    .unwrap_or_default();
+                    module_features.insert(ms.clone(), features);
                     working_list.push((ms.clone(), module));
                 }
                 gathered_versions
@@ -362,6 +384,10 @@ async fn gather_requirements<R: Registry>(
                 let module = context.record_registry_module(source.name(), source.version(), info);
                 tracing::debug!(module = %source, "resolved registry dependency");
                 loaded_modules.insert(source.clone(), Arc::clone(&module));
+                let features =
+                    resolve_features(&module.features, &module.deps, &FeatureSelection::default())
+                        .unwrap_or_default();
+                module_features.insert(source.clone(), features);
                 // Expand this result before waiting for any slower sibling.
                 working_list.push((source, module));
             }
@@ -505,8 +531,12 @@ async fn mvs_resolve<R: Registry>(
         let pkg = module_source;
 
         let curr_id = *visited.get(&pkg).unwrap();
+        let active_optional_deps = module_graph.module_features(curr_id).optional_deps.clone();
 
         for (dep_name, req) in &module.deps {
+            if req.is_optional() && !active_optional_deps.contains(dep_name) {
+                continue;
+            }
             let dep_name = dep_name.parse().unwrap();
             // If any malformed name, it should be reported in the previous round
 
@@ -653,10 +683,12 @@ mod test {
     use std::{
         cell::{Cell, RefCell},
         collections::HashSet,
+        path::Path,
     };
 
     use expect_test::expect;
-    use moonutil::dependency::SourceLocalDependencyInfo;
+    use moonutil::dependency::{SourceLocalDependencyInfo, SourceRegistryDependencyInfo};
+    use moonutil::package_features::FeatureSelection;
     use moonutil::resolution::ModuleId;
     use moonutil::resolution::{DependencyEdge, ResolvedModule, ResolvedRootModules};
     use petgraph::dot::{Config, Dot};
@@ -706,6 +738,65 @@ mod test {
                 &UserLog::new(log::LevelFilter::Error),
             ),
         )
+    }
+
+    #[test]
+    fn optional_dependencies_follow_selected_features() {
+        let mut registry = MockRegistry::new();
+        registry.add_module_full("dep/optional", "0.1.0", []);
+        let optional = SourceDependencyInfo::Registry(SourceRegistryDependencyInfo {
+            version: Some("0.1.0".parse().unwrap()),
+            optional: true,
+        });
+
+        for (selection, expect_optional) in [
+            (
+                FeatureSelection {
+                    no_default_features: true,
+                    ..Default::default()
+                },
+                false,
+            ),
+            (FeatureSelection::default(), true),
+            (
+                FeatureSelection {
+                    features: vec!["extra".into()],
+                    no_default_features: true,
+                    all_features: false,
+                },
+                true,
+            ),
+        ] {
+            let mut root = create_mock_module("test/app", "0.1.0", []);
+            root.deps
+                .insert("dep/optional".to_owned(), optional.clone());
+            root.features = [
+                ("default".to_owned(), vec!["default-feature".to_owned()]),
+                (
+                    "default-feature".to_owned(),
+                    vec!["dep:dep/optional".to_owned()],
+                ),
+                ("extra".to_owned(), vec!["dep:dep/optional".to_owned()]),
+            ]
+            .into_iter()
+            .collect();
+            let source =
+                ModuleSource::from_local_module(&root, Path::new("/tmp/test/app")).unwrap();
+            let (roots, _) = ResolvedModule::only_one_module(source, Arc::new(root));
+            let mut graph = ModuleDependencyGraph::from_root_modules(roots);
+            graph.apply_feature_selection(&selection).unwrap();
+
+            let mut context = ModuleResolutionContext::new(&registry);
+            let mut resolver = MvsSolver;
+            assert!(resolve_silently(&mut resolver, &mut context, &mut graph));
+            assert_eq!(
+                graph
+                    .all_modules()
+                    .any(|source| source.name().to_string() == "dep/optional"),
+                expect_optional,
+                "selection: {selection:?}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -774,6 +865,7 @@ mod test {
                 supported_targets: None,
                 scripts: None,
                 __moonbit_unstable_prebuild: None,
+                features: {},
             }
         "#]]
         .assert_debug_eq(module_info);
@@ -996,6 +1088,7 @@ mod test {
             let req = SourceDependencyInfo::Local(SourceLocalDependencyInfo {
                 path: "../local".into(),
                 version: required.clone(),
+                optional: false,
             });
             // Location must not parse the manifest or infer its version from
             // the requirement. The reader sees the actual version afterward.

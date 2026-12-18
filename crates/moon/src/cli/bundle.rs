@@ -168,7 +168,8 @@ fn sync_and_discover_bundle_project(
         cmd.auto_sync_flags.frozen,
         cmd.build_flags.enable_coverage,
     )
-    .with_jobs(cmd.build_flags.jobs);
+    .with_jobs(cmd.build_flags.jobs)
+    .with_features(cmd.build_flags.feature_selection());
     let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
     let discovery = moonbuild::prepare::sync_and_discover_project(
         &preparation_config,

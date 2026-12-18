@@ -18,6 +18,7 @@
 
 use crate::dependency::SourceDependencyInfo;
 use crate::module_name::ModuleName;
+use crate::package_features::{FeatureError, validate_features};
 use crate::target::TargetBackend;
 use crate::{package::SupportedTargetsConfig, supported_targets::resolve_supported_targets};
 use indexmap::map::IndexMap;
@@ -60,6 +61,11 @@ pub struct MoonMod {
 
     pub scripts: Option<IndexMap<String, String>>,
     pub __moonbit_unstable_prebuild: Option<String>,
+
+    /// Cargo-style feature definitions. The `default` feature is enabled unless
+    /// the user passes `--no-default-features`.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub features: IndexMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -214,6 +220,11 @@ pub struct MoonModJSON {
     /// Since this is experimental, the API may change at any time without warning.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub __moonbit_unstable_prebuild: Option<String>,
+
+    /// Cargo-style feature definitions declared in `moon.mod`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<std::collections::HashMap<String, Vec<String>>>")]
+    pub features: Option<IndexMap<String, Vec<String>>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -234,6 +245,8 @@ pub enum ModuleValidationError {
     SupportedTargets(anyhow::Error),
     #[error("Duplicate rule name `{0}` found in module manifest.")]
     DuplicateRule(String),
+    #[error(transparent)]
+    Feature(#[from] FeatureError),
     #[error(
         "`{0}` is no longer supported in module manifests; use `.gitignore` or `.moonignore` to control packaged files. `.moonignore` overrides `.gitignore` in the same directory."
     )]
@@ -270,6 +283,7 @@ impl MoonMod {
                 return Err(ModuleValidationError::DuplicateRule(rule.name.clone()));
             }
         }
+        validate_features(&self.features, &self.deps)?;
         Ok(Self {
             source: self
                 .source
@@ -307,6 +321,7 @@ impl TryFrom<MoonModJSON> for MoonMod {
                 .map_err(ModuleValidationError::PreferredTarget)?,
             supported_targets: j.supported_targets,
             __moonbit_unstable_prebuild: j.__moonbit_unstable_prebuild,
+            features: j.features.unwrap_or_default(),
         }
         .validated()
     }
@@ -338,6 +353,7 @@ pub fn convert_module_to_mod_json(m: MoonMod) -> MoonModJSON {
         supported_targets: m.supported_targets,
 
         __moonbit_unstable_prebuild: m.__moonbit_unstable_prebuild,
+        features: (!m.features.is_empty()).then_some(m.features),
     }
 }
 

@@ -22,6 +22,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use moonutil::package::{PackageKind, RegexBackend};
+use moonutil::package_features::ModuleFeatures;
 
 use crate::BuildConfiguration;
 use crate::build_lower::compiler::{
@@ -52,6 +53,8 @@ pub(crate) struct BuildCommonInput<'a> {
     pub configuration: BuildConfiguration,
     /// Target kind (source/test/etc.)
     pub target_kind: TargetKind,
+    /// Active Cargo-style features of the package's module.
+    pub features: &'a ModuleFeatures,
 }
 
 impl<'a> BuildCommonInput<'a> {
@@ -66,6 +69,7 @@ impl<'a> BuildCommonInput<'a> {
         all_pkgs_json_path: PathBuf,
         configuration: BuildConfiguration,
         target_kind: TargetKind,
+        features: &'a ModuleFeatures,
     ) -> Self {
         Self {
             mbt_sources,
@@ -76,6 +80,7 @@ impl<'a> BuildCommonInput<'a> {
             all_pkgs_json_path,
             configuration,
             target_kind,
+            features,
         }
     }
 
@@ -135,6 +140,9 @@ impl<'a> BuildCommonInput<'a> {
                 "platform="
             };
             args.extend(["-cfg".to_owned(), cfg.to_owned()]);
+        }
+        for feature in &self.features.enabled {
+            args.extend(["-cfg".to_owned(), format!("feature={feature}")]);
         }
     }
 

@@ -68,7 +68,7 @@ fn expression<'a>() -> impl Rule<'a, Located<Expr>> {
             select! { T::String(s) => Expr::String(s), T::Int(n) => Expr::Integer(n),
             T::True => Expr::Bool(true), T::False => Expr::Bool(false) },
             list(T::LBracket, expr.clone(), T::RBracket).map(Expr::Array),
-            list(T::LBrace, field(string(), expr), T::RBrace).map(Expr::Object),
+            list(T::LBrace, field(ident().or(string()), expr), T::RBrace).map(Expr::Object),
         ))
         .spanned()
     })
@@ -111,14 +111,22 @@ struct ImportBody {
 }
 
 fn import_body<'a>() -> impl Rule<'a, ImportBody> {
+    let optional = select! { T::Ident(name) if name == "optional" => name }
+        .to_span()
+        .or_not();
     let alias = just(T::As)
         .or_not()
         .ignore_then(select! { T::PackageName(alias) => alias }.spanned());
-    let item = string()
-        .spanned()
+    let item = optional
+        .then(string().spanned())
         .then(alias.or_not())
         .then(just(T::Star).to_span().or_not())
-        .map(|((path, alias), star)| ImportItem { path, alias, star })
+        .map(|(((optional, path), alias), star)| ImportItem {
+            optional,
+            path,
+            alias,
+            star,
+        })
         .spanned();
     let items = list(T::LBrace, item, T::RBrace);
     let kind = select! { T::String(s) if matches!(s.as_str(), "test" | "wbtest") => s }.spanned();

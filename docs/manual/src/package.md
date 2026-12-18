@@ -190,3 +190,49 @@ A `.mbl` or `.mby` file directly in a package directory must appear in a custom
 rule's declared inputs or outputs (legacy `pre-build` entries also work).
 Otherwise Moon reports a migration error. Include generated `.mbt` files when
 publishing: dependency consumers do not run package prebuild rules.
+
+## Module features and optional dependencies
+
+Modules can declare Cargo-style features in `moon.mod` and mark dependencies as
+optional in `import`:
+
+```moonbit
+name = "example/app"
+version = "0.1.0"
+
+import {
+  "moonbitlang/core@0.1.0",
+  optional "alice/json@1.2.0",
+  optional "alice/http@0.3.0",
+}
+
+features = {
+  default: ["json"],
+  json: ["dep:alice/json"],
+  http: ["dep:alice/http"],
+  all: ["json", "http"],
+}
+```
+
+Features are enabled by the `default` feature unless default features are
+disabled. Every optional dependency not referenced with `dep:` also exposes an
+implicit feature with the same name, so it can be enabled directly with
+`--features alice/json` (or its declared feature). `dep:<name>` may only refer
+to an optional dependency; other feature references must name a declared or
+implicit feature. Invalid declarations are rejected while loading the module
+manifest.
+
+Select features from the command line on build-like commands:
+
+```sh
+moon build --features json,http
+moon build --features http --no-default-features
+moon build --all-features
+```
+
+`--features` accepts comma-separated names and may be repeated. Enabled features
+are passed to the compiler as `-cfg 'feature=<name>'`, usable with source-level
+`#cfg(feature = "...")`. Imports of disabled optional dependencies are skipped,
+so the build does not resolve, download, or depend on those modules. Their
+declarations are still validated, and enabled optional dependencies must resolve
+like regular dependencies.

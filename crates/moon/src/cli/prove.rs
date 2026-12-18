@@ -166,7 +166,8 @@ pub(super) fn run_prove(
         cmd.auto_sync_flags.frozen,
         build_flags.enable_coverage,
     )
-    .with_jobs(build_flags.jobs);
+    .with_jobs(build_flags.jobs)
+    .with_features(build_flags.feature_selection());
     let diagnostics = ManifestDiagnostics::rendered(output, Some(&build_flags));
     let discovery = moonbuild::prepare::sync_and_discover_project(
         &preparation_config,
