@@ -365,9 +365,18 @@ Filtering is handled by `TestFilter` (`runtest/filter.rs`). It stores allowed
   only be used together with exactly one `--package`. Alternatively, supplying a
   positional `PATH` (e.g. `moon test src/foo/test.mbt`) activates the same logic—`PATH`
   is resolved, mapped to its owning package, and treated like `--package PKG --file PATH`.
-- Files with inline tests may map to multiple build targets (inline tests plus doc tests).
-  `TestFilter::add_autodetermine_target` inspects the file type to decide whether to
-  request inline, whitebox, or blackbox targets.
+- Before planning, `TestFilter::add_autodetermine_target` maps a file to the test
+  targets that can contain its tests. A `_wbtest.mbt` file selects whitebox tests,
+  and a `_test.mbt` file selects blackbox tests. A regular source file selects
+  both inline tests and blackbox doctests unless `--index` or `--doc-index`
+  narrows the selection to one of them. Multiple paths select the union of
+  their targets.
+- `moon test` and `moon bench` request only those targets. Each target keeps
+  the same sources, metadata, driver and output paths as a full package build,
+  so switching between selections can reuse n2's build records. Test discovery
+  runs in the same build graph. Only the runner filters individual cases.
+  A compilation error confined to an unselected test target no longer blocks
+  the selected tests. Package resolution and required dependencies still apply.
 
 ### Individual test indices
 

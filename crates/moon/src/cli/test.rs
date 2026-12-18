@@ -39,7 +39,7 @@ use moonbuild_rupes_recta::BuildConfiguration;
 use moonbuild_rupes_recta::RunMode;
 use moonbuild_rupes_recta::build_plan::InputDirective;
 use moonbuild_rupes_recta::intent::UserIntent;
-use moonbuild_rupes_recta::model::{PackageId, TargetKind};
+use moonbuild_rupes_recta::model::{BuildTarget, PackageId, TargetKind};
 use mooncake::cli::AutoSyncFlags;
 use moonutil::command_output::CommandOutput;
 use moonutil::project::{PackageDirs, ProjectProbe};
@@ -155,7 +155,7 @@ impl ResolvedTestSelection {
             ResolvedTestSelection::Workspace { packages } => Ok(packages
                 .iter()
                 .copied()
-                .map(|package| cmd.package_intent(package))
+                .flat_map(|package| cmd.package_intents(package))
                 .collect::<Vec<_>>()
                 .into()),
             ResolvedTestSelection::Packages { .. } | ResolvedTestSelection::Paths { .. } => {
@@ -192,7 +192,7 @@ impl ResolvedTestSelection {
                     ResolvedTestSelection::Paths { .. } => InputDirective::default(),
                     ResolvedTestSelection::Workspace { .. } => unreachable!(),
                 };
-                Ok((test_intents_from_filter(filter, cmd), directive).into())
+                Ok((cmd.filtered_intents(filter), directive).into())
             }
         }
     }
@@ -644,7 +644,7 @@ fn run_test_in_single_file_rr(
                 value_tracing: trace_pkg,
                 ..Default::default()
             };
-            let intent = (vec![test_cmd.package_intent(pkg)], directive).into();
+            let intent = (test_cmd.filtered_intents(&filter), directive).into();
             let (build_meta, build_graph) = session.plan(
                 compile_config,
                 intent,
@@ -744,12 +744,33 @@ impl<'a> From<&'a BenchSubcommand> for TestLikeSubcommand<'a> {
 }
 
 impl TestLikeSubcommand<'_> {
-    fn package_intent(&self, package: PackageId) -> UserIntent {
+    fn target_intent(&self, target: BuildTarget) -> UserIntent {
         if self.outline {
-            UserIntent::TestOutline(package)
+            UserIntent::TestOutline(target)
+        } else if self.run_mode == RunMode::Bench {
+            UserIntent::Bench(target)
         } else {
-            UserIntent::Test(package)
+            UserIntent::Test(target)
         }
+    }
+
+    fn package_intents(&self, package: PackageId) -> impl Iterator<Item = UserIntent> {
+        TargetKind::all_tests()
+            .iter()
+            .map(move |&kind| self.target_intent(package.build_target(kind)))
+    }
+
+    fn filtered_intents(&self, filter: &TestFilter) -> Vec<UserIntent> {
+        // Select whole targets before planning. Files and indices within a
+        // target only affect execution, so its driver and build inputs stay stable.
+        let Some(packages) = &filter.filter else {
+            return vec![];
+        };
+        packages
+            .0
+            .keys()
+            .map(|&target| self.target_intent(target))
+            .collect()
     }
 }
 
@@ -1495,33 +1516,16 @@ fn calc_user_intent_from_packages(
             user_log,
         )?
     } else {
-        // No filter: emit one intent per package (Test/Bench)
         let intents: Vec<_> = backend_affected_packages
             .iter()
             .copied()
-            .map(|package| cmd.package_intent(package))
+            .flat_map(|package| cmd.package_intents(package))
             .collect();
         debug!(intent_count = intents.len(), "generated default intents");
         return Ok(intents.into());
     };
 
-    // Generate intents for the filtered packages
-    let intents = if let Some(filt) = out_filter.filter.as_ref() {
-        use std::collections::HashSet;
-        let mut pkgs = HashSet::new();
-        for (target, _) in &filt.0 {
-            pkgs.insert(target.package);
-        }
-        trace!(
-            package_count = pkgs.len(),
-            "building intents from filtered targets"
-        );
-        pkgs.into_iter()
-            .map(|package| cmd.package_intent(package))
-            .collect::<Vec<_>>()
-    } else {
-        vec![]
-    };
+    let intents = cmd.filtered_intents(out_filter);
     debug!(intent_count = intents.len(), "calculated user intent");
     Ok((intents, directive).into())
 }
@@ -1575,23 +1579,6 @@ fn package_names(
     packages
         .iter()
         .map(|id| discovered.pkg_dirs.get_package(*id).fqn.to_string())
-        .collect()
-}
-
-fn test_intents_from_filter(filter: &TestFilter, cmd: &TestLikeSubcommand<'_>) -> Vec<UserIntent> {
-    let Some(filt) = filter.filter.as_ref() else {
-        return vec![];
-    };
-
-    let mut packages = Vec::new();
-    for (target, _) in &filt.0 {
-        if !packages.contains(&target.package) {
-            packages.push(target.package);
-        }
-    }
-    packages
-        .into_iter()
-        .map(|package| cmd.package_intent(package))
         .collect()
 }
 

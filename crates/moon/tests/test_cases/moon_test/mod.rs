@@ -423,68 +423,37 @@ Warning: no test entry found.
 }
 
 #[test]
-#[ignore]
-fn test_generate_test_driver_incremental() {
+fn file_and_package_selection_share_incremental_test_builds() {
     let dir = Fixture::copied("moon_test/hello_lib");
 
-    get_stdout(&dir, ["test", "--package", "moonbitlang/hello/lib"]);
-    let driver_file =
-        dir.join("_build/wasm-gc/debug/test/lib/__generated_driver_for_internal_test.mbt");
-    assert!(driver_file.exists());
+    // The task trace tells us whether n2 rebuilt anything, even on coarse clocks.
+    let did_work = |path: &str| {
+        moon_cmd(&dir)
+            .args([
+                "test",
+                path,
+                "--target",
+                "wasm-gc",
+                "--build-only",
+                "--trace",
+            ])
+            .assert()
+            .success();
+        let trace = std::fs::read(dir.join("trace.json")).unwrap();
+        let events: Vec<serde_json::Value> = serde_json::from_slice(&trace).unwrap();
+        events
+            .iter()
+            .any(|event| event["name"] == "n2.task" && event["ph"] == "B")
+    };
 
-    let time_1 = driver_file.metadata().unwrap().modified().unwrap();
+    assert!(did_work("lib"));
+    assert!(!did_work("lib/hello_wbtest.mbt"));
+    assert!(!did_work("lib"));
 
-    get_stdout(
-        &dir,
-        [
-            "test",
-            "--package",
-            "moonbitlang/hello/lib",
-            "--file",
-            "hello_wbtest.mbt",
-        ],
-    );
-    let time_2 = driver_file.metadata().unwrap().modified().unwrap();
-
-    assert!(time_1 == time_2);
-
-    get_stdout(
-        &dir,
-        [
-            "test",
-            "--package",
-            "moonbitlang/hello/lib",
-            "--file",
-            "hello_wbtest.mbt",
-            "--index",
-            "0",
-        ],
-    );
-    let time_3 = driver_file.metadata().unwrap().modified().unwrap();
-
-    assert!(time_2 == time_3);
-
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(dir.join("lib/hello.mbt"))
-        .unwrap();
-    file.write_all(b"\n").unwrap();
-
-    get_stdout(
-        &dir,
-        [
-            "test",
-            "--package",
-            "moonbitlang/hello/lib",
-            "--file",
-            "hello_wbtest.mbt",
-            "--index",
-            "0",
-        ],
-    );
-    let time_4 = driver_file.metadata().unwrap().modified().unwrap();
-
-    assert!(time_3 != time_4);
+    // A new blackbox test only affects the next build that selects that target.
+    std::fs::write(dir.join("lib/added_test.mbt"), "test { assert_eq(1, 1) }\n").unwrap();
+    assert!(!did_work("lib/hello_wbtest.mbt"));
+    assert!(did_work("lib"));
 }
 
 #[test]
