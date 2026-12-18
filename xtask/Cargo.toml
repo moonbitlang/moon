@@ -28,4 +28,3 @@ rust-version.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-dunce.workspace = true

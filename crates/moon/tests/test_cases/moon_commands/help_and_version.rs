@@ -46,7 +46,7 @@ fn test_moon_help() {
               coverage               Code coverage utilities
               generate-build-matrix  Generate build matrix for benchmarking (legacy feature)
               upgrade                Upgrade toolchains
-              shell-completion       Generate shell completion for bash/elvish/fish/pwsh/zsh to stdout
+              shell-completion       Print a shell completion script to stdout
               version                Print version information and exit
               help                   Print this message or the help of the given subcommand(s)
 
@@ -64,6 +64,22 @@ fn test_moon_help() {
               -Z, --unstable-feature <UNSTABLE_FEATURE>  Enable a comma-separated list of unstable features (must appear before the subcommand) [env: MOON_UNSTABLE=]
         "#]],
     );
+}
+
+#[test]
+fn test_shell_completion_defaults_to_powershell_for_pwsh() {
+    let dir = TestDir::new_empty();
+    moon_cmd(&dir)
+        .env("SHELL", "/usr/bin/pwsh")
+        .args(["shell-completion", "--help"])
+        .assert()
+        .success()
+        .stdout_eq(snapbox::str![[r#"
+...
+[..]--shell <SHELL>[..][default: powershell][..]
+...
+"#]])
+        .stderr_eq("");
 }
 
 #[test]

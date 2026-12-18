@@ -22,36 +22,21 @@ use clap::{Arg, Command, CommandFactory};
 use clap_complete::{Shell, generate};
 use std::io::{self, Write};
 
-/// Generate shell completion for bash/elvish/fish/pwsh/zsh to stdout
+/// Print a shell completion script to stdout
 #[derive(Debug, clap::Parser)]
 #[clap(after_help = r#"
 Discussion:
-    Enable tab completion for Bash, Elvish, Fish, Zsh, or PowerShell
-    The script is output on `stdout`, allowing one to re-direct the
-    output to the file of their choosing. Where you place the file
-    will depend on which shell, and which operating system you are
-    using. Your particular configuration may also determine where
-    these scripts need to be placed.
-
-    The completion scripts won't update itself, so you may need to
-    periodically run this command to get the latest completions.
-    Or you may put `eval "$(moon shell-completion --shell <SHELL>)"`
-    in your shell's rc file to always load newest completions on startup.
-    Although it's considered not as efficient as having the completions
-    script installed.
-
-    Here are some common set ups for the three supported shells under
-    Unix and similar operating systems (such as GNU/Linux).
+    Follow the instructions for your shell to enable tab completion.
+    After upgrading Moon, regenerate the script to pick up new commands
+    and options.
 
     Bash:
 
-    Completion files are commonly stored in `/etc/bash_completion.d/` for
-    system-wide commands, but can be stored in
-    `~/.local/share/bash-completion/completions` for user-specific commands.
-    Run the command:
+    With `bash-completion` enabled, save the script in your user
+    completions directory.
 
         $ mkdir -p ~/.local/share/bash-completion/completions
-        $ moon shell-completion --shell bash >> ~/.local/share/bash-completion/completions/moon
+        $ moon shell-completion --shell bash > ~/.local/share/bash-completion/completions/moon
 
     This installs the completion script. You may have to log out and
     log back in to your shell session for the changes to take effect.
@@ -77,19 +62,15 @@ Discussion:
 
     Elvish:
 
-    Elvish completions are commonly stored in a single `completers` module.
-    A typical module search path is `~/.config/elvish/lib`, and
-    running the command:
+    Append the script to the shared `completers` module. Use `>>` to
+    preserve completions for other commands.
 
+        $ mkdir -p ~/.config/elvish/lib
         $ moon shell-completion --shell elvish >> ~/.config/elvish/lib/completers.elv
-    
-    will install the completions script. Note that use `>>` (append) 
-    instead of `>` (overwrite) to prevent overwriting the existing completions 
-    for other commands. Then prepend your rc.elv with:
 
-        `use completers`
-    
-    to load the `completers` module and enable completions.
+    Add the following line to `~/.config/elvish/rc.elv` to load the module.
+
+        use completers
 
     Zsh:
 
@@ -131,28 +112,23 @@ Discussion:
 
     PowerShell:
 
-    The powershell completion scripts require PowerShell v5.0+ (which
-    comes with Windows 10, but can be downloaded separately for windows 7
-    or 8.1).
+    In PowerShell 5.0 or later, create your profile if needed and save
+    the completion script in a separate file next to it. The script's
+    `using namespace` statements must come before other statements.
 
-    First, check if a profile has already been set
+        if (-not (Test-Path -LiteralPath $PROFILE)) {
+            New-Item -ItemType File -Path $PROFILE -Force | Out-Null
+        }
+        moon shell-completion --shell powershell |
+            Set-Content -LiteralPath "${PROFILE}.moon.ps1" -Encoding UTF8
 
-        PS C:\> Test-Path $profile
+    Add the following line to the file at `$PROFILE` once, including
+    the leading dot and space.
 
-    If the above command returns `False` run the following
+        . "${PROFILE}.moon.ps1"
 
-        PS C:\> New-Item -path $profile -type file -force
-
-    Now open the file provided by `$profile` (if you used the
-    `New-Item` command it will be
-    `${env:USERPROFILE}\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1`
-
-    Next, we either save the completions file into our profile, or
-    into a separate file and source it inside our profile. To save the
-    completions into our profile simply use
-
-        PS C:\> moon shell-completion --shell powershell >>
-        ${env:USERPROFILE}\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1
+    Restart PowerShell to enable completion. To update the script,
+    rerun the `moon shell-completion` pipeline above.
 
     This discussion is taken from `rustup completions` command with some changes.
 "#)]

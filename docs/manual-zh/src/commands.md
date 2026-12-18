@@ -88,7 +88,7 @@ The build system and package manager for MoonBit.
 * `coverage` — Code coverage utilities
 * `generate-build-matrix` — Generate build matrix for benchmarking (legacy feature)
 * `upgrade` — Upgrade toolchains
-* `shell-completion` — Generate shell completion for bash/elvish/fish/pwsh/zsh to stdout
+* `shell-completion` — Print a shell completion script to stdout
 * `version` — Print version information and exit
 
 ###### **Options:**
@@ -938,7 +938,7 @@ Upgrade toolchains
 
 ## `moon shell-completion`
 
-Generate shell completion for bash/elvish/fish/pwsh/zsh to stdout
+Print a shell completion script to stdout
 
 **Usage:** `moon shell-completion [OPTIONS]`
 
