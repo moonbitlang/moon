@@ -17,6 +17,7 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use moonutil::toolchain;
@@ -34,11 +35,15 @@ pub(super) struct NewSubcommand {
     pub args: Vec<OsString>,
 }
 
+pub(super) fn generator_path() -> PathBuf {
+    toolchain::bin().join("moon_new.wasm")
+}
+
 pub(super) fn run_new(cli: &UniversalFlags, cmd: NewSubcommand) -> anyhow::Result<ProcessAction> {
     if cli.dry_run {
         bail!("dry-run is not supported for new")
     }
-    let generator = toolchain::bin().join("moon_new.wasm");
+    let generator = generator_path();
     if !generator
         .try_exists()
         .with_context(|| format!("failed to locate {}", generator.display()))?

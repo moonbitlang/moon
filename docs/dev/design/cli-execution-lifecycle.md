@@ -102,6 +102,11 @@ parent flags and non-`test` subcommands belong to `moon-cram`.
 Moon options such as `-C` go before `new`. An SDK missing the generator
 produces an error asking the user to update it.
 
+When generating a shell completion script, Moon queries this same generator
+with `--completion-spec` and uses its reported options and value hints for
+`new`. SDKs without a usable description retain basic completion. The
+generated script runs without consulting the generator at completion time.
+
 `testcli` always delegates, even with no arguments. It executes
 `moonrun <toolchain>/bin/mooncram.wasm -- <args>`, preserving argument order,
 empty arguments, non-UTF-8 OS strings, and literal `--` arguments. The wasm path
