@@ -1,32 +1,17 @@
 # Shell completion
 
 Discussion:
-Enable tab completion for Bash, Elvish, Fish, Zsh, or PowerShell
-The script is output on `stdout`, allowing one to re-direct the
-output to the file of their choosing. Where you place the file
-will depend on which shell, and which operating system you are
-using. Your particular configuration may also determine where
-these scripts need to be placed.
-
-The completion scripts won't update itself, so you may need to
-periodically run this command to get the latest completions.
-Or you may put `eval "$(moon shell-completion --shell <SHELL>)"`
-in your shell's rc file to always load newest completions on startup.
-Although it's considered not as efficient as having the completions
-script installed.
-
-Here are some common set ups for the three supported shells under
-Unix and similar operating systems (such as GNU/Linux).
+Follow the instructions for your shell to enable tab completion.
+After upgrading Moon, regenerate the script to pick up new commands
+and options.
 
 Bash:
 
-Completion files are commonly stored in `/etc/bash_completion.d/` for
-system-wide commands, but can be stored in
-`~/.local/share/bash-completion/completions` for user-specific commands.
-Run the command:
+With `bash-completion` enabled, save the script in your user
+completions directory.
 
     $ mkdir -p ~/.local/share/bash-completion/completions
-    $ moon shell-completion --shell bash >> ~/.local/share/bash-completion/completions/moon
+    $ moon shell-completion --shell bash > ~/.local/share/bash-completion/completions/moon
 
 This installs the completion script. You may have to log out and
 log back in to your shell session for the changes to take effect.
@@ -52,19 +37,15 @@ log back in to your shell session for the changes to take effect.
 
 Elvish:
 
-Elvish completions are commonly stored in a single `completers` module.
-A typical module search path is `~/.config/elvish/lib`, and
-running the command:
+Append the script to the shared `completers` module. Use `>>` to
+preserve completions for other commands.
 
+    $ mkdir -p ~/.config/elvish/lib
     $ moon shell-completion --shell elvish >> ~/.config/elvish/lib/completers.elv
 
-will install the completions script. Note that use `>>` (append) 
-instead of `>` (overwrite) to prevent overwriting the existing completions 
-for other commands. Then prepend your rc.elv with:
+Add the following line to `~/.config/elvish/rc.elv` to load the module.
 
-    `use completers`
-
-to load the `completers` module and enable completions.
+    use completers
 
 Zsh:
 

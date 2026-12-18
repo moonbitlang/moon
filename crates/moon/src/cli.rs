@@ -321,18 +321,15 @@ fn gen_docs_for_moon_help_page() {
         std::path::PathBuf::from(&manifest_dir).join("../../docs/manual/src/shell-completion.md");
     expect_test::expect_file!(guide_path)
         .assert_eq(&format!("# Shell completion\n\n{}\n", guide.trim()));
-    *completion = completion.clone().after_help(
-        "For installation instructions, see <https://github.com/moonbitlang/moon/blob/main/docs/manual/src/shell-completion.md>.",
-    );
+    // The manual should not depend on the shell used to generate it.
+    *completion = completion
+        .clone()
+        .mut_arg("shell", |arg| arg.default_value("<your shell>"))
+        .after_help(
+            "For installation instructions, see <https://github.com/moonbitlang/moon/blob/main/docs/manual/src/shell-completion.md>.",
+        );
 
     let markdown = clap_markdown::help_markdown_command(&command);
-    let markdown = markdown.replace("Default value: `zsh`", "Default value: `<your shell>`");
-    let markdown = markdown.replace("Default value: `bash`", "Default value: `<your shell>`");
-    let markdown = markdown.replace("Default value: `fish`", "Default value: `<your shell>`");
-    let markdown = markdown.replace(
-        "Default value: `powershell`",
-        "Default value: `<your shell>`",
-    );
     let markdown = markdown.trim_end_matches('\n');
     let file_path =
         std::path::PathBuf::from(&manifest_dir).join("../../docs/manual-zh/src/commands.md");
