@@ -241,7 +241,11 @@ fn plan_bundle_rr_from_resolved(
     } else {
         WarningCondition::Allow
     };
-    let intent = bundle_user_intent(&resolved_project);
+    // The installed standard library uses release artifacts for every consumer.
+    let wasm_objects = compile_config.backend().supports_prebuilt_wasm_objects()
+        && configuration.profile == moonutil::cond_expr::OptLevel::Release
+        && !compile_config.enable_coverage;
+    let intent = bundle_user_intent(&resolved_project, wasm_objects);
     session.plan(
         compile_config,
         intent,
@@ -251,11 +255,17 @@ fn plan_bundle_rr_from_resolved(
     )
 }
 
-fn bundle_user_intent(discovered: &moonbuild_rupes_recta::DiscoveredProject) -> BuildRequest {
+fn bundle_user_intent(
+    discovered: &moonbuild_rupes_recta::DiscoveredProject,
+    wasm_objects: bool,
+) -> BuildRequest {
     discovered
         .local_modules()
         .iter()
-        .map(|&module| UserIntent::Bundle(module))
+        .map(|&module| UserIntent::Bundle {
+            module,
+            wasm_objects,
+        })
         .collect::<Vec<_>>()
         .into()
 }

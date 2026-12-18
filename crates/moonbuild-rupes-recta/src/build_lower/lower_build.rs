@@ -46,7 +46,7 @@ use crate::{
     },
     build_plan::{
         ArtifactKey, BuildCStubsInfo, BuildRuntimeInfo, BuildTargetInfo, ForeignLibraryInfo,
-        LinkCoreInfo, MakeExecutableInfo, PackageNativeConfig, WasmLinkInfo,
+        LinkCoreInfo, MakeExecutableInfo, PackageNativeConfig, WasmLibraryInput, WasmLinkInfo,
     },
     discover::DiscoveredPackage,
     model::{BackendConfig, BuildTarget, NativeBackendMode, PackageId, TargetKind, WasmObject},
@@ -657,13 +657,18 @@ impl<'a> LoweringContext<'a> {
         target: BuildTarget,
         info: &WasmLinkInfo,
     ) -> Result<BuildCommand, LoweringError> {
+        let mut extra_inputs = Vec::new();
         let mut objects = info
             .library_objects
             .iter()
-            .map(|&object| {
-                artifacts.single_dependency_path_matching(|artifact| {
-                    matches!(artifact, ArtifactKey::WasmLibraryObject { package } if *package == object)
-                })
+            .map(|object| match object {
+                WasmLibraryInput::Built(object) => artifacts.single_dependency_path_matching(|artifact| {
+                    matches!(artifact, ArtifactKey::WasmLibraryObject { package } if package == object)
+                }),
+                WasmLibraryInput::Prebuilt(path) => {
+                    extra_inputs.push(path.clone());
+                    path.clone()
+                }
             })
             .collect::<Vec<_>>();
         objects.push(artifacts.single_dependency_path_matching(|artifact| {
@@ -685,7 +690,7 @@ impl<'a> LoweringContext<'a> {
         let commandline = moonc_command::lower(cmd.build_command(&*BINARIES.moonc), &out_file)?;
 
         Ok(BuildCommand {
-            extra_inputs: Vec::new(),
+            extra_inputs,
             commandline,
         })
     }

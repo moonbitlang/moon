@@ -316,6 +316,21 @@ pub fn core_package_core_in(
     )
 }
 
+/// The Wasm library object shipped alongside the package's release Core IR.
+pub fn core_package_wasm_object_in(
+    core_root: &Path,
+    package_path: &str,
+    package_last_segment: &str,
+) -> PathBuf {
+    core_package_artifact_in(
+        core_root,
+        TargetBackend::Wasm,
+        package_path,
+        package_last_segment,
+        "o",
+    )
+}
+
 fn core_package_artifact_in(
     core_root: &Path,
     backend: TargetBackend,

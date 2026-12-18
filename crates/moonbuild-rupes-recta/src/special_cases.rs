@@ -31,6 +31,16 @@ pub(crate) mod self_coverage;
 
 pub(crate) const CORE_MODULE_TUPLE: (&str, &str) = ("moonbitlang", "core");
 
+/// The bundle producer and consumers must agree on which objects ship
+/// together. Executables, foreign libraries and virtual packages are excluded.
+pub(crate) fn bundles_wasm_object(pkg: &crate::discover::DiscoveredPackage) -> bool {
+    *pkg.fqn.module().name() == CORE_MODULE_TUPLE
+        && !pkg.raw.is_main
+        && !pkg.raw.force_link
+        && !pkg.is_virtual()
+        && !pkg.is_virtual_impl()
+}
+
 /// Core packages require importing `prelude` in test imports, or the test will
 /// not be able to run.
 pub(crate) fn add_prelude_as_import_for_core(mut pkg_json: MoonPkg) -> MoonPkg {

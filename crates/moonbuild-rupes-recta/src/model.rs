@@ -159,6 +159,21 @@ impl NativeBackendMode {
 }
 
 impl BackendConfig {
+    /// Whether the Wasm settings match the objects distributed in the core bundle.
+    /// The executable's link mode must not change what an installer bundles.
+    pub fn supports_prebuilt_wasm_objects(&self) -> bool {
+        matches!(
+            self,
+            Self::Wasm {
+                use_wat: false,
+                wasi_link: true,
+                new_allocator: false,
+                collect_ref_cycle: false,
+                ..
+            }
+        )
+    }
+
     pub fn target_backend(&self) -> TargetBackend {
         match self {
             Self::Wasm { .. } => TargetBackend::Wasm,

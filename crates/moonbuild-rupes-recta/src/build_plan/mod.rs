@@ -467,8 +467,15 @@ pub struct WasmLinkInfo {
     /// The packages whose library objects are linked, in dependency order:
     /// the standard library's, then the program's. The linker initializes
     /// them in this order.
-    pub(crate) library_objects: Vec<PackageId>,
+    pub(crate) library_objects: Vec<WasmLibraryInput>,
     pub(crate) wasm_memory: Option<Box<WasmMemory>>,
+}
+
+/// Planning keeps the link order independent of where each object comes from.
+#[derive(Debug)]
+pub(crate) enum WasmLibraryInput {
+    Built(PackageId),
+    Prebuilt(PathBuf),
 }
 
 #[derive(Debug)]

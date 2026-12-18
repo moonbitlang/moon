@@ -289,7 +289,7 @@ program package they are already among its dependencies through `prelude`.
   `{package_dir}/__moonbit_link_core__/{artifact}.o`. It carries the program's
   exports and the test driver's entry points.
 - `BuildWasmObject(WasmObject::Library(PackageId))` writes the library object
-  of every other package the executable links, the `WasmLibraryObject`
+  of each locally compiled dependency, the `WasmLibraryObject`
   artifact, to `{package_dir}/{package}.o`, with `link-core -pkg-type
   library`. The object compiles its package's source target alone, so every
   executable using the package shares it; it does not read the package's link
@@ -305,6 +305,12 @@ program package they are already among its dependencies through `prelude`.
   get the same `-wasi`, allocator and trial-deletion settings, and `-g` keeps
   names. Only the final link receives the executable's memory settings.
   Executables with different memory layouts can share library objects.
+
+For build, run, test and bench, `prepare_config` selects compatible
+[prebuilt standard library objects](bundle.md#prebuilt-wasm-library-objects)
+from the release bundle for both debug and release builds. Each object
+replaces a library compilation and becomes a tracked file input to
+`LinkWasmObjects` at the same position in dependency order. The main object still reads its usual Core IR closure.
 
 `BuildPlanConstructor::links_wasm_objects` considers main packages and tests
 for separate compilation. It keeps the whole-program `LinkCore` for all other

@@ -120,7 +120,8 @@ object, and the executable's target never runs `LinkCore`. Its
 package target, carrying its entry, exports and link settings. Its
 `WasmObject::Library` form provides each other package's `WasmLibraryObject`,
 which is keyed by package alone because every executable shares it.
-`LinkWasmObjects` consumes both. It and the whole-program linker feed the same
+`LinkWasmObjects` consumes both. Prebuilt standard library objects are
+tracked file inputs without a local provider. Both linking modes feed the same
 [Wasm post-link steps](build.md#wasm-post-link-steps). `LinkedWasm` is the
 optimizer input. The final binary is always `Executable`. `PrintWat` consumes
 it and provides `WasmText`. With `--output-wat`, build requests the text;

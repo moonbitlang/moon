@@ -1,8 +1,192 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, fs, path::PathBuf};
 
 use super::*;
 
-const SEPARATE_COMPILATION: [(&str, &str); 1] = [("MOON_SEPARATE_COMPILATION", "1")];
+const SEPARATE_COMPILATION: [(&str, &str); 4] = [
+    ("MOON_SEPARATE_COMPILATION", "1"),
+    ("MOON_WASI_LINK", "1"),
+    ("MOON_WASM_NEW_ALLOCATOR", "0"),
+    ("MOON_COLLECT_REF_CYCLE", "0"),
+];
+
+#[test]
+fn debug_and_release_share_the_installed_core_objects() {
+    // Compile a real two-package core. It exercises the same artifact paths
+    // as the SDK without copying or recompiling the installed toolchain.
+    let home = TestDir::new_empty();
+    let core = home.join("core");
+    fs::create_dir_all(core.join("builtin")).unwrap();
+    fs::create_dir_all(core.join("prelude")).unwrap();
+    fs::write(core.join("moon.mod"), "name = \"moonbitlang/core\"\n").unwrap();
+    fs::write(core.join("builtin/moon.pkg"), "").unwrap();
+    fs::write(
+        core.join("builtin/builtin.mbt"),
+        "#builtin\npub type Unit\n",
+    )
+    .unwrap();
+    fs::write(
+        core.join("prelude/moon.pkg"),
+        "import { \"moonbitlang/core/builtin\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        core.join("prelude/prelude.mbt"),
+        "pub using @builtin {type Unit}\npub fn ping() -> Unit { () }\n",
+    )
+    .unwrap();
+
+    moon_cmd(&core)
+        .args(["bundle", "--target", "wasm", "--frozen"])
+        .envs(SEPARATE_COMPILATION)
+        .assert()
+        .success();
+
+    // A distributed bundle can move between compilation and use.
+    let installed = home.join("installed");
+    fs::rename(core, &installed).unwrap();
+    let bundle = installed.join("_build/wasm/release/bundle");
+    let app = TestDir::new_empty();
+    fs::write(app.join("moon.mod"), "name = \"test/app\"\n").unwrap();
+    fs::write(app.join("moon.pkg"), "pkgtype(kind: \"executable\")\n").unwrap();
+    fs::write(app.join("main.mbt"), "fn main { @prelude.ping() }\n").unwrap();
+    let moon = || {
+        moon_cmd(&app)
+            .envs(SEPARATE_COMPILATION)
+            .env("MOON_CORE_OVERRIDE", &installed)
+    };
+    #[derive(serde::Deserialize)]
+    struct Node {
+        command: Option<String>,
+        inputs: Vec<PathBuf>,
+    }
+    let graph = home.join("graph.jsonl");
+    for profile in ["debug", "release"] {
+        let flag = format!("--{profile}");
+        moon()
+            .args(["build", "--target", "wasm", "--dry-run", &flag])
+            .env("MOON_TEST_DUMP_BUILD_GRAPH", &graph)
+            .assert()
+            .success();
+        // The linker must track the files even though the project does not produce them.
+        let linker = fs::read_to_string(&graph)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Node>(line).unwrap())
+            .find(|node| {
+                node.command
+                    .as_deref()
+                    .is_some_and(|cmd| cmd.contains("wasm-ld"))
+            })
+            .expect("separate compilation must link Wasm objects");
+        for pkg in ["builtin", "prelude"] {
+            let object = bundle.join(format!("{pkg}/{pkg}.o"));
+            assert!(object.is_file());
+            assert!(linker.inputs.contains(&object), "{:?}", linker.inputs);
+        }
+        moon()
+            .args(["run", ".", "--target", "wasm", &flag])
+            .assert()
+            .success();
+    }
+    fs::write(app.join("script.mbtx"), "fn main { () }\n").unwrap();
+    moon()
+        .args(["run", "script.mbtx", "--target", "wasm"])
+        .assert()
+        .success();
+    assert!(
+        !walkdir::WalkDir::new(app.join("_build"))
+            .into_iter()
+            .map(Result::unwrap)
+            .any(|entry| entry.path().ends_with(".mooncakes/moonbitlang/core"))
+    );
+
+    for (name, value) in [
+        ("MOON_WASI_LINK", "0"),
+        ("MOON_WASM_NEW_ALLOCATOR", "1"),
+        ("MOON_COLLECT_REF_CYCLE", "1"),
+    ] {
+        let output = moon()
+            .args(["build", "--target", "wasm", "--dry-run"])
+            .env(name, value)
+            .assert()
+            .success();
+        let text = String::from_utf8_lossy(&output.get_output().stdout);
+        assert!(!text.contains("/bundle/builtin/builtin.o"), "{text}");
+        assert!(text.contains("-main moonbitlang/core/builtin"), "{text}");
+    }
+
+    // An installer's link preference must not leave stale objects behind.
+    // A later separate link needs the new entry point in prelude.o.
+    fs::write(
+        installed.join("prelude/prelude.mbt"),
+        "pub using @builtin {type Unit}\npub fn pong() -> Unit { () }\n",
+    )
+    .unwrap();
+    moon_cmd(&installed)
+        .args(["bundle", "--target", "wasm", "--frozen"])
+        .envs(SEPARATE_COMPILATION)
+        .envs(WHOLE_PROGRAM)
+        .assert()
+        .success();
+    fs::write(app.join("main.mbt"), "fn main { @prelude.pong() }\n").unwrap();
+    moon()
+        .args(["run", ".", "--target", "wasm"])
+        .assert()
+        .success();
+
+    // Only builtin marks the object set as installed. Even the remaining
+    // prelude.o must be compiled locally when that marker is absent.
+    fs::remove_file(bundle.join("builtin/builtin.o")).unwrap();
+    assert!(bundle.join("prelude/prelude.o").is_file());
+    moon()
+        .args(["run", ".", "--target", "wasm"])
+        .assert()
+        .success();
+    let local = app.join("_build/wasm/debug/build/.mooncakes/moonbitlang/core");
+    assert!(local.join("prelude/prelude.o").is_file());
+    assert!(local.join("builtin/builtin.o").is_file());
+}
+
+#[test]
+fn only_compatible_release_bundles_produce_wasm_objects() {
+    let dir = Fixture::readonly("core_project");
+    let cmd = || {
+        moon_cmd(&dir)
+            .args(["bundle", "--target", "wasm", "--dry-run"])
+            .envs(SEPARATE_COMPILATION)
+    };
+    let output = cmd().assert().success();
+    let text = String::from_utf8_lossy(&output.get_output().stdout);
+    let whole_program = cmd().envs(WHOLE_PROGRAM).assert().success();
+    assert_eq!(
+        text,
+        String::from_utf8_lossy(&whole_program.get_output().stdout),
+        "executable link mode must not affect the bundle plan"
+    );
+    let mut builtin_objects = text
+        .lines()
+        .filter(|line| line.contains("-main moonbitlang/core/builtin "));
+    let line = builtin_objects.next().expect("builtin library object");
+    assert!(builtin_objects.next().is_none(), "{text}");
+    assert!(line.contains("/wasm/release/bundle/builtin/builtin.core"));
+    assert!(line.contains("/wasm/release/bundle/builtin/builtin.o"));
+    let args = shlex::split(line).unwrap();
+    assert!(args.windows(2).any(|pair| pair == ["-pkg-type", "library"]));
+    assert!(args.iter().any(|arg| arg == "-wasi"));
+    assert!(!args.iter().any(|arg| arg == "-O0" || arg == "-g"));
+    for (args, env_name, env_value) in [
+        (&["--debug"][..], "MOON_WASI_LINK", "1"),
+        (&["--enable-coverage"][..], "MOON_WASI_LINK", "1"),
+        (&["--output-wat"][..], "MOON_WASI_LINK", "1"),
+        (&[][..], "MOON_WASI_LINK", "0"),
+        (&[][..], "MOON_WASM_NEW_ALLOCATOR", "1"),
+        (&[][..], "MOON_COLLECT_REF_CYCLE", "1"),
+    ] {
+        let output = cmd().args(args).env(env_name, env_value).assert().success();
+        let text = String::from_utf8_lossy(&output.get_output().stdout);
+        assert!(!text.contains("moonc link-core "), "{text}");
+    }
+}
 
 // Keep exact build task counts independent of the installed stdlib's package graph.
 pub(super) const WHOLE_PROGRAM: [(&str, &str); 1] = [("MOON_SEPARATE_COMPILATION", "0")];
@@ -14,6 +198,11 @@ fn is_stdlib_object_build(argv: &[String]) -> bool {
             .any(|w| w[0] == "-main" && w[1].starts_with("moonbitlang/core/"))
 }
 
+fn is_stdlib_object_path(arg: &str) -> bool {
+    arg.ends_with(".o")
+        && (arg.contains("/moonbitlang/core/") || arg.starts_with("$MOON_HOME/lib/core/"))
+}
+
 /// Replace each run of arguments naming installed stdlib `.core` files or
 /// stdlib package objects with one placeholder.
 fn collapse_stdlib(argv: &[String]) -> String {
@@ -21,7 +210,7 @@ fn collapse_stdlib(argv: &[String]) -> String {
     for arg in argv {
         let placeholder = if arg.ends_with(".core") && arg.starts_with("$MOON_HOME/lib/core/") {
             Some("<stdlib cores>")
-        } else if arg.ends_with(".o") && arg.contains("/moonbitlang/core/") {
+        } else if is_stdlib_object_path(arg) {
             Some("<stdlib objects>")
         } else {
             None
@@ -83,12 +272,10 @@ pub(super) fn wasm_commands(dir: &TestDir, args: &[&str]) -> String {
             Some("wasm-ld") => {
                 let linked_stdlib = argv
                     .iter()
-                    .filter(|arg| arg.ends_with(".o") && arg.contains("/moonbitlang/core/"))
+                    .filter(|arg| is_stdlib_object_path(arg))
                     .collect::<Vec<_>>();
                 assert!(
-                    linked_stdlib
-                        .iter()
-                        .any(|arg| arg.ends_with("/moonbitlang/core/builtin/builtin.o")),
+                    names_stdlib_file(argv, "builtin", ".o"),
                     "every program links builtin: {argv:?}"
                 );
                 for package in ERROR_TABLE_PACKAGES {
@@ -99,8 +286,10 @@ pub(super) fn wasm_commands(dir: &TestDir, args: &[&str]) -> String {
                 }
                 for object in linked_stdlib {
                     assert!(
-                        stdlib_objects.contains(object),
-                        "linked stdlib object {object} should be built"
+                        stdlib_objects.contains(object)
+                            || object
+                                .starts_with("$MOON_HOME/lib/core/_build/wasm/release/bundle/"),
+                        "linked stdlib object {object} should be built or shipped"
                     );
                 }
                 rendered.push(collapse_stdlib(argv));

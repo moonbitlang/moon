@@ -140,12 +140,18 @@ pub fn prepare_config(
         configuration,
         action,
     );
-    let mut config = CompileConfig::new(
-        configuration,
-        backend,
+    // Both profiles link the same release objects. Treat builtin as the
+    // presence check for the whole set so older bundles need just one probe.
+    let use_wasm_objects = matches!(
         action,
-        ArtifactPathResolver::new(target_layout, stdlib_path),
-    );
+        RunMode::Build | RunMode::Run | RunMode::Test | RunMode::Bench
+    ) && backend.supports_prebuilt_wasm_objects()
+        && stdlib_path.as_ref().is_some_and(|root| {
+            moonutil::toolchain::core_package_wasm_object_in(root, "builtin", "builtin").is_file()
+        });
+    let paths = ArtifactPathResolver::new(target_layout, stdlib_path)
+        .with_stdlib_wasm_objects(use_wasm_objects);
+    let mut config = CompileConfig::new(configuration, backend, action, paths);
     config.debug_info = debug_info;
     config
 }

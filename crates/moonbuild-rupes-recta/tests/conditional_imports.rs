@@ -106,15 +106,18 @@ fn empty_module_can_plan_documentation_and_bundle() {
     );
 
     let mut artifacts = Vec::new();
-    UserIntent::Bundle(module)
-        .append_artifacts(
-            &resolved,
-            &mut artifacts,
-            &mut Vec::new(),
-            &InputDirective::default(),
-            config.backend(),
-        )
-        .unwrap();
+    UserIntent::Bundle {
+        module,
+        wasm_objects: false,
+    }
+    .append_artifacts(
+        &resolved,
+        &mut artifacts,
+        &mut Vec::new(),
+        &InputDirective::default(),
+        config.backend(),
+    )
+    .unwrap();
     assert!(
         artifacts.is_empty(),
         "an existing empty module has nothing to bundle"
