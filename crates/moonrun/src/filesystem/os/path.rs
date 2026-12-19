@@ -359,14 +359,45 @@ fn windows_dos_path_is_exact(units: &[u16]) -> bool {
 }
 
 /// Query the native Windows temporary directory without selecting Runtime Env.
+///
+/// `GetTempPath2W` is only a static export on Windows 11 and Windows Server
+/// 2022; Windows 10 gained it in the March 2025 cumulative update. Resolve it
+/// at runtime and fall back to `GetTempPathW` so moonrun starts on older
+/// Windows 10 installations.
 #[cfg(windows)]
 pub(in crate::filesystem) fn temp_dir() -> io::Result<OsString> {
     use std::os::windows::ffi::OsStringExt;
+    use std::sync::OnceLock;
     use windows_sys::Win32::Foundation::{ERROR_INVALID_ADDRESS, MAX_PATH};
-    use windows_sys::Win32::Storage::FileSystem::GetTempPath2W;
+    use windows_sys::Win32::Storage::FileSystem::GetTempPathW;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    type GetTempPath2WFn = unsafe extern "system" fn(u32, *mut u16) -> u32;
+
+    fn get_temp_path2w() -> Option<GetTempPath2WFn> {
+        static FUNCTION: OnceLock<Option<GetTempPath2WFn>> = OnceLock::new();
+        *FUNCTION.get_or_init(|| unsafe {
+            let kernel32 = GetModuleHandleW(windows_sys::core::w!("kernel32.dll"));
+            if kernel32.is_null() {
+                return None;
+            }
+            GetProcAddress(kernel32, c"GetTempPath2W".as_ptr().cast()).map(|function| {
+                // GetProcAddress returned the named Kernel32 export. Windows defines
+                // this exact signature for GetTempPath2W.
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, GetTempPath2WFn>(
+                    function,
+                )
+            })
+        })
+    }
 
     let mut buffer = [0u16; MAX_PATH as usize + 1];
-    let len = unsafe { GetTempPath2W(buffer.len() as u32, buffer.as_mut_ptr()) };
+    let len = unsafe {
+        match get_temp_path2w() {
+            Some(get_temp_path2w) => get_temp_path2w(buffer.len() as u32, buffer.as_mut_ptr()),
+            None => GetTempPathW(buffer.len() as u32, buffer.as_mut_ptr()),
+        }
+    };
     if len == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -379,6 +410,13 @@ pub(in crate::filesystem) fn temp_dir() -> io::Result<OsString> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temp_dir_resolves_a_terminated_directory() {
+        let dir = temp_dir().unwrap();
+        assert!(!dir.is_empty());
+        assert!(dir.to_string_lossy().ends_with('\\'));
+    }
 
     #[test]
     fn realpath_preserves_windows_path_identity() {
