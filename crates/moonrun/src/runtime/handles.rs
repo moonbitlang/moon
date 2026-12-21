@@ -19,9 +19,42 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use slotmap::{SecondaryMap, SlotMap};
+use slotmap::{Key, SecondaryMap, SlotMap, new_key_type};
 
-use super::{HostKey, HostResourceKind};
+new_key_type! {
+    pub(crate) struct HostKey;
+}
+
+/// Encoded null key, guaranteed by slotmap to be distinct from every live key.
+/// This sentinel has no table entry. Guest code recognizes null results through
+/// predicates; SQLite also exposes the sentinel value through an import.
+pub(crate) fn null_handle() -> u64 {
+    HostKey::null().data().as_ffi()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostResourceKind {
+    Resource,
+    Job,
+    Poll,
+    Worker,
+    CBuffer,
+    #[cfg(windows)]
+    WindowsWatcherBuffer,
+    #[cfg(windows)]
+    WindowsTimeZone,
+    #[cfg(unix)]
+    ProcessArgv,
+    ProcessEnv,
+    ProcessEnvBuilder,
+    AddrInfo,
+    TlsConnection,
+    #[cfg(windows)]
+    IoResult,
+    SqliteDatabase,
+    SqliteDatabaseMutex,
+    SqliteStatement,
+}
 
 /// The shared Handle namespace. Only owning tables can allocate or retire keys.
 /// Domains receive it during construction and keep their payloads in `Handles`.
@@ -140,7 +173,7 @@ impl<T> Drop for Handles<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slotmap::{Key, KeyData};
+    use slotmap::KeyData;
     use std::cell::Cell;
 
     #[test]
@@ -152,7 +185,7 @@ mod tests {
         let poll = polls.insert(2);
         let job_handle = job.data().as_ffi();
         let poll_handle = poll.data().as_ffi();
-        let null = HostKey::from(KeyData::from_ffi(crate::runtime::null_handle()));
+        let null = HostKey::from(KeyData::from_ffi(null_handle()));
 
         assert_eq!(null, HostKey::null());
         assert_ne!(job, null);

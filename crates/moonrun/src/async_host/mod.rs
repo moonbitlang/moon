@@ -66,7 +66,9 @@ compile_error!("moonrun async wasm host currently supports only Linux, macOS, an
 compile_error!("moonrun async wasm host requires little-endian host memory");
 
 pub(crate) mod buffers;
+mod resources;
 use buffers::Buffers;
+use resources::ResourceHandles;
 
 #[cfg(windows)]
 mod windows_io;
@@ -187,134 +189,6 @@ fn handle_from_key(key: HandleKey) -> HostHandle {
 /// Decode an untrusted Handle; the owning table validates the resulting key.
 fn key_from_handle(handle: HostHandle) -> HandleKey {
     KeyData::from_ffi(handle).into()
-}
-
-struct ResourceHandles {
-    resources: Handles<ResourceRef>,
-    invalid_resource: HandleKey,
-    stdio_resources: [HandleKey; 3],
-}
-
-impl ResourceHandles {
-    fn new(keys: Rc<RefCell<HostKeys>>, stdio_raw_handles: [Option<RawFd>; 3]) -> Self {
-        let mut resources = Handles::new(keys, HandleKind::Resource);
-        let invalid_resource = resources.insert(Arc::new(Resource::invalid()));
-
-        let mut stdio_resources = [invalid_resource; 3];
-        for (index, raw) in stdio_raw_handles.iter().enumerate() {
-            let Some(raw) = raw else {
-                continue;
-            };
-            if let Some(previous) = stdio_raw_handles[..index]
-                .iter()
-                .position(|previous| previous.as_ref() == Some(raw))
-            {
-                stdio_resources[index] = stdio_resources[previous];
-            } else {
-                let key = resources.insert(Arc::new(Resource::stdio_file(*raw)));
-                stdio_resources[index] = key;
-            }
-        }
-
-        Self {
-            resources,
-            invalid_resource,
-            stdio_resources,
-        }
-    }
-
-    fn invalid_fd(&self) -> HostHandle {
-        handle_from_key(self.invalid_resource)
-    }
-
-    fn resource_ref(&self, handle: HostHandle) -> AsyncHostResult<&ResourceRef> {
-        let key = key_from_handle(handle);
-        let resource = self.resources.get(key).ok_or(AsyncHostError::Badf)?;
-        if resource.is_invalid() {
-            return Err(AsyncHostError::Badf);
-        }
-        Ok(resource)
-    }
-
-    fn resource(&self, handle: HostHandle) -> AsyncHostResult<&Resource> {
-        self.resource_ref(handle).map(ResourceRef::as_ref)
-    }
-
-    fn resource_of_class(
-        &self,
-        handle: HostHandle,
-        class: ResourceClass,
-    ) -> AsyncHostResult<&Resource> {
-        let resource = self.resource(handle)?;
-        if resource.resource_class() != class {
-            return Err(AsyncHostError::Inval);
-        }
-        Ok(resource)
-    }
-
-    fn acquire_resource(&self, handle: HostHandle) -> AsyncHostResult<ResourceRef> {
-        self.resource_ref(handle).map(Arc::clone)
-    }
-
-    fn acquire_resource_of_class(
-        &self,
-        handle: HostHandle,
-        class: ResourceClass,
-    ) -> AsyncHostResult<ResourceRef> {
-        let resource = self.resource_ref(handle)?;
-        if resource.resource_class() != class {
-            return Err(AsyncHostError::Inval);
-        }
-        Ok(Arc::clone(resource))
-    }
-
-    fn acquire_socket(&self, handle: HostHandle) -> AsyncHostResult<ResourceRef> {
-        let resource = self.resource_ref(handle)?;
-        if !resource.resource_class().is_socket() {
-            return Err(AsyncHostError::Inval);
-        }
-        Ok(Arc::clone(resource))
-    }
-
-    fn remove_resource(&mut self, handle: HostHandle) -> AsyncHostResult<ResourceRef> {
-        let key = key_from_handle(handle);
-        if key == self.invalid_resource || self.stdio_resources.contains(&key) {
-            return Err(AsyncHostError::Badf);
-        }
-        self.resources.remove(key).ok_or(AsyncHostError::Badf)
-    }
-
-    fn insert_resource(&mut self, resource: Resource) -> HostHandle {
-        let key = self.resources.insert(Arc::new(resource));
-        handle_from_key(key)
-    }
-
-    fn resource_count_excluding_reserved(&self) -> usize {
-        self.resources
-            .iter()
-            .filter(|(key, resource)| {
-                *key != self.invalid_resource
-                    && !self.stdio_resources.contains(key)
-                    && !resource.is_invalid()
-            })
-            .count()
-    }
-
-    fn leak_summary(&self) -> Option<String> {
-        let mut leaks = Vec::new();
-        if !self
-            .resources
-            .get(self.invalid_resource)
-            .is_some_and(|resource| resource.is_invalid())
-        {
-            leaks.push("invalid_resource=invalid".to_string());
-        }
-        let resources = self.resource_count_excluding_reserved();
-        if resources != 0 {
-            leaks.push(format!("resources={resources}"));
-        }
-        (!leaks.is_empty()).then(|| leaks.join(", "))
-    }
 }
 
 // Jobs are one-shot work items with result handles. Once a Job leaves this
@@ -485,10 +359,7 @@ impl AsyncHost {
             STDERR_ID => StdioStream::Stderr,
             _ => return Err(AsyncHostError::Inval),
         };
-        let handles = self.resources.borrow();
-        let handle = handle_from_key(handles.stdio_resources[stdio as usize]);
-        handles.resource(handle)?;
-        Ok(handle)
+        self.resources.borrow().std_handle(stdio)
     }
 
     pub(crate) fn get_errno(&self) -> i32 {
@@ -2974,38 +2845,6 @@ mod tests {
         assert!(weak.upgrade().is_some());
         drop(acquired);
         assert!(weak.upgrade().is_none());
-    }
-
-    #[test]
-    fn reserved_resources_share_stdio_aliases_and_reject_close() {
-        let file = tempfile::tempfile().unwrap();
-        #[cfg(unix)]
-        let raw = file.as_raw_fd();
-        #[cfg(windows)]
-        let raw = file.as_raw_handle();
-        let keys = Rc::new(RefCell::new(HostKeys::default()));
-        let mut resources = ResourceHandles::new(keys.clone(), [Some(raw), Some(raw), None]);
-        let [input, output, absent] = resources.stdio_resources;
-        assert_eq!(input, output);
-        assert_eq!(absent, resources.invalid_resource);
-        assert!(resources.resource(handle_from_key(input)).is_ok());
-        assert!(matches!(
-            resources.resource(handle_from_key(absent)),
-            Err(AsyncHostError::Badf)
-        ));
-        for key in [input, output, absent] {
-            assert!(matches!(
-                resources.remove_resource(handle_from_key(key)),
-                Err(AsyncHostError::Badf)
-            ));
-        }
-        assert!(resources.leak_summary().is_none());
-        drop(resources);
-        for key in [input, output, absent] {
-            assert_eq!(keys.borrow().kind(key), None);
-        }
-        // Reserved entries borrow stdio; only their Handle registrations retire.
-        assert!(file.metadata().is_ok());
     }
 
     #[test]
