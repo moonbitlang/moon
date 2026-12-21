@@ -204,7 +204,7 @@ fn many_target_planning_selects_requested_backends() {
 
     let (cli, cmd) =
         parse_bundle_command(&["bundle", "--target", "js,wasm", "--dry-run", "--sort-input"]);
-    let runs = lower_surface_targets(&cmd.build_flags.target)
+    let runs = lower_surface_targets(&cmd.target)
         .into_iter()
         .flat_map(|target| {
             fixture

@@ -124,7 +124,10 @@ default optimization profile by subcommand:
 
 - `moon build`, `moon run`, `moon test`, and `moon check` use the
   debug profile.
-- `moon bench` and `moon bundle` use the release profile.
+- `moon bench` uses the release profile.
+
+[`moon bundle`](bundle.md) always uses the release profile and accepts no
+profile overrides.
 
 This policy is centralized in `BuildFlags::effective_profile()` in
 `crates/moon/src/cli/build_flags.rs`. Commands select a `BuildConfiguration`

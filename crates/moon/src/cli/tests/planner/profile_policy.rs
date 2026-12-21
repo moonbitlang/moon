@@ -64,19 +64,19 @@ fn explicit_release_overrides_every_mode() {
 }
 
 #[test]
-fn explicit_debug_overrides_every_mode() {
+fn explicit_debug_cannot_override_the_bundle_profile() {
     let flags = BuildFlags {
         debug: true,
         ..Default::default()
     };
 
+    assert_eq!(flags.effective_profile(RunMode::Bundle), OptLevel::Release);
     for run_mode in [
         RunMode::Build,
         RunMode::Run,
         RunMode::Test,
         RunMode::Check,
         RunMode::Bench,
-        RunMode::Bundle,
     ] {
         assert_eq!(flags.effective_profile(run_mode), OptLevel::Debug);
     }

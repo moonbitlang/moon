@@ -174,15 +174,12 @@ fn only_compatible_release_bundles_produce_wasm_objects() {
     assert!(args.windows(2).any(|pair| pair == ["-pkg-type", "library"]));
     assert!(args.iter().any(|arg| arg == "-wasi"));
     assert!(!args.iter().any(|arg| arg == "-O0" || arg == "-g"));
-    for (args, env_name, env_value) in [
-        (&["--debug"][..], "MOON_WASI_LINK", "1"),
-        (&["--enable-coverage"][..], "MOON_WASI_LINK", "1"),
-        (&["--output-wat"][..], "MOON_WASI_LINK", "1"),
-        (&[][..], "MOON_WASI_LINK", "0"),
-        (&[][..], "MOON_WASM_NEW_ALLOCATOR", "1"),
-        (&[][..], "MOON_COLLECT_REF_CYCLE", "1"),
+    for (name, value) in [
+        ("MOON_WASI_LINK", "0"),
+        ("MOON_WASM_NEW_ALLOCATOR", "1"),
+        ("MOON_COLLECT_REF_CYCLE", "1"),
     ] {
-        let output = cmd().args(args).env(env_name, env_value).assert().success();
+        let output = cmd().env(name, value).assert().success();
         let text = String::from_utf8_lossy(&output.get_output().stdout);
         assert!(!text.contains("moonc link-core "), "{text}");
     }

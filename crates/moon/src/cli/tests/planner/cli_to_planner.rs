@@ -23,6 +23,30 @@ use super::fixture::{
 };
 
 #[test]
+fn bundle_rejects_unsupported_build_flags() {
+    use crate::cli::MoonBuildCli;
+    use clap::Parser;
+
+    for flag in [
+        "-g",
+        "--debug",
+        "--release",
+        "--strip",
+        "--no-strip",
+        "--enable-coverage",
+        "--output-wat",
+        "--enable-value-tracing",
+    ] {
+        let err = MoonBuildCli::try_parse_from(["moon", "bundle", flag]).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{flag}"
+        );
+    }
+}
+
+#[test]
 fn command_string_run_parses_as_expected() {
     let (cli, cmd) = parse_run_command(&["run", "-c", r#"fn main { println("hello") }"#]);
 

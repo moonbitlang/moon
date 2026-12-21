@@ -348,13 +348,15 @@ impl PlanningFixture {
         let output = moonutil::command_output::CommandOutput::new(cli.user_log_level());
         let user_log = output.user_log();
         let session = BuildSession::new(&self.target_dir, true, user_log)?;
+        let flags = cmd.execution.to_build_flags();
         crate::cli::bundle::plan_bundle_rr_from_discovered(
             &session,
             cli,
-            cmd,
+            &flags,
+            cmd.auto_sync_flags.frozen,
             selected_target_backend.as_slice(),
             self.discovered.clone(),
-            &crate::cli::diagnostic::ManifestDiagnostics::rendered(&output, Some(&cmd.build_flags)),
+            &crate::cli::diagnostic::ManifestDiagnostics::rendered(&output, Some(&flags)),
         )
         .map(|plans| {
             plans

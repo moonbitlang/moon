@@ -4,6 +4,11 @@
 primary use is preparing `moonbitlang/core`, the standard library, for toolchain
 packaging.
 
+Bundles always use the release profile with debug symbols stripped. The
+command accepts target selection, dependency sync, diagnostics and parallelism
+options. It also accepts `--sort-input` for compatibility. Profile selection,
+symbol stripping, coverage, WAT output and value tracing flags are unavailable.
+
 The behavior of `moon bundle` is as follows:
 
 1. Select every package with an implementation that supports the requested
@@ -34,9 +39,8 @@ virtual packages do not produce bundled objects.
 
 Debug and release consumers share these release objects. Project code still
 uses its requested optimization and debug flags. Generation and reuse require
-WASI, the default allocator and cycle collection settings, and binary output.
-Debug and coverage-instrumented bundles skip object
-generation. Bundles of other modules are unchanged.
+WASI, the default allocator and the default cycle collection setting.
+Bundles of other modules are unchanged.
 
 After checking the installed interfaces and Core IR, Moon probes only
 `builtin/builtin.o` to select the complete object set. If it is absent, Moon

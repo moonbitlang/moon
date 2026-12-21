@@ -39,6 +39,53 @@ use moonutil::{
 };
 use tracing::{Level, info, instrument};
 
+/// Diagnostics and parallelism for commands with a fixed compilation policy.
+#[derive(Debug, clap::Args, Clone)]
+pub(super) struct BuildExecutionFlags {
+    /// Treat all warnings as errors
+    #[clap(long, short)]
+    pub deny_warn: bool,
+
+    /// Don't render diagnostics (in raw human-readable format)
+    #[clap(long)]
+    pub no_render: bool,
+
+    /// Output diagnostics in JSON format
+    #[clap(long, conflicts_with = "no_render")]
+    pub output_json: bool,
+
+    /// Warn list config
+    #[clap(long, allow_hyphen_values = true)]
+    pub warn_list: Option<String>,
+
+    /// Set the max number of jobs to run in parallel
+    #[clap(short = 'j', long)]
+    pub jobs: Option<usize>,
+
+    /// Render no-location diagnostics starting from a certain level
+    #[clap(long, value_name = "MIN_LEVEL", default_value = "error")]
+    pub render_no_loc: DiagnosticLevel,
+
+    /// Limit the number of rendered diagnostics
+    #[clap(long = "diagnostic-limit", value_name = "N")]
+    pub diagnostic_limit: Option<usize>,
+}
+
+impl BuildExecutionFlags {
+    pub(super) fn to_build_flags(&self) -> BuildFlags {
+        BuildFlags {
+            deny_warn: self.deny_warn,
+            no_render: self.no_render,
+            output_json: self.output_json,
+            warn_list: self.warn_list.clone(),
+            jobs: self.jobs,
+            render_no_loc: self.render_no_loc,
+            diagnostic_limit: self.diagnostic_limit,
+            ..BuildFlags::default()
+        }
+    }
+}
+
 #[derive(Debug, clap::Parser, Clone)]
 pub(super) struct BuildFlags {
     /// Emit debug information
@@ -281,20 +328,17 @@ impl BuildFlags {
 
     /// Resolve the effective build profile for Rupes Recta compilation.
     pub fn effective_profile(&self, run_mode: RunMode) -> BuildProfile {
-        if self.debug {
-            BuildProfile::Debug
-        } else if self.release {
-            BuildProfile::Release
-        } else {
-            match run_mode {
-                RunMode::Bench | RunMode::Bundle => BuildProfile::Release,
-                RunMode::Build
-                | RunMode::Run
-                | RunMode::Test
-                | RunMode::Check
-                | RunMode::Prove
-                | RunMode::Format => BuildProfile::Debug,
-            }
+        match run_mode {
+            RunMode::Bundle => BuildProfile::Release,
+            _ if self.debug => BuildProfile::Debug,
+            _ if self.release => BuildProfile::Release,
+            RunMode::Bench => BuildProfile::Release,
+            RunMode::Build
+            | RunMode::Run
+            | RunMode::Test
+            | RunMode::Check
+            | RunMode::Prove
+            | RunMode::Format => BuildProfile::Debug,
         }
     }
 
