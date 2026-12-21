@@ -452,11 +452,12 @@ Explain compiler diagnostics and language topics
 **Usage:** `moon explain <--diagnostic [<ID_OR_NAME>]|--attribute [<NAME>]>`
 
 Resources:
-    Docs: https://docs.moonbitlang.com
-    Skills: https://github.com/moonbitlang/skills
+  - Docs: <https://docs.moonbitlang.com>
+  - Skills: <https://github.com/moonbitlang/skills>
 
-    Use `moon explain --diagnostic` to list diagnostic codes and names.
-    Use `moon explain --attribute` to list attributes.
+Use `moon explain --diagnostic` to list diagnostic codes and names.
+
+Use `moon explain --attribute` to list attributes.
 
 ###### **Options:**
 
@@ -572,13 +573,14 @@ Install a binary package globally
 **Usage:** `moon install [OPTIONS] [SOURCE] [PATH_IN_REPO]`
 
 Examples:
-  moon install user/module/pkg
-  moon install user/module/cmd/...
-  moon install ./cmd/tool
-  moon install ./cmd/...
-  moon install https://github.com/owner/repo/tree/0123456789abcdef0123456789abcdef01234567/cmd/tool
-  moon install https://github.com/owner/repo.git cmd/tool --branch main
-  moon install https://github.com/owner/repo.git cmd/... --tag v1.0.0
+
+    moon install user/module/pkg
+    moon install user/module/cmd/...
+    moon install ./cmd/tool
+    moon install ./cmd/...
+    moon install https://github.com/owner/repo/tree/0123456789abcdef0123456789abcdef01234567/cmd/tool
+    moon install https://github.com/owner/repo.git cmd/tool --branch main
+    moon install https://github.com/owner/repo.git cmd/... --tag v1.0.0
 
 Paste a public GitHub directory permalink containing a full 40-character
 commit SHA to install from its source archive. For branches or tags, use the

@@ -87,11 +87,12 @@ fn test_moon_explain_without_flags_shows_guidance() {
                   --dry-run                  Preview what the command would do, where supported
 
             Resources:
-                Docs: https://docs.moonbitlang.com
-                Skills: https://github.com/moonbitlang/skills
+              - Docs: <https://docs.moonbitlang.com>
+              - Skills: <https://github.com/moonbitlang/skills>
 
-                Use `moon explain --diagnostic` to list diagnostic codes and names.
-                Use `moon explain --attribute` to list attributes.
+            Use `moon explain --diagnostic` to list diagnostic codes and names.
+
+            Use `moon explain --attribute` to list attributes.
         "#]],
     );
 }

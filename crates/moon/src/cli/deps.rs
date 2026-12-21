@@ -157,13 +157,14 @@ fn local_wildcard_path(source: &str) -> Option<PathBuf> {
     group = clap::ArgGroup::new("git_ref").multiple(false),
     verbatim_doc_comment,
     after_help = "Examples:
-  moon install user/module/pkg
-  moon install user/module/cmd/...
-  moon install ./cmd/tool
-  moon install ./cmd/...
-  moon install https://github.com/owner/repo/tree/0123456789abcdef0123456789abcdef01234567/cmd/tool
-  moon install https://github.com/owner/repo.git cmd/tool --branch main
-  moon install https://github.com/owner/repo.git cmd/... --tag v1.0.0
+
+    moon install user/module/pkg
+    moon install user/module/cmd/...
+    moon install ./cmd/tool
+    moon install ./cmd/...
+    moon install https://github.com/owner/repo/tree/0123456789abcdef0123456789abcdef01234567/cmd/tool
+    moon install https://github.com/owner/repo.git cmd/tool --branch main
+    moon install https://github.com/owner/repo.git cmd/... --tag v1.0.0
 
 Paste a public GitHub directory permalink containing a full 40-character
 commit SHA to install from its source archive. For branches or tags, use the
