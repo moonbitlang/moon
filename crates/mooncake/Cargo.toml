@@ -41,7 +41,13 @@ clap.workspace = true
 sha2.workspace = true
 log.workspace = true
 tracing.workspace = true
-tokio = { workspace = true, features = ["io-util", "sync", "time"] }
+tokio = { workspace = true, features = [
+    "io-util",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "time",
+] }
 once_cell.workspace = true
 tempfile.workspace = true
 form_urlencoded.workspace = true
@@ -52,4 +58,4 @@ dunce.workspace = true
 [dev-dependencies]
 expect-test.workspace = true
 petgraph.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["macros", "sync", "test-util"] }
