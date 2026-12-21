@@ -33,8 +33,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Context;
-use slotmap::Key;
-use slotmap::new_key_type;
 
 use crate::async_host::AsyncHost;
 use crate::filesystem::{HostFs, PolicyAuthorizer};
@@ -49,7 +47,7 @@ pub(crate) use environment_provisioning::EnvConfig;
 #[cfg(test)]
 pub(crate) use environment_provisioning::EnvProvisioning;
 pub(crate) use executable::Executable;
-pub(crate) use handles::{Handles, HostKeys};
+pub(crate) use handles::{Handles, HostKey, HostKeys, HostResourceKind, null_handle};
 #[allow(
     unused_imports,
     reason = "shared interface may be unused by a partial backend"
@@ -57,41 +55,6 @@ pub(crate) use handles::{Handles, HostKeys};
 pub(crate) use stdio::Utf16Writer;
 pub(crate) use stdio::{Stdio, StdioStream};
 pub use working_directory::WorkingDirectory;
-
-new_key_type! {
-    pub(crate) struct HostKey;
-}
-
-/// Encoded null key, guaranteed by slotmap to be distinct from every live key.
-/// This sentinel has no table entry. Guest code recognizes null results through
-/// predicates; SQLite also exposes the sentinel value through an import.
-pub(crate) fn null_handle() -> u64 {
-    HostKey::null().data().as_ffi()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HostResourceKind {
-    Resource,
-    Job,
-    Poll,
-    Worker,
-    CBuffer,
-    #[cfg(windows)]
-    WindowsWatcherBuffer,
-    #[cfg(windows)]
-    WindowsTimeZone,
-    #[cfg(unix)]
-    ProcessArgv,
-    ProcessEnv,
-    ProcessEnvBuilder,
-    AddrInfo,
-    TlsConnection,
-    #[cfg(windows)]
-    IoResult,
-    SqliteDatabase,
-    SqliteDatabaseMutex,
-    SqliteStatement,
-}
 
 /// Backend-neutral composition root for one Moonrun virtual environment.
 ///
