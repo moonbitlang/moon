@@ -65,7 +65,7 @@ tokio = { workspace = true, features = [
     "macros",
     "net",
     "process",
-    "rt",
+    "rt-multi-thread",
     "signal",
     "sync",
     "time",
