@@ -58,7 +58,18 @@ log.workspace = true
 walkdir.workspace = true
 wasmprinter.workspace = true
 notify.workspace = true
-tokio = { workspace = true, features = ["rt", "signal"] }
+tokio = { workspace = true, features = [
+    "fs",
+    "io-std",
+    "io-util",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "time",
+] }
 tokio-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true

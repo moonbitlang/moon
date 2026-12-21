@@ -100,7 +100,13 @@ escargot.workspace = true
 moon-test-util.workspace = true
 regex.workspace = true
 snapbox = { workspace = true, features = ["cmd"] }
-tokio = { workspace = true, features = ["io-util", "net", "time"] }
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
 wat.workspace = true
 
 [[bin]]
