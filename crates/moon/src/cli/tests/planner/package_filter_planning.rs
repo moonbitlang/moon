@@ -142,6 +142,62 @@ fn selecting_a_keeps_its_source_and_three_test_kinds_only() {
 }
 
 #[test]
+fn file_selection_reuses_the_package_whitebox_actions() {
+    let package = plan_test(&["test", "-p", "username/hello/A", "--target", "wasm-gc"]);
+    let selected = plan_test(&[
+        "test",
+        "-p",
+        "username/hello/A",
+        "--file",
+        "hello_wbtest.mbt",
+        "--target",
+        "wasm-gc",
+    ]);
+
+    // The selected driver must keep the same inputs, command and outputs so
+    // switching between package and file selection reuses n2's build records.
+    assert_test_target_chain(&selected, "A", "whitebox");
+    assert_eq!(selected.len(), 4);
+    for action in selected {
+        assert!(package.contains(&action), "{action:?}");
+    }
+}
+
+#[test]
+fn source_file_selection_keeps_doctests_unless_the_index_disambiguates() {
+    for (index, expected) in [
+        (None, vec!["blackbox", "internal"]),
+        (Some("--index"), vec!["internal"]),
+        (Some("--doc-index"), vec!["blackbox"]),
+    ] {
+        let mut args = vec![
+            "test",
+            "-p",
+            "username/hello/A",
+            "--file",
+            "hello.mbt",
+            "--outline",
+        ];
+        if let Some(flag) = index {
+            args.extend([flag, "0"]);
+        }
+        let outputs: BTreeSet<_> = plan_test(&args)
+            .into_iter()
+            .flat_map(|action| action.outputs)
+            .map(|path| path.rsplit('/').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            outputs,
+            expected
+                .into_iter()
+                .map(|kind| format!("__{kind}_test_info.json"))
+                .collect(),
+            "{args:?}",
+        );
+    }
+}
+
+#[test]
 fn selecting_main_builds_its_lib_dependency_without_running_lib_tests() {
     // Given a selector for main, whose source imports lib, while A and lib2 are siblings.
     let actions = plan_test(&[
