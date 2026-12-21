@@ -165,7 +165,6 @@ impl BackendConfig {
         matches!(
             self,
             Self::Wasm {
-                use_wat: false,
                 wasi_link: true,
                 new_allocator: false,
                 collect_ref_cycle: false,
