@@ -100,7 +100,6 @@ The build system and package manager for MoonBit.
 * `-v`, `--verbose` — Increase verbosity
 * `--trace` — Trace the execution of the program
 * `--dry-run` — Preview what the command would do, where supported
-* `-Z`, `--unstable-feature <UNSTABLE_FEATURE>` — Enable a comma-separated list of unstable features (must appear before the subcommand). You can also set `MOON_UNSTABLE`.
 * `-h`, `--help` — Print help
 
 
