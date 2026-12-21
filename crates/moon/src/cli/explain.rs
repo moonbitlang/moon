@@ -37,7 +37,13 @@ use moonutil::toolchain::BINARIES;
             .required(true)
             .args(["diagnostic", "attribute"])
     ),
-    after_help = "Resources:\n    Docs: https://docs.moonbitlang.com\n    Skills: https://github.com/moonbitlang/skills\n\n    Use `moon explain --diagnostic` to list diagnostic codes and names.\n    Use `moon explain --attribute` to list attributes."
+    after_help = "Resources:
+  - Docs: <https://docs.moonbitlang.com>
+  - Skills: <https://github.com/moonbitlang/skills>
+
+Use `moon explain --diagnostic` to list diagnostic codes and names.
+
+Use `moon explain --attribute` to list attributes."
 )]
 pub(super) struct ExplainSubcommand {
     /// Explain diagnostics. Without a query, list diagnostic codes and names.

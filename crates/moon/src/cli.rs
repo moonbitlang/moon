@@ -165,7 +165,7 @@ struct UniversalFlags {
         long,
         short = 'Z',
         default_value = "",
-        hide_default_value = true,
+        hide = true,
         env = "MOON_UNSTABLE"
     )]
     unstable_feature: Box<moonutil::features::FeatureGate>,
@@ -299,12 +299,6 @@ fn gen_docs_for_moon_help_page() {
     // Building the command tree would repeat global options under every
     // subcommand. Supply Clap's implicit help flag on the root only.
     let mut command = MoonBuildCli::command()
-        .mut_arg("unstable_feature", |arg| {
-            // clap-markdown ignores hide_default_value and omits the env variable.
-            let env = arg.get_env().unwrap().to_string_lossy();
-            let help = format!("{}. You can also set `{env}`.", arg.get_help().unwrap());
-            arg.default_value(None).help(help)
-        })
         .disable_help_flag(true)
         .arg(clap::arg!(-h --help "Print help"));
 
