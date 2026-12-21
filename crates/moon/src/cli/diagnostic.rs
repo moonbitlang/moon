@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use moonbuild::execution::{JsonBuildDiagnostic, OutputStyle, render_manifest_warning};
 use moonbuild_rupes_recta::{
-    ResolvedProject, pkg_solve::PackageResolutionError, resolve::PackageResolution,
+    ResolvedProject, discover::DiscoverError, pkg_solve::PackageResolutionError,
+    resolve::PackageResolution,
 };
 use moonutil::{
     command_output::CommandOutput,
@@ -31,6 +32,7 @@ use moonutil::{
         UNUSED_PACKAGE,
     },
     manifest::{ManifestFieldError, ManifestFieldLabel},
+    source::SourceLocation,
     user_log::UserLog,
 };
 
@@ -44,11 +46,24 @@ pub(super) struct ManifestFailures<'a> {
 }
 
 pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailures<'_>> {
+    let mut failures = ManifestFailures::default();
     if let Some(field) = ManifestFieldError::in_chain(error) {
-        return Some(ManifestFailures {
-            diagnostics: vec![field.clone()],
-            other_errors: Vec::new(),
-        });
+        failures.diagnostics.push(field.clone());
+        return Some(failures);
+    }
+    if let Some(DiscoverError::SingleFileImportNotFound {
+        import,
+        location: Some(location),
+    }) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<DiscoverError>())
+    {
+        failures.diagnostics.push(import_diagnostic(
+            location,
+            import,
+            format!("Cannot find package `{import}`"),
+        ));
+        return Some(failures);
     }
     let resolution = error
         .chain()
@@ -57,7 +72,6 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
         PackageResolutionError::Multiple(group) => group.0.as_slice(),
         single => std::slice::from_ref(single),
     };
-    let mut failures = ManifestFailures::default();
     for err in errors {
         if let Some(diagnostic) = package_manifest_diagnostic(err) {
             failures.diagnostics.push(diagnostic);
@@ -68,38 +82,74 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
     (!failures.diagnostics.is_empty()).then_some(failures)
 }
 
+fn import_diagnostic(
+    location: &SourceLocation,
+    import: impl ToString,
+    message: String,
+) -> ManifestFieldError {
+    ManifestFieldError {
+        error_code: INVALID_MOON_PKG_CONFIG,
+        message,
+        path: location.file.clone(),
+        source_text: location.source_text.clone(),
+        declarations: location
+            .span
+            .iter()
+            .map(|span| {
+                (
+                    ManifestFieldLabel::ImportPath(import.to_string()),
+                    span.clone(),
+                )
+            })
+            .collect(),
+    }
+}
+
 fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<ManifestFieldError> {
-    let (location, declarations) = match error {
+    match error {
         PackageResolutionError::ImportNotFound {
             import,
             location: Some(location),
             ..
+        } => Some(import_diagnostic(location, import, error.to_string())),
+        PackageResolutionError::ImportNotImportedByModule {
+            import,
+            module,
+            location: Some(location),
+            ..
         } => {
-            // TODO: Extend file-only missing-import reporting alongside the
-            // single-file discovery error; preserve its existing channel meanwhile.
-            let span = location.span.as_ref()?;
-            (
-                location.as_ref(),
-                vec![(ManifestFieldLabel::ImportPath(import.clone()), span.clone())],
-            )
+            let package = import.fqn();
+            Some(import_diagnostic(
+                location,
+                package,
+                format!(
+                    "Module `{}` must declare a dependency on `{}` to import `{package}`",
+                    module.name(),
+                    package.module().name(),
+                ),
+            ))
+        }
+        PackageResolutionError::CannotImportVirtualImplementation {
+            dependency,
+            location: Some(location),
+            ..
+        } => {
+            let package = dependency.fqn();
+            Some(import_diagnostic(
+                location,
+                package,
+                format!("Import the virtual package instead of its implementation `{package}`"),
+            ))
         }
         PackageResolutionError::InternalImportForbidden {
             dependency,
             location: Some(location),
             ..
-        } => {
-            let labels = location
-                .span
-                .iter()
-                .map(|span| {
-                    (
-                        ManifestFieldLabel::ImportPath(dependency.fqn().to_string()),
-                        span.clone(),
-                    )
-                })
-                .collect();
-            (location.as_ref(), labels)
-        }
+        } => Some(import_diagnostic(
+            location,
+            dependency.fqn(),
+            error.to_string(),
+        )),
         PackageResolutionError::ConflictingImportAlias {
             alias,
             declarations: Some(bindings),
@@ -125,17 +175,16 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
                     })
                 })
                 .collect::<Option<Vec<_>>>()?;
-            (&later.location, labels)
+            Some(ManifestFieldError {
+                error_code: INVALID_MOON_PKG_CONFIG,
+                message: error.to_string(),
+                path: later.location.file.clone(),
+                source_text: later.location.source_text.clone(),
+                declarations: labels,
+            })
         }
-        _ => return None,
-    };
-    Some(ManifestFieldError {
-        error_code: INVALID_MOON_PKG_CONFIG,
-        message: error.to_string(),
-        path: location.file.clone(),
-        source_text: location.source_text.clone(),
-        declarations,
-    })
+        _ => None,
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
