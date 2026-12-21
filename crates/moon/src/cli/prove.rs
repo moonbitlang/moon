@@ -29,7 +29,6 @@ use anyhow::{Context, bail};
 use moonbuild::{
     BuildMeta,
     compile::{BuildRequest, BuildSession, MetadataOutput},
-    execution::DiagnosticLevel,
 };
 use moonbuild_rupes_recta::{
     RunMode, build_lower::prepare_moonc_process, build_plan::ArtifactKey, intent::UserIntent,
@@ -43,7 +42,7 @@ use serde::Deserialize;
 use tracing::instrument;
 
 use super::{
-    BuildFlags,
+    build_flags::BuildExecutionFlags,
     diagnostic::ManifestDiagnostics,
     selection::{
         canonicalize_with_filename, ensure_package_supports_backend, filter_pkg_by_dir,
@@ -70,48 +69,8 @@ pub(super) struct ProveSubcommand {
     #[clap(flatten)]
     pub auto_sync_flags: AutoSyncFlags,
 
-    /// Treat all warnings as errors
-    #[clap(long, short)]
-    pub deny_warn: bool,
-
-    /// Don't render diagnostics (in raw human-readable format)
-    #[clap(long)]
-    pub no_render: bool,
-
-    /// Output diagnostics in JSON format
-    #[clap(long, conflicts_with = "no_render")]
-    pub output_json: bool,
-
-    /// Warn list config
-    #[clap(long, allow_hyphen_values = true)]
-    pub warn_list: Option<String>,
-
-    /// Set the max number of jobs to run in parallel
-    #[clap(short = 'j', long)]
-    pub jobs: Option<usize>,
-
-    /// Render no-location diagnostics starting from a certain level
-    #[clap(long, value_name = "MIN_LEVEL", default_value = "error")]
-    pub render_no_loc: DiagnosticLevel,
-
-    /// Limit the number of rendered diagnostics
-    #[clap(long = "diagnostic-limit", value_name = "N")]
-    pub diagnostic_limit: Option<usize>,
-}
-
-impl ProveSubcommand {
-    pub(super) fn to_build_flags(&self) -> BuildFlags {
-        BuildFlags {
-            deny_warn: self.deny_warn,
-            no_render: self.no_render,
-            output_json: self.output_json,
-            warn_list: self.warn_list.clone(),
-            jobs: self.jobs,
-            render_no_loc: self.render_no_loc,
-            diagnostic_limit: self.diagnostic_limit,
-            ..BuildFlags::default()
-        }
-    }
+    #[clap(flatten)]
+    pub execution: BuildExecutionFlags,
 }
 
 #[instrument(skip_all)]
@@ -150,7 +109,7 @@ pub(super) fn run_prove(
         target_dir,
         ..
     } = &dirs;
-    let build_flags = cmd.to_build_flags();
+    let build_flags = cmd.execution.to_build_flags();
     let verif_dir = target_dir.join("verif");
     let why3_config_path = cmd
         .why3_config
@@ -258,7 +217,7 @@ pub(super) fn run_prove(
             }
         }
     }
-    let parallelism = moonbuild::execution::resolve_parallelism(cmd.jobs).max(1);
+    let parallelism = moonbuild::execution::resolve_parallelism(build_flags.jobs).max(1);
     let package_reports = crate::run::default_rt()?
         .block_on(crate::run::run_with_parallelism(
             proofs.into_iter().map(|proof| async move {

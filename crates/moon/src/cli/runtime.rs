@@ -194,8 +194,8 @@ fn run_moon(mut invocation: MoonInvocation) -> i32 {
         MoonBuildSubcommands::Test(cmd) => cmd.build_flags.output_style(),
         MoonBuildSubcommands::Bench(cmd) => cmd.build_flags.output_style(),
         MoonBuildSubcommands::Run(cmd) => cmd.build_flags.output_style(),
-        MoonBuildSubcommands::Bundle(cmd) => cmd.build_flags.output_style(),
-        MoonBuildSubcommands::Prove(cmd) => cmd.to_build_flags().output_style(),
+        MoonBuildSubcommands::Bundle(cmd) => cmd.execution.to_build_flags().output_style(),
+        MoonBuildSubcommands::Prove(cmd) => cmd.execution.to_build_flags().output_style(),
         _ => OutputStyle::Fancy,
     };
     let result = dispatch(invocation.flags, command, &output);

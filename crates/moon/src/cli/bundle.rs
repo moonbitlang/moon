@@ -26,20 +26,25 @@ use moonbuild::execution::BuildInput;
 use moonbuild_rupes_recta::BuildConfiguration;
 use moonbuild_rupes_recta::{RunMode, build_lower::WarningCondition, intent::UserIntent};
 use mooncake::cli::AutoSyncFlags;
-use moonutil::{
-    command_output::CommandOutput, project::PackageDirs, target::TargetBackend, user_log::UserLog,
-};
-use std::path::Path;
+use moonutil::{command_output::CommandOutput, project::PackageDirs, target::TargetBackend};
 use tracing::instrument;
 
-use super::BuildFlags;
+use super::{BuildFlags, build_flags::BuildExecutionFlags};
 
 /// Bundle the module
 #[derive(Debug, clap::Parser)]
 #[clap(hide(true))]
 pub(super) struct BundleSubcommand {
+    /// Select output target
+    #[clap(long, value_delimiter = ',')]
+    pub target: Vec<SurfaceTarget>,
+
+    /// Sort input files (accepted for compatibility)
+    #[clap(long)]
+    pub sort_input: bool,
+
     #[clap(flatten)]
-    pub build_flags: BuildFlags,
+    pub execution: BuildExecutionFlags,
 
     /// Bundle all targets
     #[clap(long)]
@@ -61,79 +66,52 @@ pub(super) fn run_bundle(
         .select(output.user_log())?
         .package_dirs()?;
 
-    let mut surface_targets = cmd.build_flags.target.clone();
+    let mut surface_targets = cmd.target;
     if cmd.all {
         surface_targets.push(SurfaceTarget::All);
     }
-
-    if surface_targets.is_empty() {
-        return run_bundle_internal(&cli, &cmd, &dirs, None, output);
-    }
-
     let targets = lower_surface_targets(&surface_targets);
-    let discovered = sync_and_discover_bundle_project(&cmd, &dirs, output)?;
-    let session = BuildSession::new(&dirs.target_dir, cli.dry_run, output.user_log())?;
-    run_bundle_rr_from_discovered(&session, &cli, &cmd, &dirs, &targets, discovered, output)
-        .with_context(|| match targets.as_slice() {
-            [target] => format!("failed to run bundle for target {target:?}"),
-            _ => format!("failed to run bundle for targets {targets:?}"),
-        })
+    let flags = cmd.execution.to_build_flags();
+    let frozen = cmd.auto_sync_flags.frozen;
+    let preparation =
+        moonbuild::prepare::ProjectPreparationConfig::new(frozen, flags.enable_coverage)
+            .with_jobs(flags.jobs);
+    let diagnostics = ManifestDiagnostics::rendered(output, Some(&flags));
+    let discovered = diagnostics.finish(moonbuild::prepare::sync_and_discover_project(
+        &preparation,
+        &dirs,
+        output.user_log(),
+        &diagnostics,
+    ))?;
+    let result =
+        run_bundle_rr_from_discovered(&cli, &flags, frozen, &dirs, &targets, discovered, output);
+    match targets.as_slice() {
+        [] => result,
+        [target] => result.with_context(|| format!("failed to run bundle for target {target:?}")),
+        _ => result.with_context(|| format!("failed to run bundle for targets {targets:?}")),
+    }
 }
 
-#[instrument(skip_all)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn run_bundle_internal(
-    cli: &UniversalFlags,
-    cmd: &BundleSubcommand,
-    dirs: &PackageDirs,
-    selected_target_backend: Option<TargetBackend>,
-    output: &CommandOutput,
-) -> anyhow::Result<i32> {
-    run_bundle_internal_rr(cli, cmd, dirs, selected_target_backend, output)
-}
-
-#[instrument(skip_all)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn run_bundle_internal_rr(
-    cli: &UniversalFlags,
-    cmd: &BundleSubcommand,
-    dirs: &PackageDirs,
-    selected_target_backend: Option<TargetBackend>,
-    output: &CommandOutput,
-) -> anyhow::Result<i32> {
-    let discovered = sync_and_discover_bundle_project(cmd, dirs, output)?;
-    let session = BuildSession::new(&dirs.target_dir, cli.dry_run, output.user_log())?;
-    run_bundle_rr_from_discovered(
-        &session,
-        cli,
-        cmd,
-        dirs,
-        selected_target_backend.as_slice(),
-        discovered,
-        output,
-    )
-}
-
-/// Plans and executes a bundle from a discovered project.
-///
-/// The supplied session protects planning and execution with the target-directory lock.
+/// Plans and executes a bundle under one target-directory lock.
 fn run_bundle_rr_from_discovered(
-    session: &BuildSession,
     cli: &UniversalFlags,
-    cmd: &BundleSubcommand,
+    flags: &BuildFlags,
+    frozen: bool,
     dirs: &PackageDirs,
     selected_target_backends: &[TargetBackend],
     discovered: moonbuild_rupes_recta::DiscoveredProject,
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
+    let session = BuildSession::new(&dirs.target_dir, cli.dry_run, output.user_log())?;
     let source_dir = &dirs.source_dir;
     let planned_runs = plan_bundle_rr_from_discovered(
-        session,
+        &session,
         cli,
-        cmd,
+        flags,
+        frozen,
         selected_target_backends,
         discovered,
-        &ManifestDiagnostics::rendered(output, Some(&cmd.build_flags)),
+        &ManifestDiagnostics::rendered(output, Some(flags)),
     )?;
 
     if cli.dry_run {
@@ -148,8 +126,7 @@ fn run_bundle_rr_from_discovered(
         let build_input = BuildInput::compose(build_inputs)?;
 
         let result = session.execute(
-            &cmd.build_flags
-                .execution_config(&cli.unstable_feature, cli.verbose),
+            &flags.execution_config(&cli.unstable_feature, cli.verbose),
             build_input,
             &build_metas.iter().collect::<Vec<_>>(),
             MetadataOutput::Compiler,
@@ -159,31 +136,12 @@ fn run_bundle_rr_from_discovered(
     }
 }
 
-fn sync_and_discover_bundle_project(
-    cmd: &BundleSubcommand,
-    dirs: &PackageDirs,
-    output: &CommandOutput,
-) -> anyhow::Result<moonbuild_rupes_recta::DiscoveredProject> {
-    let preparation_config = moonbuild::prepare::ProjectPreparationConfig::new(
-        cmd.auto_sync_flags.frozen,
-        cmd.build_flags.enable_coverage,
-    )
-    .with_jobs(cmd.build_flags.jobs);
-    let diagnostics = ManifestDiagnostics::rendered(output, Some(&cmd.build_flags));
-    let discovery = moonbuild::prepare::sync_and_discover_project(
-        &preparation_config,
-        dirs,
-        output.user_log(),
-        &diagnostics,
-    );
-    diagnostics.finish(discovery)
-}
-
 /// Selects backends, resolves packages, then plans one bundle per backend.
 pub(super) fn plan_bundle_rr_from_discovered(
     session: &BuildSession,
     cli: &UniversalFlags,
-    cmd: &BundleSubcommand,
+    flags: &BuildFlags,
+    frozen: bool,
     selected_target_backends: &[TargetBackend],
     discovered: moonbuild_rupes_recta::DiscoveredProject,
     reporter: &ManifestDiagnostics<'_>,
@@ -199,7 +157,7 @@ pub(super) fn plan_bundle_rr_from_discovered(
     };
     let configurations = target_backends
         .iter()
-        .map(|&backend| cmd.build_flags.configuration(backend, RunMode::Bundle))
+        .map(|&backend| flags.configuration(backend, RunMode::Bundle))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let resolved_project =
         reporter.finish_resolution(discovered.resolve_packages(&target_backends), user_log)?;
@@ -209,11 +167,10 @@ pub(super) fn plan_bundle_rr_from_discovered(
             plan_bundle_rr_from_resolved(
                 session,
                 cli,
-                cmd,
-                session.target_dir(),
+                flags,
+                frozen,
                 configuration,
                 resolved_project.clone(),
-                user_log,
             )
         })
         .collect()
@@ -222,37 +179,27 @@ pub(super) fn plan_bundle_rr_from_discovered(
 fn plan_bundle_rr_from_resolved(
     session: &BuildSession,
     cli: &UniversalFlags,
-    cmd: &BundleSubcommand,
-    target_dir: &Path,
+    flags: &BuildFlags,
+    frozen: bool,
     configuration: BuildConfiguration,
     resolved_project: moonbuild_rupes_recta::ResolvedProject,
-    user_log: &UserLog,
 ) -> anyhow::Result<(BuildMeta, BuildInput)> {
-    let mut compile_config = cmd.build_flags.compile_config(
+    let mut compile_config = flags.compile_config(
         cli,
         configuration,
-        target_dir,
+        session.target_dir(),
         RunMode::Bundle,
-        user_log,
+        session.user_log(),
         &resolved_project,
     )?;
-    compile_config.warning_condition = if cmd.build_flags.deny_warn {
+    compile_config.warning_condition = if flags.deny_warn {
         WarningCondition::Deny
     } else {
         WarningCondition::Allow
     };
-    // The installed standard library uses release artifacts for every consumer.
-    let wasm_objects = compile_config.backend().supports_prebuilt_wasm_objects()
-        && configuration.profile == moonutil::cond_expr::OptLevel::Release
-        && !compile_config.enable_coverage;
+    let wasm_objects = compile_config.backend().supports_prebuilt_wasm_objects();
     let intent = bundle_user_intent(&resolved_project, wasm_objects);
-    session.plan(
-        compile_config,
-        intent,
-        resolved_project,
-        cmd.build_flags.jobs,
-        cmd.auto_sync_flags.frozen,
-    )
+    session.plan(compile_config, intent, resolved_project, flags.jobs, frozen)
 }
 
 fn bundle_user_intent(
