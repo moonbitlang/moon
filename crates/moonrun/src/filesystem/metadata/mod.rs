@@ -19,7 +19,7 @@
 //! Shared metadata queries and async file-kind encoding.
 
 pub(super) mod legacy;
-use super::os;
+use super::{os, raw_file_handle};
 
 // Discriminants of moonbitlang/async's FileKind ABI.
 pub(super) const FILE_KIND_UNKNOWN: i32 = 0;
@@ -40,21 +40,11 @@ pub(super) fn query_resource_stat(
     file: &crate::resource::Resource,
     fields: u32,
 ) -> crate::async_host::AsyncHostResult<os::stat::StatValues> {
-    #[cfg(unix)]
-    let raw = {
-        use std::os::fd::AsRawFd;
-        file.as_file()?.as_raw_fd()
-    };
     #[cfg(windows)]
-    let raw = {
-        use std::os::windows::io::{AsRawHandle, AsRawSocket};
-        if file.resource_class().is_socket() {
-            file.as_socket()?.as_raw_socket() as usize as os::RawFile
-        } else {
-            file.as_file()?.as_raw_handle()
-        }
-    };
-    Ok(os::stat::query_handle(raw, fields)?)
+    if file.resource_class().is_socket() {
+        return Ok(os::stat::query_socket(file.as_socket()?, fields)?);
+    }
+    Ok(os::stat::query_handle(raw_file_handle(file)?, fields)?)
 }
 
 pub(super) fn file_kind_code(kind: os::stat::FileKind) -> i32 {

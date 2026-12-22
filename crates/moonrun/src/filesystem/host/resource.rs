@@ -22,13 +22,9 @@
 //! memory and owns pending-I/O lifetimes; it does not interpret file policy.
 
 use crate::async_host::AsyncHostResult;
-#[cfg(unix)]
-use std::os::fd::AsRawFd;
-#[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
 
 use super::HostFs;
-use crate::filesystem::{FsOperation, FsTarget, metadata, os};
+use crate::filesystem::{FsOperation, FsTarget, metadata, os, raw_file_handle};
 use crate::resource::Resource;
 
 impl HostFs {
@@ -61,21 +57,13 @@ impl HostFs {
             file: file.file_grant(),
             exclusive,
         })?;
-        #[cfg(unix)]
-        let file = file.as_file()?.as_raw_fd();
-        #[cfg(windows)]
-        let file = file.as_file()?.as_raw_handle();
-        Ok(os::lock::try_lock(file, exclusive)?)
+        Ok(os::lock::try_lock(raw_file_handle(file)?, exclusive)?)
     }
 
     pub(crate) fn unlock_resource(&self, file: &Resource) -> AsyncHostResult<()> {
         // Releasing an acquired lock needs no new authority. Keep resource
         // validation, but do not introduce a policy check on cleanup.
-        #[cfg(unix)]
-        let file = file.as_file()?.as_raw_fd();
-        #[cfg(windows)]
-        let file = file.as_file()?.as_raw_handle();
-        Ok(os::lock::unlock(file)?)
+        Ok(os::lock::unlock(raw_file_handle(file)?)?)
     }
 
     /// Perform one read with the descriptor's existing blocking mode.
@@ -83,7 +71,7 @@ impl HostFs {
     #[cfg(unix)]
     pub(crate) fn read(&self, file: &Resource, destination: &mut [u8]) -> AsyncHostResult<usize> {
         self.authorize(FsOperation::ReadResource(file.file_grant()))?;
-        Ok(os::io::read(file.as_file()?.as_raw_fd(), destination)?)
+        Ok(os::io::read(raw_file_handle(file)?, destination)?)
     }
 
     /// Perform one write with the descriptor's existing blocking mode.
@@ -91,7 +79,7 @@ impl HostFs {
     #[cfg(unix)]
     pub(crate) fn write(&self, file: &Resource, source: &[u8]) -> AsyncHostResult<usize> {
         self.authorize(FsOperation::WriteResource(file.file_grant()))?;
-        Ok(os::io::write(file.as_file()?.as_raw_fd(), source)?)
+        Ok(os::io::write(raw_file_handle(file)?, source)?)
     }
 
     /// Start a read whose completion is owned by Async Host.
@@ -108,7 +96,7 @@ impl HostFs {
     ) -> AsyncHostResult<usize> {
         u32::try_from(buffer.len()).map_err(|_| crate::async_host::AsyncHostError::Fault)?;
         self.authorize(FsOperation::ReadResource(file.file_grant()))?;
-        Ok(unsafe { os::io::read(file.as_file()?.as_raw_handle(), buffer, overlapped)? })
+        Ok(unsafe { os::io::read(raw_file_handle(file)?, buffer, overlapped)? })
     }
 
     /// Start a write whose completion is owned by Async Host.
@@ -125,6 +113,6 @@ impl HostFs {
     ) -> AsyncHostResult<usize> {
         u32::try_from(buffer.len()).map_err(|_| crate::async_host::AsyncHostError::Fault)?;
         self.authorize(FsOperation::WriteResource(file.file_grant()))?;
-        Ok(unsafe { os::io::write(file.as_file()?.as_raw_handle(), buffer, overlapped)? })
+        Ok(unsafe { os::io::write(raw_file_handle(file)?, buffer, overlapped)? })
     }
 }

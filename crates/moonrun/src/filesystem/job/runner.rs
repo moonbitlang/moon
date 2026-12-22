@@ -23,10 +23,6 @@
 //! Job dispatch does not perform a separate permission or pathname pass.
 
 use std::ffi::OsString;
-#[cfg(unix)]
-use std::os::fd::AsRawFd;
-#[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
 
 use crate::async_host::{AsyncHostError, AsyncHostResult};
 use crate::resource::{Resource, ResourcePublication, ResourceRef};
@@ -36,19 +32,9 @@ use super::stat::{PackedStat, StatRequest};
 use super::{FileTimeResult, OpenJobResult, RealpathJobResult, job_path, take_execution_path};
 use crate::filesystem::metadata::query_resource_stat;
 use crate::filesystem::os::stat::StatValues;
-use crate::filesystem::{FileGrant, FsOperation, FsPath, FsTarget, HostFs};
+use crate::filesystem::{FileGrant, FsOperation, FsPath, FsTarget, HostFs, raw_file_handle};
 
-use crate::filesystem::os::{self, RawFile, metadata};
-
-#[cfg(unix)]
-pub(super) fn raw_file_handle(file: &Resource) -> AsyncHostResult<RawFile> {
-    Ok(file.as_file()?.as_raw_fd())
-}
-
-#[cfg(windows)]
-pub(super) fn raw_file_handle(file: &Resource) -> AsyncHostResult<RawFile> {
-    Ok(file.as_file()?.as_raw_handle())
-}
+use crate::filesystem::os::{self, metadata};
 
 ported_fns! {
     #[ported(
@@ -488,7 +474,7 @@ ported_fns! {
         let inotify = inotify.take().ok_or(AsyncHostError::Badf)?;
 
         Ok(i64::from(os::watch::add_file(
-            inotify.as_file()?.as_raw_fd(),
+            raw_file_handle(&inotify)?,
             &path,
             is_dir,
         )?))

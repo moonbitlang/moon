@@ -24,6 +24,19 @@ use std::io;
 
 use super::RawFile;
 
+/// Validate an opened directory before traversal. A Windows no-follow open
+/// can still return a handle to the reparse point itself.
+#[cfg(windows)]
+pub(in crate::filesystem) fn ensure_not_reparse_point(file: &std::fs::File) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::from(io::ErrorKind::NotADirectory));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 pub(in crate::filesystem) type FileInfo = libc::stat;
 #[cfg(windows)]
@@ -191,4 +204,27 @@ pub(in crate::filesystem) fn file_type(file: RawFile) -> io::Result<(u32, bool)>
     } else {
         Ok((file_type, is_socket))
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn traversal_checks_the_opened_directory_instead_of_the_junction_target() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("target");
+    let link = root.path().join("link");
+    std::fs::create_dir(&target).unwrap();
+    super::symlink::create(target.as_os_str(), link.as_os_str(), false).unwrap();
+
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    ensure_not_reparse_point(&options.open(target).unwrap()).unwrap();
+    let error = ensure_not_reparse_point(&options.open(link).unwrap()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
 }

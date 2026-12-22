@@ -325,6 +325,28 @@ fn wildcard_write_grant_allows_creation_outside_policy_directory() {
 }
 
 #[test]
+fn relative_write_prepares_contents_before_replacing_file_in_fixed_cwd() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = Path::new("output.txt");
+    let target = directory.path().join(path);
+    std::fs::write(&target, b"previous contents").unwrap();
+    let host = HostFs::with_policy(
+        None,
+        Arc::new(Env::ambient()),
+        Arc::new(WorkingDirectory::Fixed(directory.path().to_owned())),
+    );
+
+    host.write_file_with(path, || {
+        assert_eq!(std::fs::read(&target).unwrap(), b"previous contents");
+        Ok::<_, FsError>(b"new")
+    })
+    .unwrap();
+
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    assert_eq!(host.read_file(path).unwrap(), b"new");
+}
+
+#[test]
 fn relative_at_authorization_uses_the_open_directory_path() {
     let tmp = tempfile::tempdir().unwrap();
     let allowed = tmp.path().join("allowed");

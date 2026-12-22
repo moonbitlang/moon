@@ -28,7 +28,7 @@ use std::ffi::{OsStr, OsString};
 
 use crate::async_host::buffers::CBufferLease;
 use crate::async_host::{AsyncHostError, AsyncHostResult};
-use crate::filesystem::{FsPath, HostFs};
+use crate::filesystem::{FsPath, HostFs, raw_file_handle};
 use crate::guest_memory::GuestMemory;
 use crate::resource::{Resource, ResourcePublication, ResourceRef};
 
@@ -806,7 +806,7 @@ fn job_path<'a>(parent: Option<&Resource>, path: &'a OsStr) -> AsyncHostResult<F
     match parent {
         None => Ok(FsPath::Cwd(path)),
         Some(parent) => Ok(FsPath::AtHandle {
-            directory: runner::raw_file_handle(parent)?,
+            directory: raw_file_handle(parent)?,
             path,
         }),
     }

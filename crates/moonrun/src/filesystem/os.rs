@@ -40,17 +40,14 @@ pub(crate) type RawFile = std::os::fd::RawFd;
 #[cfg(windows)]
 pub(crate) type RawFile = std::os::windows::io::RawHandle;
 
-pub(super) fn raw_file(file: &std::fs::File) -> RawFile {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        file.as_raw_fd()
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        file.as_raw_handle()
-    }
+#[cfg(unix)]
+pub(super) fn raw_file(file: &impl std::os::fd::AsRawFd) -> RawFile {
+    file.as_raw_fd()
+}
+
+#[cfg(windows)]
+pub(super) fn raw_file(file: &impl std::os::windows::io::AsRawHandle) -> RawFile {
+    file.as_raw_handle()
 }
 
 /// Runs one blocking OS call. Callers may bracket it with cancellation, but the
