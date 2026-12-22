@@ -193,6 +193,7 @@ pub enum PackageResolutionError {
     ImplementTargetNotVirtual {
         package: PackageFQNWithSource,
         implements: PackageFQNWithSource,
+        location: Option<Box<SourceLocation>>,
     },
 
     #[error(
@@ -202,6 +203,7 @@ pub enum PackageResolutionError {
     OverrideNotImplementor {
         package: PackageFQNWithSource,
         virtual_override: PackageFQNWithSource,
+        location: Option<Box<SourceLocation>>,
     },
 
     #[error(
@@ -213,6 +215,7 @@ pub enum PackageResolutionError {
         virtual_pkg: PackageFQNWithSource,
         first_override: PackageFQNWithSource,
         second_override: PackageFQNWithSource,
+        declarations: Option<[Arc<ImportSource>; 2]>,
     },
 
     #[error(

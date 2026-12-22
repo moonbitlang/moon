@@ -35,11 +35,11 @@ use crate::{
     module::MoonModRule,
     moon_pkg,
     package::{
-        BoolOrLink, Import, Link, MoonPkg, MoonPkgFormatterJSON, MoonPkgGenerate, MoonPkgJSON,
-        PackageKind, PkgJSONImport, PkgJSONImportItem, PkgType, SupportedTargetsDeclKind,
-        pkg_json_imports_to_imports,
+        BoolOrLink, Import, ImportPath, ImportSource, Link, MoonPkg, MoonPkgFormatterJSON,
+        MoonPkgGenerate, MoonPkgJSON, PackageKind, PkgJSONImport, PkgJSONImportItem, PkgType,
+        SupportedTargetsDeclKind, pkg_json_imports_to_imports,
     },
-    source::{SourceText, Span},
+    source::{SourceLocation, SourceText, Span},
     supported_targets::resolve_supported_targets,
     target::TargetBackend,
 };
@@ -812,9 +812,37 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let native_stub =
         options.read_located_package_field("native_stub", "an array of file paths", path, dsl)?;
     let virtual_pkg = options.read_package_object("virtual_pkg", path, dsl)?;
-    let implement = options.read_located_package_field("implement", "a string", path, dsl)?;
-    let overrides =
+    let mut implement: Option<ImportPath> =
+        options.read_located_package_field("implement", "a string", path, dsl)?;
+    let mut overrides: Option<Vec<ImportPath>> =
         options.read_located_package_field("overrides", "an array of package names", path, dsl)?;
+    let reference = |span: &Span| {
+        Arc::new(ImportSource {
+            location: SourceLocation {
+                file: path.to_owned(),
+                span: Some(span.clone()),
+                source_text: Some(Arc::clone(source)),
+            },
+            alias: None,
+            import_all: None,
+        })
+    };
+    for field in &dsl.field_locations {
+        match field.name.as_str() {
+            "implement" => {
+                if let (Some(target), Some(span)) = (&mut implement, &field.value) {
+                    target.source = Some(reference(span));
+                }
+            }
+            "overrides" => {
+                // Match by occurrence. The same path can be overridden twice.
+                for (target, spans) in overrides.iter_mut().flatten().zip(&field.imports) {
+                    target.source = Some(reference(&spans.path));
+                }
+            }
+            _ => {}
+        }
+    }
     let max_concurrent_tests = options.read_located_package_field(
         "max_concurrent_tests",
         "an unsigned 32-bit integer",
@@ -978,8 +1006,10 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         supported_targets: supported_backends,
         native_stub: j.native_stub,
         virtual_pkg: j.virtual_pkg,
-        implement: j.implement,
-        overrides: j.overrides,
+        implement: j.implement.map(Into::into),
+        overrides: j
+            .overrides
+            .map(|paths| paths.into_iter().map(Into::into).collect()),
         max_concurrent_tests: j.max_concurrent_tests,
         regex_backend: j.regex_backend,
         local_rules: j.rule,

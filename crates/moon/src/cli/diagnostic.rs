@@ -111,7 +111,11 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
             import,
             location: Some(location),
             ..
-        } => Some(import_diagnostic(location, import, error.to_string())),
+        } => Some(import_diagnostic(
+            location,
+            import,
+            format!("Cannot find package `{import}`"),
+        )),
         PackageResolutionError::ImportNotImportedByModule {
             import,
             module,
@@ -123,11 +127,56 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
                 location,
                 package,
                 format!(
-                    "Module `{}` must declare a dependency on `{}` to import `{package}`",
+                    "Module `{}` must declare a dependency on `{}` to use package `{package}`",
                     module.name(),
                     package.module().name(),
                 ),
             ))
+        }
+        PackageResolutionError::ImplementTargetNotVirtual {
+            implements,
+            location: Some(location),
+            ..
+        } => Some(import_diagnostic(
+            location,
+            implements.fqn(),
+            format!("Package `{}` is not a virtual package", implements.fqn()),
+        )),
+        PackageResolutionError::OverrideNotImplementor {
+            virtual_override,
+            location: Some(location),
+            ..
+        } => Some(import_diagnostic(
+            location,
+            virtual_override.fqn(),
+            format!(
+                "Package `{}` does not implement a virtual package",
+                virtual_override.fqn()
+            ),
+        )),
+        PackageResolutionError::VirtualOverrideConflict {
+            virtual_pkg,
+            declarations: Some([first, second]),
+            ..
+        } => {
+            let earlier = &first.location;
+            let later = &second.location;
+            if earlier.file != later.file {
+                return None;
+            }
+            Some(ManifestFieldError {
+                error_code: INVALID_MOON_PKG_CONFIG,
+                message: format!(
+                    "Virtual package `{}` is overridden more than once",
+                    virtual_pkg.fqn()
+                ),
+                path: later.file.clone(),
+                source_text: later.source_text.clone(),
+                declarations: vec![
+                    (ManifestFieldLabel::ConflictingOverride, later.span.clone()?),
+                    (ManifestFieldLabel::FirstOverride, earlier.span.clone()?),
+                ],
+            })
         }
         PackageResolutionError::CannotImportVirtualImplementation {
             dependency,

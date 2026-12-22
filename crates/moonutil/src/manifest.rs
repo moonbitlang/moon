@@ -83,12 +83,15 @@ pub enum ManifestFieldLabel {
     ImportPath(String),
     ImportAlias(String),
     DefaultImportAlias(String),
+    FirstOverride,
+    ConflictingOverride,
 }
 
 impl ManifestFieldLabel {
     pub fn name(&self) -> &str {
         match self {
             Self::Syntax => "syntax",
+            Self::FirstOverride | Self::ConflictingOverride => "overrides",
             Self::Key(name)
             | Self::Value(name)
             | Self::ImportPath(name)
@@ -104,9 +107,11 @@ impl fmt::Display for ManifestFieldLabel {
             Self::Syntax => f.write_str("here"),
             Self::Key(name) => write!(f, "`{name}` declared here"),
             Self::Value(name) => write!(f, "value of `{name}`"),
-            Self::ImportPath(_) => f.write_str("package imported here"),
+            Self::ImportPath(_) => f.write_str("package referenced here"),
             Self::ImportAlias(name) => write!(f, "declares alias `@{name}`"),
             Self::DefaultImportAlias(name) => write!(f, "defaults to `@{name}`"),
+            Self::FirstOverride => f.write_str("first override here"),
+            Self::ConflictingOverride => f.write_str("conflicting override here"),
         }
     }
 }

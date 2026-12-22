@@ -86,7 +86,7 @@ fn object(fields: Vec<Field>) -> Result<Value, ParseError> {
 fn option_import_spans(field: &Field) -> Vec<ImportSpans> {
     if !matches!(
         field.key.inner.as_str(),
-        "import" | "test-import" | "test_import" | "wbtest-import" | "wbtest_import"
+        "import" | "test-import" | "test_import" | "wbtest-import" | "wbtest_import" | "overrides"
     ) {
         return Vec::new();
     }

@@ -18,7 +18,12 @@
 
 use super::*;
 
-fn assert_import_error(command: snapbox::cmd::Command, path: &Path, loc: &str, message: &str) {
+fn assert_import_error(
+    command: snapbox::cmd::Command,
+    path: &Path,
+    loc: &str,
+    message: &str,
+) -> serde_json::Value {
     let output = command
         .args(["--quiet", "--json"])
         .assert()
@@ -39,6 +44,7 @@ fn assert_import_error(command: snapbox::cmd::Command, path: &Path, loc: &str, m
         dunce::simplified(Path::new(diagnostic["path"].as_str().unwrap())),
         dunce::canonicalize(path).unwrap()
     );
+    diagnostic.clone()
 }
 
 #[test]
@@ -70,7 +76,7 @@ import { "demo/lib/math" @active }
         moon_cmd(&dir).args(["check", "--target", "native"]),
         &manifest,
         "4:10-4:25",
-        "Module `demo/app` must declare a dependency on `demo/lib` to import `demo/lib/math`",
+        "Module `demo/app` must declare a dependency on `demo/lib` to use package `demo/lib/math`",
     );
 }
 
@@ -96,6 +102,108 @@ fn virtual_implementation_error_points_to_the_import() {
         "2:3-2:18",
         "Import the virtual package instead of its implementation `demo/app/impl`",
     );
+}
+
+fn virtual_package_workspace(app: &str) -> TestDir {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.work"), "members = [\"./app\", \"./lib\"]\n").unwrap();
+    let implementation = format!("virtual(implement: \"{app}/api\")\n");
+    // The workspace makes lib visible without making it a dependency of app.
+    for (package, manifest) in [
+        ("lib/math", ""),
+        ("app/regular", ""),
+        ("app/api", "virtual(has_default: false)\n"),
+        ("app/first", &implementation),
+        ("app/second", &implementation),
+    ] {
+        std::fs::create_dir_all(dir.join(package)).unwrap();
+        std::fs::write(dir.join(package).join("moon.pkg"), manifest).unwrap();
+    }
+    std::fs::write(dir.join("lib/moon.mod"), "name = \"demo/lib\"\n").unwrap();
+    std::fs::write(dir.join("app/moon.mod"), format!("name = \"{app}\"\n")).unwrap();
+    std::fs::write(
+        dir.join("app/api/pkg.mbti"),
+        format!("package \"{app}/api\"\n"),
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn virtual_implement_errors_point_to_the_target() {
+    let dir = virtual_package_workspace("demo/app");
+    let manifest = dir.join("app/moon.pkg");
+    for (source, loc, message) in [
+        (
+            r#"virtual(implement: "demo/app/missing")"#,
+            "1:20-1:38",
+            "Cannot find package `demo/app/missing`",
+        ),
+        (
+            r#"options(implement: "demo/lib/math")"#,
+            "1:20-1:35",
+            "Module `demo/app` must declare a dependency on `demo/lib` to use package `demo/lib/math`",
+        ),
+        (
+            r#"virtual(implement: "demo/app/regular")"#,
+            "1:20-1:38",
+            "Package `demo/app/regular` is not a virtual package",
+        ),
+    ] {
+        std::fs::write(&manifest, source).unwrap();
+        assert_import_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
+    }
+}
+
+#[test]
+fn virtual_override_errors_point_to_the_invalid_entry() {
+    let dir = virtual_package_workspace("demo/app");
+    let manifest = dir.join("app/moon.pkg");
+    // A valid first override must not be highlighted with the invalid second one.
+    for (target, loc, message) in [
+        (
+            "demo/app/missing",
+            "3:3-3:21",
+            "Cannot find package `demo/app/missing`",
+        ),
+        (
+            "demo/lib/math",
+            "3:3-3:18",
+            "Module `demo/app` must declare a dependency on `demo/lib` to use package `demo/lib/math`",
+        ),
+        (
+            "demo/app/regular",
+            "3:3-3:21",
+            "Package `demo/app/regular` does not implement a virtual package",
+        ),
+    ] {
+        let source = format!("options(overrides: [\n  \"demo/app/first\",\n  \"{target}\",\n])\n");
+        std::fs::write(&manifest, source).unwrap();
+        assert_import_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
+    }
+}
+
+#[test]
+fn virtual_override_conflict_points_to_both_entries() {
+    // The first implementation must also be found for modules without a username.
+    let dir = virtual_package_workspace("app");
+    let manifest = dir.join("app/moon.pkg");
+    // Repeating the same implementation still has two distinct source ranges.
+    for (second, loc) in [("second", "3:3-3:15"), ("first", "3:3-3:14")] {
+        let source = format!("options(overrides: [\n  \"app/first\",\n  \"app/{second}\",\n])\n");
+        std::fs::write(&manifest, source).unwrap();
+        let diagnostic = assert_import_error(
+            moon_cmd(&dir).arg("check"),
+            &manifest,
+            loc,
+            "Virtual package `app/api` is overridden more than once",
+        );
+        let [first] = diagnostic["children"].as_array().unwrap().as_slice() else {
+            panic!("expected one related location: {diagnostic}");
+        };
+        assert_eq!(first["loc"], "2:3-2:14");
+        assert_eq!(first["message"], "first override here");
+    }
 }
 
 // Quiet JSON must still carry a diagnostic. A user log would disappear here.
