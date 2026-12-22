@@ -221,19 +221,12 @@ including registry entries, archives, executable artifacts, and update state.
 versioned contents below the selected cache root. Behavioral owners remain
 separate:
 
-- `RegistryClient` selects a metadata backend once and owns authenticated API
-  commands and verified downloads. `Registry` exposes exact-version and latest
-  queries without requiring a complete version history. `registry::git::GitIndex`
-  owns JSONL compatibility and the parsed index cache. Its internal `git::sync`
-  module owns Git commands and synchronization state.
-  `HttpVersionReader` performs asynchronous release queries for one operation.
-  `registry::http::HttpMetadata` shares credentials and validates responses.
-  Its internal `MetadataCache` owns disk layout, memory reuse, atomic writes and
-  immutable-content checks. Memory entries use module/version keys within one
-  API namespace; filesystem hashes are only computed for disk access.
-  Cached latest reads and current latest queries are
-  separate operations; there is no latest query deduplication or TTL. Only the
-  Git backend enumerates all versions.
+- `registry::git::GitIndex` caches parsed JSONL records. Its `git::sync` module
+  owns Git commands and synchronization state.
+- `registry::http::cache::MetadataCache` owns atomic writes and immutable release
+  checks. It keys records by module and version within one API namespace.
+  Only disk paths use hashed keys. Exact releases and observed latest versions
+  are cached separately.
 - `registry::symbols` owns symbols URL selection, conditional downloads,
   directory replacement, and its own synchronization state. Git and symbols
   synchronization share filesystem primitives but have separate update flows
