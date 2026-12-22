@@ -150,7 +150,7 @@ fn expect_import() {
 
       import {
         "path/to/pkg2",
-        "path/to/another2" as @another2,
+        "path/to/another2" @another2,
       } for "test"
 
       import {

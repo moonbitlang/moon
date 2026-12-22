@@ -930,7 +930,7 @@ import { "example/lib/none" }
 import { "example/lib/false" }
 #cfg(any(target = "native", target = "js"))
 #cfg(not(target = "js"))
-import "test" { "example/lib/native" * }
+import { "example/lib/native" * } for "test"
 import { "example/lib/unconditional" }
 "#;
     let (pkg, _) = convert_test_pkg_dsl(source).unwrap();

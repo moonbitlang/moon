@@ -111,9 +111,7 @@ struct ImportBody {
 }
 
 fn import_body<'a>() -> impl Rule<'a, ImportBody> {
-    let alias = just(T::As)
-        .or_not()
-        .ignore_then(select! { T::PackageName(alias) => alias }.spanned());
+    let alias = select! { T::PackageName(alias) => alias }.spanned();
     let item = string()
         .spanned()
         .then(alias.or_not())
@@ -122,12 +120,8 @@ fn import_body<'a>() -> impl Rule<'a, ImportBody> {
         .spanned();
     let items = list(T::LBrace, item, T::RBrace);
     let kind = select! { T::String(s) if matches!(s.as_str(), "test" | "wbtest") => s }.spanned();
-    let legacy = kind
-        .then(items.clone())
-        .map(|(kind, items)| (items, Some(kind)));
-    let modern = items.then(just(T::For).ignore_then(kind).or_not());
-    legacy
-        .or(modern)
+    items
+        .then(just(T::For).ignore_then(kind).or_not())
         .map(|(items, kind)| ImportBody { items, kind })
 }
 
@@ -355,7 +349,7 @@ fn syntax_keeps_nested_value_spans_in_the_original_text() {
 
 #[test]
 fn syntax_keeps_cfg_and_import_item_locations_before_target_selection() {
-    let source = "#cfg(not(target = \"native\"))\r\nimport { \"猫\" as @cat * } for \"test\";";
+    let source = "#cfg(not(target = \"native\"))\r\nimport { \"猫\" @cat * } for \"test\";";
     let [declaration] = parse_syntax(source).unwrap().try_into().unwrap();
     let Declaration::Import {
         conditions,
@@ -376,7 +370,7 @@ fn syntax_keeps_cfg_and_import_item_locations_before_target_selection() {
     assert_eq!(spelling(&args[0].span), "target = \"native\"");
     assert_eq!(spelling(&keyword), "import");
     let item = &items[0];
-    assert_eq!(spelling(&item.span), "\"猫\" as @cat *");
+    assert_eq!(spelling(&item.span), "\"猫\" @cat *");
     assert_eq!(spelling(&item.path.span), "\"猫\"");
     assert_eq!(spelling(&item.alias.as_ref().unwrap().span), "@cat");
     assert_eq!(spelling(item.star.as_ref().unwrap()), "*");
@@ -385,21 +379,18 @@ fn syntax_keeps_cfg_and_import_item_locations_before_target_selection() {
 
 #[test]
 fn parse_conditional_import_blocks() {
-    for (prefix, suffix, key) in [
-        ("", "", "import"),
-        ("", "for \"test\"", "test-import"),
-        ("", "for \"wbtest\"", "wbtest-import"),
-        ("\"test\"", "", "test-import"),
-        ("\"wbtest\"", "", "wbtest-import"),
+    for (suffix, key) in [
+        ("", "import"),
+        ("for \"test\"", "test-import"),
+        ("for \"wbtest\"", "wbtest-import"),
     ] {
         let dsl = parse(&format!(
             r#"
 import {{ "example/common" }}
 #cfg(target = "native")
-import {prefix} {{
+import {{
   "example/default",
   "example/renamed" @renamed,
-  "example/legacy" as @legacy,
   "example/all" *,
 }} {suffix}
 import {{ "example/after" }}
@@ -415,7 +406,6 @@ import {{ "example/after" }}
                     json!([
                         {"path": "example/default", "targets": ["Native", "LLVM"]},
                         {"path": "example/renamed", "alias": "renamed", "targets": ["Native", "LLVM"]},
-                        {"path": "example/legacy", "alias": "legacy", "targets": ["Native", "LLVM"]},
                         {"path": "example/all", "import-all": true, "targets": ["Native", "LLVM"]},
                     ]),
                 ),
@@ -569,7 +559,7 @@ fn parse_test() {
     let source = r#"
 import {
   "path/to/pkg1",
-  "path/to/pkg2" as @alias,
+  "path/to/pkg2" @alias,
   "path/to/pkg3" @alias3,
 }
 
@@ -754,37 +744,6 @@ import {
 }
 
 #[test]
-fn parse_legacy_import_syntax() {
-    let source = r#"
-import "test" {
-  "path/to/pkg1",
-}
-
-import "wbtest" {
-  "path/to/pkg2",
-}
-"#;
-    let ast = parse(source).unwrap();
-    expect_test::expect![[r#"
-            [
-                (
-                    "test-import",
-                    Array [
-                        String("path/to/pkg1"),
-                    ],
-                ),
-                (
-                    "wbtest-import",
-                    Array [
-                        String("path/to/pkg2"),
-                    ],
-                ),
-            ]
-    "#]]
-    .assert_debug_eq(&ast.entries);
-}
-
-#[test]
 fn parse_reports_integer_overflow() {
     let literal = format!("1{}", "0".repeat(400));
     let error = parse(&format!("options(value: {literal})")).unwrap_err();
@@ -881,9 +840,9 @@ mod diagnostic_snapshots {
     }
 
     #[test]
-    fn missing_import_alias_after_as() {
-        let error = parse("#cfg(true)\nimport { \"dep\" as }").unwrap_err();
-        expect!["Parsing error: unexpected token } at line 2, column 19"]
+    fn rejects_as_before_import_alias() {
+        let error = parse("#cfg(true)\nimport { \"dep\" as @alias }").unwrap_err();
+        expect!["Parsing error: unexpected token as at line 2, column 16"]
             .assert_eq(&error.to_string());
     }
 

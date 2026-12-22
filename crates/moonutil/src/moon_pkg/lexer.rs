@@ -73,8 +73,6 @@ pub enum TokenKind {
     Int(String),
     #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_owned())]
     Ident(String),
-    #[token("as")]
-    As,
     #[token("import")]
     Import,
     #[regex(
@@ -179,8 +177,8 @@ fn describe_tokens(input: &str) -> String {
 #[test]
 fn tokenize_test() {
     let input = r#"import {
-  "path/to/pkg1" as @path/alias,
-  "path/to/pkg2" as @alias,
+  "path/to/pkg1" @path/alias,
+  "path/to/pkg2" @alias,
 }
 
 import {
@@ -203,44 +201,42 @@ options(
         Import 0..6
         LBrace 7..8
         String("path/to/pkg1") 11..25
-        As 26..28
-        PackageName("path/alias") 29..40
-        Comma 40..41
-        String("path/to/pkg2") 44..58
-        As 59..61
-        PackageName("alias") 62..68
-        Comma 68..69
-        RBrace 70..71
-        Import 73..79
-        LBrace 80..81
-        String("path/to/pkg1") 84..98
-        Comma 98..99
-        RBrace 100..101
-        For 102..105
-        String("test") 106..112
-        Ident("warnings") 114..122
-        Equal 123..124
-        String("-fragile_match+all@deprecated_syntax") 125..163
-        Ident("options") 165..172
-        LParen 172..173
-        String("is_main") 176..185
-        Colon 185..186
-        True 187..191
-        Comma 191..192
-        Ident("formatter") 195..204
-        Colon 204..205
-        LBrace 206..207
-        String("ignore") 212..220
-        Colon 220..221
-        LBracket 222..223
-        String("file1.mbt") 230..241
-        Comma 241..242
-        RBracket 247..248
-        Comma 248..249
-        RBrace 252..253
-        Comma 253..254
-        RParen 255..256
-        Eof 260..260
+        PackageName("path/alias") 26..37
+        Comma 37..38
+        String("path/to/pkg2") 41..55
+        PackageName("alias") 56..62
+        Comma 62..63
+        RBrace 64..65
+        Import 67..73
+        LBrace 74..75
+        String("path/to/pkg1") 78..92
+        Comma 92..93
+        RBrace 94..95
+        For 96..99
+        String("test") 100..106
+        Ident("warnings") 108..116
+        Equal 117..118
+        String("-fragile_match+all@deprecated_syntax") 119..157
+        Ident("options") 159..166
+        LParen 166..167
+        String("is_main") 170..179
+        Colon 179..180
+        True 181..185
+        Comma 185..186
+        Ident("formatter") 189..198
+        Colon 198..199
+        LBrace 200..201
+        String("ignore") 206..214
+        Colon 214..215
+        LBracket 216..217
+        String("file1.mbt") 224..235
+        Comma 235..236
+        RBracket 241..242
+        Comma 242..243
+        RBrace 246..247
+        Comma 247..248
+        RParen 249..250
+        Eof 254..254
     "#]]
     .assert_eq(&describe_tokens(input));
 }
