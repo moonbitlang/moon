@@ -195,18 +195,13 @@ pub(super) fn upgrade(cmd: UpgradeSubcommand) -> Result<i32> {
     Ok(0)
 }
 
-fn do_upgrade(cmd: &UpgradeSubcommand, root: &str) -> Result<i32> {
-    #[cfg(unix)]
-    do_upgrade_unix(cmd, root)?;
-
-    #[cfg(windows)]
-    windows::do_upgrade_windows(cmd, root)?;
-
-    Ok(0)
+fn upgrade_dialoguer_ctrlc_handler() {
+    let _ = dialoguer::console::Term::stdout().show_cursor();
+    std::process::exit(1);
 }
 
 #[cfg(unix)]
-fn do_upgrade_unix(cmd: &UpgradeSubcommand, root: &str) -> Result<i32> {
+fn do_upgrade(cmd: &UpgradeSubcommand, root: &str) -> Result<()> {
     let exe = "sh";
     let args = [
         "-c".to_string(),
@@ -227,81 +222,37 @@ fn do_upgrade_unix(cmd: &UpgradeSubcommand, root: &str) -> Result<i32> {
         .with_context(|| format!("failed to execute command: {hint}"))?;
 
     match status.code() {
-        Some(0) => Ok(0),
+        Some(0) => Ok(()),
         _ => bail!("failed to execute command: {}", hint),
     }
 }
 
-fn upgrade_dialoguer_ctrlc_handler() {
-    #[cfg(windows)]
-    windows::copy_moon_back();
-
-    let _ = dialoguer::console::Term::stdout().show_cursor();
-    std::process::exit(1);
-}
-
 #[cfg(windows)]
-mod windows {
-    use super::*;
-    static MOON_EXE_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    static TEMP_EXE_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
-    pub(super) fn copy_moon_back() {
-        if TEMP_EXE_PATH.get().is_some() && MOON_EXE_PATH.get().is_some() {
-            let _ = std::fs::copy(TEMP_EXE_PATH.get().unwrap(), MOON_EXE_PATH.get().unwrap());
-        }
+fn do_upgrade(cmd: &UpgradeSubcommand, root: &str) -> Result<()> {
+    // The installer moves bin as a unit. Removing moon.exe here would break
+    // its hard link to moonx.exe if the installer download failed.
+    let exe = which::which("pwsh.exe").unwrap_or_else(|_| "powershell.exe".into());
+    let url = format!("{root}/install/powershell.ps1");
+    let mut command = std::process::Command::new(&exe);
+    command
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "RemoteSigned",
+            "-Command",
+            "Invoke-RestMethod -Uri $env:MOON_INSTALLER_URL -ErrorAction Stop | Invoke-Expression",
+        ])
+        .env("MOON_INSTALLER_URL", &url)
+        // Let each PowerShell edition load its own modules, including Expand-Archive.
+        .env_remove("PSModulePath");
+    if cmd.dev {
+        command.env("MOONBIT_INSTALL_DEV", "1");
     }
-
-    pub(super) fn do_upgrade_windows(cmd: &UpgradeSubcommand, root: &str) -> Result<i32> {
-        let tmp_dir = tempfile::tempdir().context("failed to create temp dir")?;
-        match _do_upgrade_windows(cmd, root, tmp_dir.path()) {
-            Ok(0) => Ok(0),
-            e => {
-                copy_moon_back();
-                e
-            }
-        }
+    let status = command
+        .status()
+        .with_context(|| format!("failed to launch {}", exe.display()))?;
+    if !status.success() {
+        bail!("{} failed to run {url} ({status})", exe.display());
     }
-
-    fn _do_upgrade_windows(
-        cmd: &UpgradeSubcommand,
-        root: &str,
-        tmp_dir: &std::path::Path,
-    ) -> Result<i32> {
-        let current_exe = std::env::current_exe().context("failed to get current moon.exe path")?;
-        let temp_exe = tmp_dir.join("moon.exe");
-        std::fs::copy(&current_exe, &temp_exe)
-            .context("failed to copy moon.exe to temp directory")?;
-        let _ = MOON_EXE_PATH.set(current_exe.clone());
-        let _ = TEMP_EXE_PATH.set(temp_exe);
-
-        if current_exe.starts_with(MOON_HOME.root()) {
-            self_replace::self_delete().context("failed to delete current moon.exe")?;
-        }
-
-        let exe = which::which("pwsh.exe").unwrap_or_else(|_| "powershell.exe".into());
-        let url = format!("{root}/install/powershell.ps1");
-        let mut command = std::process::Command::new(&exe);
-        command
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "RemoteSigned",
-                "-Command",
-                "Invoke-RestMethod -Uri $env:MOON_INSTALLER_URL -ErrorAction Stop | Invoke-Expression",
-            ])
-            .env("MOON_INSTALLER_URL", &url)
-            // Let each PowerShell edition load its own modules, including Expand-Archive.
-            .env_remove("PSModulePath");
-        if cmd.dev {
-            command.env("MOONBIT_INSTALL_DEV", "1");
-        }
-        let status = command
-            .status()
-            .with_context(|| format!("failed to launch {}", exe.display()))?;
-        if !status.success() {
-            bail!("{} failed to run {url} ({status})", exe.display());
-        }
-        Ok(0)
-    }
+    Ok(())
 }

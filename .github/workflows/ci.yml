@@ -242,13 +242,25 @@ jobs:
         run: cargo xtask ci
 
       - name: Upgrade the installed nightly toolchain
-        # Re-enable Windows when self-upgrade handles the installed moonx.exe hard link.
-        if: runner.os != 'Windows'
         shell: bash
         run: |
-          candidate="target/debug/moon"
-          installed="$HOME/.moon/bin/moon"
+          suffix=""
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=".exe"; fi
+          candidate="target/debug/moon$suffix"
+          installed="$HOME/.moon/bin/moon$suffix"
           cp "$candidate" "$installed"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            alias_path="$HOME/.moon/bin/moonx.exe"
+            # A failed download must leave the installed CLI and its hard link usable.
+            [[ "$installed" -ef "$alias_path" ]]
+            if "$installed" upgrade --force --non-interactive --base-url http://127.0.0.1:0; then
+              echo "Upgrade unexpectedly succeeded without an installer"
+              exit 1
+            fi
+            cmp "$candidate" "$installed"
+            [[ "$installed" -ef "$alias_path" ]]
+            "$alias_path" --help
+          fi
           "$installed" version --all
           "$installed" upgrade --force --non-interactive --base-url https://cli.moonbitlang.com
           if cmp -s "$candidate" "$installed"; then
@@ -256,6 +268,10 @@ jobs:
             exit 1
           fi
           "$installed" version --all
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            [[ "$installed" -ef "$alias_path" ]]
+            "$alias_path" --help
+          fi
 
   verification-test:
     needs: [typo-check, license-header-check]
