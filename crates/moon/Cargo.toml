@@ -101,9 +101,6 @@ tracing-chrome.workspace = true
 [target."cfg(target_os = \"macos\")".dependencies]
 libc.workspace = true
 
-[target."cfg(windows)".dependencies]
-self-replace.workspace = true
-
 [target."cfg(windows)".dependencies.windows-sys]
 workspace = true
 features = [
