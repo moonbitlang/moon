@@ -96,6 +96,11 @@ fn assert_pkg_dsl_matches_json(source: &str, json: Value) {
         "{source}",
     );
     assert_eq!(actual_decl, expected_decl, "{source}");
+    // Only the DSL deprecates the options(...) spelling of warn-list.
+    if source.starts_with(r#"options("warn-list":"#) {
+        assert_eq!(dsl_warnings.len(), 1);
+        assert!(dsl_warnings.remove(0).to_string().contains("warn-list"));
+    }
     assert_eq!(
         dsl_warnings
             .iter()
@@ -528,12 +533,16 @@ fn deprecated_import_all_highlights_the_written_marker() {
         parse_package(&source, Path::new("moon.pkg"), &mut warnings).unwrap();
         let [
             PackageManifestWarning::DeprecatedSyntax {
+                span: Some(option), ..
+            },
+            PackageManifestWarning::DeprecatedSyntax {
                 span: Some(span), ..
             },
         ] = warnings.as_slice()
         else {
-            panic!("expected a located deprecation for {source}: {warnings:?}");
+            panic!("expected deprecations for both the option and the marker: {warnings:?}");
         };
+        assert_eq!(&source[option.bytes.clone()], r#""import""#);
         assert_eq!(&source[span.bytes.clone()], marker);
     }
 }

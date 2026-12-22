@@ -678,16 +678,21 @@ fn manifest_warnings_follow_module_role_not_directory_name() -> anyhow::Result<(
 
     for level in [log::LevelFilter::Warn, log::LevelFilter::Error] {
         let (log, capture) = UserLog::captured(level);
-        // Only the dependency uses legacy link, so neither verbosity reports it.
+        let diagnostics = std::sync::Mutex::new(Vec::new());
         discover_for_build(
             &graph,
             &dirs,
             Some(2),
             &log,
             &|diagnostic: moonutil::diagnostic::ManifestWarning| {
-                anyhow::bail!("unexpected dependency diagnostic: {}", diagnostic.message)
+                diagnostics.lock().unwrap().push(diagnostic);
+                Ok(())
             },
         )?;
+        let diagnostics = diagnostics.into_inner().unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].path, root_dir.join("moon.pkg"));
+        assert!(diagnostics[0].message.contains("supported-targets"));
         let warnings = capture.take();
         let messages: Vec<_> = warnings
             .iter()
@@ -702,7 +707,6 @@ fn manifest_warnings_follow_module_role_not_directory_name() -> anyhow::Result<(
                         root_dir.join("moon.mod").display()
                     )
                     .as_str(),
-                    "`options(\"supported-targets\": ...)` in `moon.pkg` is deprecated. Please use `supported_targets = ...` instead.",
                     format!(
                         "Unknown configuration key `project-future` in `{}`.",
                         root_dir.join("moon.pkg").display()

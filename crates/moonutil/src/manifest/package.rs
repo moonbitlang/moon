@@ -62,7 +62,6 @@ pub enum PackageManifestWarning {
         path: PathBuf,
         key: String,
     },
-    DeprecatedSupportedTargets,
     DuplicateImport {
         package: String,
         kind: &'static str,
@@ -80,20 +79,19 @@ pub enum PackageManifestWarning {
 impl std::fmt::Display for PackageManifestWarning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ShadowedLegacyManifest { root } => write!(f,
-                "Both moon.pkg.json and moon.pkg exist at package root '{}', using the new format moon.pkg. Please remove the deprecated moon.pkg.json.", root.display()),
+            Self::ShadowedLegacyManifest { root } => write!(
+                f,
+                "Both moon.pkg.json and moon.pkg exist at package root '{}', using the new format moon.pkg. Please remove the deprecated moon.pkg.json.",
+                root.display()
+            ),
             Self::UnknownField { path, key } => write!(
                 f,
                 "Unknown configuration key `{key}` in `{}`.",
                 path.display()
             ),
-            Self::DeprecatedSupportedTargets => f.write_str(
-                "`options(\"supported-targets\": ...)` in `moon.pkg` is deprecated. Please use `supported_targets = ...` instead.",
-            ),
-            Self::DuplicateImport { package, kind } => write!(
-                f,
-                "Duplicate import of package `{package}` in `{kind}`.",
-            ),
+            Self::DuplicateImport { package, kind } => {
+                write!(f, "Duplicate import of package `{package}` in `{kind}`.",)
+            }
             Self::DeprecatedSyntax { message, .. } => f.write_str(message),
         }
     }
@@ -540,9 +538,6 @@ fn normalize_pkg_dsl(
             }
         }
     }
-    if map.contains_key("supported-targets") {
-        warnings.push(PackageManifestWarning::DeprecatedSupportedTargets);
-    }
     // Both import decoders preserve item order. Pair occurrences before backend selection
     // so identical paths in separate #cfg blocks keep distinct locations.
     for (name, group) in [
@@ -787,6 +782,25 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         .read::<String>(spelling, None)
         .map_err(|_| ManifestFieldError::invalid_type(path, dsl, spelling, "a string"))?
         .filter(|list| spelling != "warnings" || !list.is_empty());
+    for field in &dsl.field_locations {
+        if field.removal.is_none() {
+            continue;
+        }
+        let replacement = match field.name.as_str() {
+            "warn-list" => "warnings = \"...\"",
+            "supported-targets" => "supported_targets = \"...\"",
+            "formatter" => "formatter(...)",
+            "import" => "import { ... }",
+            "test-import" => "import { ... } for \"test\"",
+            "wbtest-import" => "import { ... } for \"wbtest\"",
+            _ => continue,
+        };
+        warnings.push(PackageManifestWarning::deprecated(
+            format!("`{}` in `options(...)` is deprecated. Use `{replacement}` at the top level instead.", field.name),
+            Some(field.key.clone()),
+            warn_list.as_deref(),
+        ));
+    }
     let proof_enabled =
         options.read_located_package_field("proof_enabled", "a boolean", path, dsl)?;
     let targets = options.read_package_object("targets", path, dsl)?;

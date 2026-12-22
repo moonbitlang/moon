@@ -1538,6 +1538,56 @@ options(
 }
 
 #[test]
+fn deprecated_package_options_highlight_keys_before_compiling() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.pkg");
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/app\"\n").unwrap();
+    std::fs::write(dir.join("x.mbt"), "pub fn x() -> Int { 1 }\n").unwrap();
+    let source = r#"options(
+  "warn-list": "-3",
+  "supported-targets": "all",
+  formatter: {},
+  "import": [],
+  "test-import": [],
+  "wbtest-import": [],
+)
+"#;
+    std::fs::write(&path, source).unwrap();
+    let report = moon_cmd(&dir)
+        .args(["check", "--json", "--deny-warn"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    assert_eq!(report["messages"], serde_json::json!([]));
+    assert!(report["summary"]["tasks_executed"].is_null());
+    assert_eq!(report["summary"]["diagnostic_errors"], 6);
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 6);
+    for (diag, (key, loc)) in diagnostics.iter().zip([
+        ("warn-list", "2:3-2:14"),
+        ("supported-targets", "3:3-3:22"),
+        ("formatter", "4:3-4:12"),
+        ("import", "5:3-5:11"),
+        ("test-import", "6:3-6:16"),
+        ("wbtest-import", "7:3-7:18"),
+    ]) {
+        assert_eq!(diag["loc"], loc);
+        assert_eq!(diag["error_code"], 27);
+        assert_eq!(diag["level"], "error");
+        assert!(diag["message"].as_str().unwrap().contains(key), "{diag}");
+        assert_eq!(
+            dunce::simplified(Path::new(diag["path"].as_str().unwrap())),
+            dunce::canonicalize(&path).unwrap()
+        );
+    }
+    std::fs::write(&path, source.replace("-3", "-27")).unwrap();
+    let report = moon_cmd(&dir).args(["check", "--json"]).assert().success();
+    let report: serde_json::Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+}
+
+#[test]
 fn duplicate_module_target_aliases_are_errors_even_when_quiet() {
     let dir = TestDir::new_empty();
     std::fs::write(
