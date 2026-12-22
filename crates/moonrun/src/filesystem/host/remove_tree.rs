@@ -112,13 +112,7 @@ impl HostFs {
                 Err(error) => return Err(error.into()),
             };
             #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-                if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    return Err(io::Error::from(io::ErrorKind::NotADirectory).into());
-                }
-            }
+            os::metadata::ensure_not_reparse_point(&file)?;
             let children = directory_entries::children(&file)?;
             let directory = Rc::new(file);
             pending.push((parent, name, Step::RemoveEmptyDirectory));

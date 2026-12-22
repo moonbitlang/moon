@@ -86,6 +86,17 @@ pub(in crate::filesystem) fn query_handle(handle: RawFile, fields: u32) -> io::R
     Ok(values)
 }
 
+/// Windows stat probes both file types and Winsock sockets. Keep the socket
+/// conversion local to this query so ordinary file I/O cannot use it.
+#[cfg(windows)]
+pub(in crate::filesystem) fn query_socket(
+    socket: std::os::windows::io::BorrowedSocket<'_>,
+    fields: u32,
+) -> io::Result<StatValues> {
+    use std::os::windows::io::AsRawSocket;
+    query_handle(socket.as_raw_socket() as usize as RawFile, fields)
+}
+
 pub(in crate::filesystem) fn query_path(
     parent: Option<RawFile>,
     path: &OsStr,

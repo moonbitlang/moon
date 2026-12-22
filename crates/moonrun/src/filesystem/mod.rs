@@ -29,6 +29,9 @@ mod os;
 #[cfg_attr(windows, path = "watch/windows.rs")]
 pub(crate) mod watch;
 
+use crate::async_host::AsyncHostResult;
+use crate::resource::Resource;
+
 pub(crate) use authorization::entry_before_directory_suffix;
 pub(crate) use authorization::{
     FileGrant, FsAuthorizer, FsOperation, FsPath, FsTarget, PolicyAuthorizer,
@@ -41,6 +44,12 @@ pub(crate) use os::openat::{Access as OpenAccess, CreateMode};
 pub(crate) use os::pipe::pipe;
 #[cfg(unix)]
 pub(crate) use os::pipe::set_cloexec;
+
+/// Validate the resource as a file without taking ownership. The caller must
+/// retain the resource for the entire operation, including parent-relative I/O.
+fn raw_file_handle(file: &Resource) -> AsyncHostResult<RawFile> {
+    Ok(os::raw_file(&file.as_file()?))
+}
 
 #[cfg(test)]
 pub(crate) use host::TEMP_DIR_PORTED_SYMBOLS;

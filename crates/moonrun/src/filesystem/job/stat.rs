@@ -20,17 +20,12 @@
 
 use std::ffi::OsString;
 
-#[cfg(unix)]
-use std::os::fd::AsRawFd;
-#[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
-
 use crate::async_host::{AsyncHostError, AsyncHostResult};
 use crate::filesystem::metadata::{file_kind_code, query_resource_stat};
 use crate::filesystem::os::stat::{self, StatValues};
 #[cfg(test)]
 use crate::filesystem::os::stat::{FileKind, StatTimestamp};
-use crate::filesystem::{FsOperation, FsTarget, HostFs};
+use crate::filesystem::{FsOperation, FsTarget, HostFs, raw_file_handle};
 use crate::resource::ResourceRef;
 
 pub(super) const STAT_FILE_KIND: u32 = 0x0001;
@@ -249,14 +244,7 @@ pub(super) fn run_statx_job(
     let parent = parent.take();
     let parent = parent.as_deref();
 
-    #[cfg(unix)]
-    let parent = parent
-        .map(|resource| resource.as_file().map(|file| file.as_raw_fd()))
-        .transpose()?;
-    #[cfg(windows)]
-    let parent = parent
-        .map(|resource| resource.as_file().map(|file| file.as_raw_handle()))
-        .transpose()?;
+    let parent = parent.map(raw_file_handle).transpose()?;
 
     let values = stat::query_path(
         parent,
@@ -544,6 +532,7 @@ mod tests {
         let network = crate::network::HostNetwork::new(None, Default::default());
         network.init_wsa().unwrap();
         let resource = std::sync::Arc::new(network.make_tcp_socket(4).unwrap());
+        assert_eq!(raw_file_handle(&resource), Err(AsyncHostError::Inval));
         let request = StatRequest::new(STAT_FILE_KIND, 16).unwrap();
         let mut result = None;
 

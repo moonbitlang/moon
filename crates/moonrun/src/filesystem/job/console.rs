@@ -17,6 +17,8 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use crate::async_host::{AsyncHostError, AsyncHostResult};
+#[cfg(windows)]
+use crate::filesystem::raw_file_handle;
 use crate::filesystem::{FsOperation, HostFs};
 use crate::resource::ResourceRef;
 use crate::upstream::ported_fns;
@@ -36,7 +38,7 @@ ported_fns! {
 
         #[cfg(windows)]
         {
-            let handle = super::runner::raw_file_handle(&file)?;
+            let handle = raw_file_handle(&file)?;
             let mut buffer = vec![0_u16; len as usize];
             let count = crate::filesystem::os::console::read(
                 handle, &mut buffer, &super::CancellableIo,
@@ -65,7 +67,7 @@ ported_fns! {
 
         #[cfg(windows)]
         {
-            let handle = super::runner::raw_file_handle(&file)?;
+            let handle = raw_file_handle(&file)?;
             let count = crate::filesystem::os::console::write(
                 handle, data, &super::CancellableIo,
             )?;

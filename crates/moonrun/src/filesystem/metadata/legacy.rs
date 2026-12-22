@@ -21,10 +21,6 @@
 //! queries. TODO: remove this module when the corresponding compatibility imports retire.
 
 use std::ffi::OsStr;
-#[cfg(unix)]
-use std::os::fd::AsRawFd;
-#[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
 
 use crate::async_host::AsyncHostResult;
 use crate::filesystem::os::{
@@ -84,17 +80,12 @@ fn windows_filetime_to_nanoseconds(ticks: i64) -> i32 {
 }
 
 pub(in crate::filesystem) fn resource_kind(file: &Resource) -> AsyncHostResult<i32> {
-    #[cfg(unix)]
-    let raw = file.as_file()?.as_raw_fd();
     #[cfg(windows)]
-    let raw = {
-        if file.resource_class().is_socket() {
-            file.as_socket()?;
-            return Ok(FILE_KIND_SOCKET);
-        }
-        file.as_file()?.as_raw_handle()
-    };
-    kind_of_fd(raw)
+    if file.resource_class().is_socket() {
+        file.as_socket()?;
+        return Ok(FILE_KIND_SOCKET);
+    }
+    kind_of_fd(crate::filesystem::raw_file_handle(file)?)
 }
 
 pub(in crate::filesystem) fn kind_by_path(
@@ -131,7 +122,7 @@ pub(in crate::filesystem) fn kind_by_path(
             },
             _blocking,
         )?;
-        kind_of_fd(file.as_raw_handle())
+        kind_of_fd(crate::filesystem::os::raw_file(&file))
     }
 }
 
