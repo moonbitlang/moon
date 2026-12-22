@@ -251,15 +251,6 @@ fn removed_alert_list_points_to_the_quoted_key() {
 }
 
 #[test]
-fn deprecated_test_import_all_points_to_the_quoted_key() {
-    assert_package_deprecation(
-        "options(\n  \"test-import-all\": true,\n)\n",
-        "2:3-2:20",
-        "`test-import-all` in moon.pkg is deprecated; use explicit imports instead.",
-    );
-}
-
-#[test]
 fn deprecated_link_exports_points_to_the_nested_key() {
     assert_package_deprecation(
         r#"pkgtype(kind: "library")
@@ -841,7 +832,8 @@ options(
   link: {
     "native": { "cc_link_flags": "-lm" },
     "wasm-gc": { "exports": [] }
-  }
+  },
+  "test-import-all": "ignored",
 )
 "#,
     )
@@ -870,6 +862,7 @@ Warning: [0027]
    │         ╰─────── `alert-list` is no longer supported by Moon. Use `warnings` in `moon.pkg`, for example `warnings = "-alert_foo"` for `-foo`.
 ───╯
 Warning: Unknown configuration key `bin-name` in `[..]/moon.pkg`.
+Warning: Unknown configuration key `test-import-all` in `[..]/moon.pkg`.
 Warning: [0027]
    ╭─[ [..]/moon.pkg:3:3 ]
    │
@@ -1194,11 +1187,6 @@ dev_build(input: "b", output: "c")"#,
             r#"options(overrides: ["example/impl", 42])"#,
             "`overrides` must be an array of package names",
             "1:20-1:40",
-        ),
-        (
-            r#"options("test-import-all": "yes")"#,
-            "`test-import-all` must be a boolean",
-            "1:28-1:33",
         ),
         (
             r#"experimental = "yes""#,

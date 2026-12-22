@@ -208,11 +208,6 @@ pub struct MoonPkgJSON {
     #[schemars(rename = "warn-list")]
     pub warn_list: Option<String>,
 
-    // TODO: Remove recognition when moonc stops reading this deprecated option.
-    #[serde(rename = "test-import-all", skip_serializing)]
-    #[schemars(skip)]
-    pub legacy_test_import_all: Option<bool>,
-
     /// Whether this package participates in proof-oriented workflows.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(alias = "proof-enabled")]

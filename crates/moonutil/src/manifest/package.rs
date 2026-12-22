@@ -784,10 +784,6 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         .read::<String>(spelling, None)
         .map_err(|_| ManifestFieldError::invalid_type(path, dsl, spelling, "a string"))?
         .filter(|list| spelling != "warnings" || !list.is_empty());
-    // TODO: Remove recognition when moonc stops reading this deprecated option.
-    // This does not restore Moon's removed test-import-all behavior.
-    let legacy_test_import_all: Option<bool> =
-        options.read_located_package_field("test-import-all", "a boolean", path, dsl)?;
     let proof_enabled =
         options.read_located_package_field("proof_enabled", "a boolean", path, dsl)?;
     let targets = options.read_package_object("targets", path, dsl)?;
@@ -872,13 +868,6 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         unknown.extend(unknown_field_paths(&pkgtype.extra, "pkgtype"));
     }
     collect_unknown_fields(unknown, path, warnings);
-    if legacy_test_import_all.is_some() {
-        warnings.push(PackageManifestWarning::deprecated(
-            "`test-import-all` in moon.pkg is deprecated; use explicit imports instead.".into(),
-            Some(option_key(dsl, "test-import-all")),
-            warn_list.as_deref(),
-        ));
-    }
     imports.collect_warnings(warn_list.as_deref(), warnings);
     let (is_main, force_link) = resolve_package_kind(
         pkgtype.as_ref(),
@@ -959,14 +948,6 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         whitebox: pkg_json_imports_to_imports(j.wbtest_import),
         blackbox: pkg_json_imports_to_imports(j.test_import),
     };
-    if j.legacy_test_import_all.is_some() {
-        warnings.push(PackageManifestWarning::deprecated(
-            "`test-import-all` in moon.pkg.json is deprecated; use explicit imports instead."
-                .into(),
-            None,
-            j.warn_list.as_deref(),
-        ));
-    }
     imports.collect_warnings(j.warn_list.as_deref(), warnings);
 
     let (is_main, force_link) = resolve_package_kind(
