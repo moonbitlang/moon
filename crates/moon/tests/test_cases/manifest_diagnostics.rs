@@ -1021,9 +1021,9 @@ fn invalid_package_values_are_check_json_diagnostics() {
             "1:8-1:16",
         ),
         (
-            r#"import { "e/pkg" as }"#,
-            "unexpected token }",
-            "1:21-1:22",
+            r#"import { "e/pkg" as @old }"#,
+            "unexpected token as",
+            "1:18-1:20",
         ),
         (
             "warnings = // missing value\r\n",
