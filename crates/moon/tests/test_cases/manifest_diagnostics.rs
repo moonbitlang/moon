@@ -32,6 +32,7 @@ fn assert_manifest_error(
     let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
     assert_eq!(report["messages"], serde_json::json!([]));
     assert_eq!(report["summary"]["moon_errors"], 0);
+    assert!(report["summary"]["tasks_executed"].is_null());
     assert_eq!(report["summary"]["diagnostic_errors"], 1);
     let [diagnostic] = report["diagnostics"].as_array().unwrap().as_slice() else {
         panic!("expected one diagnostic: {report}");
@@ -329,7 +330,11 @@ Error: [0027] [..]/moon.pkg.json: `link: true` is deprecated; remove it from exe
 fn build_commands_finish_manifest_diagnostics_before_stopping() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
-    std::fs::write(dir.join("moon.pkg"), "options(is_main: true, link: true)\n").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        "options(is_main: true, link: false)\n",
+    )
+    .unwrap();
     // No command may reach the compiler after the discovery phase is rejected.
     std::fs::write(dir.join("main.mbt"), "this is deliberately invalid\n").unwrap();
     for command in ["build", "run", "test", "bench", "bundle"] {
@@ -358,7 +363,7 @@ fn terminal_commands_finish_manifest_diagnostics_before_side_effects() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     std::fs::write(
         dir.join("moon.pkg"),
-        "warnings = \"@27\"\noptions(is_main: true, link: true)\n",
+        "warnings = \"@27\"\noptions(is_main: true, link: false)\n",
     )
     .unwrap();
     let source = "fn main{println(\"hello\")}\n";
@@ -379,16 +384,16 @@ fn terminal_commands_finish_manifest_diagnostics_before_side_effects() {
 Error: [0027]
    ╭─[ [..]moon.pkg:2:9 ]
    │
- 2 │ options(is_main: true, link: true)
+ 2 │ options(is_main: true, link: false)
    │         ───┬───[..]
    │            ╰───── `is-main: true` is deprecated; use `pkgtype(kind: "executable")` instead.
 ───╯
 Error: [0027]
    ╭─[ [..]moon.pkg:2:24 ]
    │
- 2 │ options(is_main: true, link: true)
+ 2 │ options(is_main: true, link: false)
    │                        ──┬─[..]
-   │                          ╰─── `link: true` is deprecated; remove it from executable packages.
+   │                          ╰─── `link: false` is deprecated; remove it.
 ───╯
 
 "#]]);
@@ -409,7 +414,7 @@ Error: [0027]
     assert_eq!(report["status"], "failure");
     assert_eq!(
         report["error"],
-        "`is-main: true` is deprecated; use `pkgtype(kind: \"executable\")` instead.\n`link: true` is deprecated; remove it from executable packages."
+        "`is-main: true` is deprecated; use `pkgtype(kind: \"executable\")` instead.\n`link: false` is deprecated; remove it."
     );
     assert_eq!(report["logs"], serde_json::json!([]));
     assert_eq!(report["nodes"], serde_json::json!([]));
@@ -419,7 +424,11 @@ Error: [0027]
 fn denied_manifest_warnings_are_all_reported_before_stopping_check() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
-    std::fs::write(dir.join("moon.pkg"), "options(is_main: true, link: true)\n").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        "options(is_main: true, link: false)\n",
+    )
+    .unwrap();
     // Compilation must not start after discovery reports denied warnings.
     std::fs::write(dir.join("main.mbt"), "this is deliberately invalid\n").unwrap();
 
@@ -1137,7 +1146,7 @@ dev_build(input: "b", output: "c")"#,
         ),
         (
             r#"supported_targets = 42"#,
-            "`supported_targets` must be a backend expression string or an array of backend names",
+            "`supported_targets` must be a string",
             "1:21-1:23",
         ),
         (
@@ -1147,7 +1156,7 @@ dev_build(input: "b", output: "c")"#,
         ),
         (
             r#"supported_targets = ["js", "bogus"]"#,
-            "invalid backend: bogus, only support wasm, wasm-gc, js, native, llvm",
+            "`supported_targets` must be a string",
             "1:21-1:36",
         ),
         (
@@ -1172,7 +1181,7 @@ dev_build(input: "b", output: "c")"#,
         ),
         (
             r#"options = "oops""#,
-            "`options` must be an object",
+            "use `options(...)` instead of assigning to `options`",
             "1:11-1:17",
         ),
         (
@@ -1424,6 +1433,48 @@ fn module_configuration_types_are_checked_without_moonc() {
         ),
     ] {
         std::fs::write(&path, format!("name = \"demo/app\"\n{declaration}\n")).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+}
+
+#[test]
+fn package_configuration_errors_stop_before_compilation() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/app\"\n").unwrap();
+    let path = dir.join("moon.pkg");
+    for (source, loc, message) in [
+        (
+            "options = {}",
+            "1:11-1:13",
+            "use `options(...)` instead of assigning to `options`",
+        ),
+        (
+            "options(options: true)",
+            "1:9-1:16",
+            "Duplicate key 'options'",
+        ),
+        (
+            "supported_targets = [\"js\"]",
+            "1:21-1:27",
+            "`supported_targets` must be a string",
+        ),
+        (
+            "pkgtype(kind: \"executable\")\noptions(is_main: true)",
+            "2:9-2:16",
+            "Duplicate key 'pkgtype'",
+        ),
+        (
+            "options(link: true)\npkgtype(kind: \"foreign_library\")",
+            "2:1-2:8",
+            "Duplicate key 'pkgtype'",
+        ),
+        (
+            "options(is_main: true, link: true)",
+            "1:24-1:28",
+            "Duplicate key 'pkgtype'",
+        ),
+    ] {
+        std::fs::write(&path, source).unwrap();
         assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
     }
 }

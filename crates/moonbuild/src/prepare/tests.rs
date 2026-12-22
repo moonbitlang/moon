@@ -194,7 +194,7 @@ fn package_kind_resolution_and_migration_warnings() {
             std::fs::write(&path, source).unwrap();
             for is_project_owned in [true, false] {
                 let (log, capture) = UserLog::captured(log::LevelFilter::Warn);
-                let (package, _) = read_package_desc_file_from_path_with_supported_targets_decl(
+                let result = read_package_desc_file_from_path_with_supported_targets_decl(
                     &path,
                     &log,
                     true,
@@ -203,8 +203,25 @@ fn package_kind_resolution_and_migration_warnings() {
                         log.warn(diagnostic.message);
                         Ok(())
                     },
-                )
-                .unwrap();
+                );
+                // The DSL requires a single package kind. Legacy JSON still needs
+                // to load both flags so the formatter can migrate them.
+                if filename == "moon.pkg"
+                    && matches!(
+                        fields,
+                        r#""is-main": true, "link": true"#
+                            | r#""pkgtype": {"kind": "executable"}, "link": true"#
+                    )
+                {
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .to_string()
+                            .contains("Duplicate key 'pkgtype'")
+                    );
+                    continue;
+                }
+                let (package, _) = result.unwrap();
                 assert_eq!((package.is_main, package.force_link), kind);
                 let actual: Vec<_> = capture
                     .take()

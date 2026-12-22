@@ -53,9 +53,9 @@ fn convert_pkgtype_conflicts_with_is_main() {
             "  `pkgtype` at moon.pkg:1:1\n  `is-main` at moon.pkg:3:34",
         ),
         (
-            "options = {\"is_main\": true}; pkgtype = {\"kind\": \"library\"}",
+            "options(\"is_main\": true); pkgtype = {\"kind\": \"library\"}",
             [r#""is_main""#, "pkgtype"],
-            "  `is_main` at moon.pkg:1:12\n  `pkgtype` at moon.pkg:1:30",
+            "  `is_main` at moon.pkg:1:9\n  `pkgtype` at moon.pkg:1:27",
         ),
         (
             "options(pkgtype: {\"kind\": \"library\"}, is_main: true)",
@@ -155,14 +155,13 @@ fn json_pkgtype_conflicts_with_link_bool() {
 }
 
 #[test]
-fn convert_pkgtype_accepts_redundant_consistent_flags() {
+fn convert_pkgtype_rejects_redundant_kind_declarations() {
     let source = r#"
 pkgtype(kind: "executable")
 options("is-main": true)
 "#;
-    let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
-    assert!(pkg.is_main);
-    assert!(!pkg.force_link);
+    let error = convert_test_pkg_dsl(source).unwrap_err();
+    assert_duplicate(error, "pkgtype", source);
 }
 
 #[test]

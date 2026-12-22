@@ -492,6 +492,9 @@ fn normalize_pkg_dsl(
             }
             continue;
         }
+        if key == "supported_targets" && !value.is_string() {
+            return Err(ManifestFieldError::invalid_type(path, dsl, key, "a string").into());
+        }
         map.insert(key.to_owned(), value.clone());
     }
     // `virtual(implement: ...)` names the virtual package this package
@@ -1012,8 +1015,38 @@ fn resolve_package_kind(
     mut collect_migration: impl FnMut(migration::Migration) -> anyhow::Result<()>,
 ) -> anyhow::Result<(bool, bool)> {
     let kind = pkgtype.map(|pkgtype| pkgtype.kind);
+    let declares_main = is_main == Some(true);
     let (is_main, main_migration) = is_main::resolve(kind, is_main, fields, path)?;
     let (force_link, link_migration) = deprecated_link::resolve(kind, is_main, link, fields, path)?;
+    // A true legacy flag declares a package kind, even if the two kinds agree.
+    // Keep the more specific conflicts above and leave legacy JSON migration alone.
+    let declares_link = matches!(link, Some(BoolOrLink::Bool(true)));
+    let mut kind_fields = fields
+        .iter()
+        .filter(|field| match checks::setting_name(&field.name) {
+            "pkgtype" => true,
+            "is_main" => declares_main,
+            "link" => declares_link,
+            _ => false,
+        });
+    if let (Some(first), Some(repeated)) = (kind_fields.next(), kind_fields.next()) {
+        let declarations = [repeated, first]
+            .map(|field| {
+                (
+                    super::ManifestFieldLabel::Key(field.name.clone()),
+                    field.key.clone(),
+                )
+            })
+            .into();
+        return Err(ManifestFieldError {
+            error_code: crate::diagnostic::INVALID_MOON_PKG_CONFIG,
+            message: "Duplicate key 'pkgtype'".into(),
+            path: path.to_owned(),
+            source_text: None,
+            declarations,
+        }
+        .into());
+    }
     for migration in [main_migration, link_migration].into_iter().flatten() {
         collect_migration(migration)?;
     }

@@ -57,7 +57,7 @@ pub(super) fn setting_name(spelling: &str) -> &str {
 
 #[derive(Hash, PartialEq, Eq)]
 enum Name<'a> {
-    // An empty options() or virtual(implement: ...) still declares its group.
+    // A virtual(implement: ...) call also declares the virtual group.
     Group(&'a str),
     Setting(&'a str),
 }
@@ -113,6 +113,18 @@ pub(super) fn check_declarations<'a>(
                 continue;
             }
             Declaration::Call { key, args } => (key, args.as_slice()),
+            Declaration::Assign { key, value } if key.inner == "options" => {
+                return Err(ManifestFieldError {
+                    error_code: INVALID_MOON_PKG_CONFIG,
+                    message: "use `options(...)` instead of assigning to `options`".into(),
+                    path: path.into(),
+                    source_text: None,
+                    declarations: vec![(
+                        crate::manifest::ManifestFieldLabel::Value(key.inner.clone()),
+                        value.span.clone(),
+                    )],
+                });
+            }
             Declaration::Assign { key, value } => (
                 key,
                 match &value.inner {
@@ -124,7 +136,7 @@ pub(super) fn check_declarations<'a>(
         let name = key.inner.as_str();
         match name {
             "options" => {
-                record(Name::Group(name), name, &key.span, false)?;
+                record(Name::Setting(name), name, &key.span, false)?;
                 for field in fields {
                     let key = &field.key;
                     record(Name::Setting(&key.inner), &key.inner, &key.span, false)?;
