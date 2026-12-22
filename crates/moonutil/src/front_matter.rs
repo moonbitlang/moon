@@ -23,8 +23,11 @@ use indexmap::IndexMap;
 
 use crate::{
     constants::DOT_MBT_DOT_MD,
+    diagnostic::INVALID_MOON_PKG_CONFIG,
+    manifest::{ManifestFieldError, ManifestFieldLabel},
+    moon_pkg,
     package::{Import, ImportSource},
-    source::{SourceLocation, SourceText},
+    source::{SourceLocation, SourceText, Span},
 };
 
 #[derive(Debug, serde::Deserialize)]
@@ -82,7 +85,21 @@ impl MbtxFrontMatter {
     /// filename need not exist; this entry point does not read the filesystem.
     pub fn parse(content: &str, path: &Path) -> anyhow::Result<Self> {
         let source_text = SourceText::shared(content);
-        let (front_matter, body) = extract_mbtx_front_matter(content)?;
+        let error = |message, declarations| ManifestFieldError {
+            error_code: INVALID_MOON_PKG_CONFIG,
+            message,
+            path: path.to_owned(),
+            source_text: Some(Arc::clone(&source_text)),
+            declarations,
+        };
+        let syntax = |message, span| error(message, vec![(ManifestFieldLabel::Syntax, span)]);
+        let parse_error = |err: moon_pkg::ParseError| syntax(err.to_string(), err.span().clone());
+        let (front_matter, body) = extract_mbtx_front_matter(content).map_err(|opening| {
+            syntax(
+                "Unterminated .mbtx front matter: expected a closing `---` line.".into(),
+                opening,
+            )
+        })?;
         let mut header = Self::default();
         let mut warnings = None;
         // TODO: Remove the legacy prelude parser when imports outside front matter
@@ -91,7 +108,11 @@ impl MbtxFrontMatter {
             .map(|range| body.start + range.start..body.start + range.end)
             .unwrap_or(body.start..body.start);
         for (region, is_front_matter) in [(front_matter, true), (legacy_import, false)] {
-            let parsed = crate::moon_pkg::parse_region(content, region)?;
+            let tokens = moon_pkg::tokenize(&content[region.clone()], region.start)
+                .map_err(|err| syntax(err.kind.to_string(), err.span))?;
+            let declarations = moon_pkg::parse_tokens(content, tokens).map_err(parse_error)?;
+            let parsed = moon_pkg::lower_declarations(&content[..region.end], declarations)
+                .map_err(parse_error)?;
             let mut spans = parsed
                 .field_locations
                 .iter()
@@ -154,7 +175,7 @@ impl MbtxFrontMatter {
 
 /// Compiler front matter fences contain at least three hyphens; the opening
 /// and closing lengths need not match. Ranges always address the original input.
-fn extract_mbtx_front_matter(source: &str) -> anyhow::Result<(Range<usize>, Range<usize>)> {
+fn extract_mbtx_front_matter(source: &str) -> Result<(Range<usize>, Range<usize>), Span> {
     let content = source.strip_prefix('\u{feff}').unwrap_or(source);
     // A shebang belongs on the first line. Strip it before looking for either
     // front matter or the legacy import prelude, without changing source files.
@@ -171,7 +192,8 @@ fn extract_mbtx_front_matter(source: &str) -> anyhow::Result<(Range<usize>, Rang
     }) else {
         return Ok((0..0, source.len() - content.len()..source.len()));
     };
-    let start = source.len() - trimmed.len() + first.len();
+    let opening = source.len() - trimmed.len();
+    let start = opening + first.len();
     let mut end = start;
     for line in lines {
         let delimiter = line.trim();
@@ -180,7 +202,9 @@ fn extract_mbtx_front_matter(source: &str) -> anyhow::Result<(Range<usize>, Rang
         }
         end += line.len();
     }
-    anyhow::bail!("Unterminated .mbtx front matter: expected a closing `---` line.")
+    Err(Span {
+        bytes: opening..opening + first.trim_end().len(),
+    })
 }
 
 fn extract_mbtx_import_source(content: &str) -> Option<Range<usize>> {

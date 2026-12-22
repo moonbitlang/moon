@@ -260,6 +260,62 @@ fn main {}
 "#]]);
 }
 
+fn assert_mbtx_error(source: &str, loc: &str, message: &str, related: Option<&str>) {
+    let dir = TestDir::new_empty();
+    let path = dir.join("bad.mbtx");
+    fs::write(&path, source).unwrap();
+    let output = moon_cmd(&dir)
+        .args(["check", "bad.mbtx", "--quiet", "--json"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["messages"], serde_json::json!([]));
+    assert_eq!(report["summary"]["moon_errors"], 0);
+    assert_eq!(report["summary"]["diagnostic_errors"], 1);
+    let [error] = report["diagnostics"].as_array().unwrap().as_slice() else {
+        panic!("expected one diagnostic: {report}");
+    };
+    assert_eq!(error["error_code"], 4192);
+    assert_eq!(error["level"], "error");
+    assert_eq!(error["message"], message);
+    assert_eq!(error["loc"], loc);
+    assert_eq!(
+        dunce::simplified(Path::new(error["path"].as_str().unwrap())),
+        dunce::canonicalize(path).unwrap()
+    );
+    assert_eq!(error["children"][0]["loc"].as_str(), related);
+}
+
+#[test]
+fn mbtx_header_syntax_uses_original_script_ranges() {
+    // The parser's EOF is the start of the closing fence, before the script body.
+    for (source, loc, message) in [
+        (
+            "#!/usr/bin/env moonx\r\n---\r\nimport { \"猫/\\q\" }\r\n---\r\nfn main {}\n",
+            "3:13-3:15",
+            "cannot decode string escape",
+        ),
+        (
+            "#!/usr/bin/env moonx\n---\nimport {\n---\nfn main {}\n",
+            "4:1-4:1",
+            "unexpected token <EOF>",
+        ),
+        (
+            "#!/usr/bin/env moonx\n----\npermission()\n",
+            "2:1-2:5",
+            "Unterminated .mbtx front matter: expected a closing `---` line.",
+        ),
+        (
+            "---\npermission(x: 1, x: 2)\n---\n",
+            "2:18-2:19",
+            "duplicate key `x`",
+        ),
+    ] {
+        assert_mbtx_error(source, loc, message, None);
+    }
+}
+
 #[test]
 fn mbtx_lexical_error_uses_the_original_script_position() {
     let dir = TestDir::new_empty();
@@ -272,15 +328,22 @@ fn mbtx_lexical_error_uses_the_original_script_position() {
     .unwrap();
     moon_cmd(&dir)
         .args(["check", "bad.mbtx", "--quiet"])
+        .with_assert(
+            snapbox::Assert::new()
+                .action_env(snapbox::assert::DEFAULT_ACTION_ENV)
+                .normalize_paths(false),
+        )
         .assert()
-        .failure()
+        .code(1)
         .stdout_eq("")
         .stderr_eq(snapbox::str![[r#"
-Error: Failed to parse single file front matter configuration
-
-Caused by:
-    0: invalid .mbtx front matter in `[..]/bad.mbtx`
-    1: cannot decode string escape at line 3, column 13
+[E4192] Error: cannot decode string escape
+   ╭─[ [..]bad.mbtx:3:13 ]
+   │
+ 3 │ import { "猫/\q" }
+   │              ─┬[..]
+   │               ╰── here
+───╯
 
 "#]]);
 }
