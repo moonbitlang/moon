@@ -22,17 +22,12 @@
 use crate::async_host::{AsyncHostError, AsyncHostResult};
 use crate::upstream::ported_fns;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-const NAME_MAX: usize = 255;
+// Exercise the OS-independent decoder on every test host.
+#[cfg(any(target_os = "linux", test))]
+mod linux;
 
-#[cfg(target_os = "linux")]
-const LINUX_D_INO_OFFSET: usize = 0;
-#[cfg(target_os = "linux")]
-const LINUX_D_RECLEN_OFFSET: usize = 16;
-#[cfg(target_os = "linux")]
-const LINUX_D_TYPE_OFFSET: usize = 18;
-#[cfg(target_os = "linux")]
-const LINUX_D_NAME_OFFSET: usize = 19;
+#[cfg(target_os = "macos")]
+const NAME_MAX: usize = 255;
 
 #[cfg(target_os = "macos")]
 const MAC_DIRENT_SIZE: usize = 44;
@@ -73,10 +68,7 @@ ported_fns! {
 
         #[cfg(target_os = "linux")]
         {
-            // Linux fs/readdir.c::filldir64() includes the terminating NUL
-            // and rounds the entire record up to sizeof(u64).
-            let size = (LINUX_D_NAME_OFFSET + NAME_MAX + 1).next_multiple_of(8);
-            u32::try_from(size).expect("directory buffer size fits u32")
+            u32::try_from(linux::BUFFER_MIN_SIZE).expect("directory buffer size fits u32")
         }
     }
 
@@ -99,8 +91,7 @@ ported_fns! {
 
         #[cfg(target_os = "linux")]
         {
-            let entry = entry_offset(offset)?;
-            Ok(u32::from(read_u16_ne(buf, entry + LINUX_D_RECLEN_OFFSET)?))
+            linux::entry_length(buf, offset).map(u32::from).ok_or(AsyncHostError::Fault)
         }
     }
 
@@ -123,8 +114,8 @@ ported_fns! {
 
         #[cfg(target_os = "linux")]
         {
-            let (_, len) = linux_name_range(buf, offset)?;
-            u32::try_from(len).map_err(|_| AsyncHostError::Fault)
+            let name = linux::entry_name(buf, offset).ok_or(AsyncHostError::Fault)?;
+            u32::try_from(name.len()).map_err(|_| AsyncHostError::Fault)
         }
     }
 
@@ -158,8 +149,8 @@ ported_fns! {
 
         #[cfg(target_os = "linux")]
         {
-            linux_name_range(buf, offset)?;
-            u32::try_from(LINUX_D_NAME_OFFSET).map_err(|_| AsyncHostError::Fault)
+            linux::entry_name(buf, offset).ok_or(AsyncHostError::Fault)?;
+            u32::try_from(linux::NAME).map_err(|_| AsyncHostError::Fault)
         }
     }
 
@@ -198,12 +189,7 @@ ported_fns! {
 
         #[cfg(target_os = "linux")]
         {
-            let entry = entry_offset(offset)?;
-            match read_u8(buf, entry + LINUX_D_TYPE_OFFSET)? {
-                libc::DT_UNKNOWN => Ok(-1),
-                libc::DT_DIR => Ok(1),
-                _ => Ok(0),
-            }
+            linux::entry_is_dir(buf, offset).ok_or(AsyncHostError::Fault)
         }
     }
 
@@ -228,8 +214,7 @@ ported_fns! {
 
         #[cfg(target_os = "linux")]
         {
-            let (start, _) = linux_name_range(buf, offset)?;
-            Ok(read_u8(buf, start)? == b'.')
+            linux::entry_is_hidden(buf, offset).ok_or(AsyncHostError::Fault)
         }
     }
 
@@ -252,33 +237,28 @@ ported_fns! {
 
         #[cfg(target_os = "linux")]
         {
-            let entry = entry_offset(offset)?;
-            read_u64_ne(buf, entry + LINUX_D_INO_OFFSET)
+            linux::entry_file_id(buf, offset).ok_or(AsyncHostError::Fault)
         }
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 fn entry_offset(offset: u32) -> AsyncHostResult<usize> {
     usize::try_from(offset).map_err(|_| AsyncHostError::Fault)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn read_u8(buf: &[u8], offset: usize) -> AsyncHostResult<u8> {
     buf.get(offset).copied().ok_or(AsyncHostError::Fault)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn read_array<const N: usize>(buf: &[u8], offset: usize) -> AsyncHostResult<[u8; N]> {
     let end = offset.checked_add(N).ok_or(AsyncHostError::Fault)?;
     buf.get(offset..end)
         .ok_or(AsyncHostError::Fault)?
         .try_into()
         .map_err(|_| AsyncHostError::Fault)
-}
-
-#[cfg(target_os = "linux")]
-fn read_u16_ne(buf: &[u8], offset: usize) -> AsyncHostResult<u16> {
-    Ok(u16::from_ne_bytes(read_array(buf, offset)?))
 }
 
 #[cfg(target_os = "macos")]
@@ -291,27 +271,9 @@ fn read_i32_ne(buf: &[u8], offset: usize) -> AsyncHostResult<i32> {
     Ok(i32::from_ne_bytes(read_array(buf, offset)?))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn read_u64_ne(buf: &[u8], offset: usize) -> AsyncHostResult<u64> {
     Ok(u64::from_ne_bytes(read_array(buf, offset)?))
-}
-
-#[cfg(target_os = "linux")]
-fn linux_name_range(buf: &[u8], offset: u32) -> AsyncHostResult<(usize, usize)> {
-    let entry = entry_offset(offset)?;
-    let reclen = usize::from(read_u16_ne(buf, entry + LINUX_D_RECLEN_OFFSET)?);
-    let name_start = entry
-        .checked_add(LINUX_D_NAME_OFFSET)
-        .ok_or(AsyncHostError::Fault)?;
-    let record_end = entry.checked_add(reclen).ok_or(AsyncHostError::Fault)?;
-    let name = buf
-        .get(name_start..record_end)
-        .ok_or(AsyncHostError::Fault)?;
-    let name_len = name
-        .iter()
-        .position(|byte| *byte == 0)
-        .ok_or(AsyncHostError::Fault)?;
-    Ok((name_start, name_len))
 }
 
 #[cfg(target_os = "macos")]
@@ -382,10 +344,6 @@ fn windows_name_range(buf: &[u8], offset: u32) -> AsyncHostResult<(usize, usize)
 /// Collect names and removal kinds from the open directory.
 #[cfg(unix)]
 pub(super) fn children(file: &std::fs::File) -> std::io::Result<Vec<(std::ffi::OsString, bool)>> {
-    #[cfg(target_os = "linux")]
-    use linux_name_range as name_range;
-    #[cfg(target_os = "macos")]
-    use mac_name_range as name_range;
     use std::{ffi::OsStr, io::ErrorKind, os::unix::ffi::OsStrExt};
 
     let handle = super::os::raw_file(file);
@@ -411,8 +369,14 @@ pub(super) fn children(file: &std::fs::File) -> std::io::Result<Vec<(std::ffi::O
                 .checked_sub(consumed)
                 .ok_or(ErrorKind::InvalidData)?;
 
-            let (start, len) = name_range(record, 0).map_err(|_| ErrorKind::InvalidData)?;
-            let name = OsStr::from_bytes(&record[start..start + len]);
+            #[cfg(target_os = "linux")]
+            let name =
+                OsStr::from_bytes(linux::entry_name(record, 0).ok_or(ErrorKind::InvalidData)?);
+            #[cfg(target_os = "macos")]
+            let name = {
+                let (start, len) = mac_name_range(record, 0).map_err(|_| ErrorKind::InvalidData)?;
+                OsStr::from_bytes(&record[start..start + len])
+            };
             if name == "." || name == ".." {
                 continue;
             }
@@ -473,7 +437,7 @@ mod tests {
         use crate::filesystem::os;
 
         let dir = tempfile::tempdir().unwrap();
-        let name = "a".repeat(NAME_MAX);
+        let name = "a".repeat(linux::NAME_MAX);
         std::fs::File::create(dir.path().join(&name)).unwrap();
         let file = std::fs::File::open(dir.path()).unwrap();
         let mut buf = vec![0; buffer_min_size() as usize];
@@ -488,8 +452,7 @@ mod tests {
             let batch = &buf[..n];
             let mut offset = 0;
             while (offset as usize) < n {
-                let (start, len) = linux_name_range(batch, offset).unwrap();
-                found |= &batch[start..start + len] == name.as_bytes();
+                found |= linux::entry_name(batch, offset).unwrap() == name.as_bytes();
                 offset += entry_length(batch, offset).unwrap();
             }
         }
@@ -499,6 +462,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_entry_accessors_read_native_getdents64_layout() {
+        // Construct the wire layout independently of the decoder.
+        const LINUX_D_RECLEN_OFFSET: usize = 16;
+        const LINUX_D_TYPE_OFFSET: usize = 18;
+        const LINUX_D_NAME_OFFSET: usize = 19;
         let base = 100usize;
         let mut buf = vec![0; 200];
         buf[base..base + 8].copy_from_slice(&0x0102_0304_0506_0708_u64.to_ne_bytes());
@@ -513,6 +480,7 @@ mod tests {
         assert_eq!(entry_is_dir(&buf, 100), Ok(1));
         assert_eq!(entry_is_hidden(&buf, 100), Ok(false));
         assert_eq!(entry_file_id(&buf, 100), Ok(0x0102_0304_0506_0708));
+        assert_eq!(entry_name_len(&buf[..123], 100), Err(AsyncHostError::Fault));
     }
 
     #[cfg(target_os = "macos")]
