@@ -26,8 +26,6 @@ use crate::upstream::ported_fns;
 const NAME_MAX: usize = 255;
 
 #[cfg(target_os = "linux")]
-const LINUX_DIRENT_SIZE: usize = 24;
-#[cfg(target_os = "linux")]
 const LINUX_D_INO_OFFSET: usize = 0;
 #[cfg(target_os = "linux")]
 const LINUX_D_RECLEN_OFFSET: usize = 16;
@@ -75,7 +73,10 @@ ported_fns! {
 
         #[cfg(target_os = "linux")]
         {
-            u32::try_from(LINUX_DIRENT_SIZE + NAME_MAX).expect("directory buffer size fits u32")
+            // Linux fs/readdir.c::filldir64() includes the terminating NUL
+            // and rounds the entire record up to sizeof(u64).
+            let size = (LINUX_D_NAME_OFFSET + NAME_MAX + 1).next_multiple_of(8);
+            u32::try_from(size).expect("directory buffer size fits u32")
         }
     }
 
@@ -465,6 +466,35 @@ pub(super) fn children(file: &std::fs::File) -> std::io::Result<Vec<(std::ffi::O
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_min_buffer_reads_max_length_filename() {
+        use crate::filesystem::os;
+
+        let dir = tempfile::tempdir().unwrap();
+        let name = "a".repeat(NAME_MAX);
+        std::fs::File::create(dir.path().join(&name)).unwrap();
+        let file = std::fs::File::open(dir.path()).unwrap();
+        let mut buf = vec![0; buffer_min_size() as usize];
+        let mut found = false;
+
+        // The first batch may contain only "." and "..".
+        loop {
+            let n = os::directory::read(os::raw_file(&file), &mut buf, false).unwrap();
+            if n == 0 {
+                break;
+            }
+            let batch = &buf[..n];
+            let mut offset = 0;
+            while (offset as usize) < n {
+                let (start, len) = linux_name_range(batch, offset).unwrap();
+                found |= &batch[start..start + len] == name.as_bytes();
+                offset += entry_length(batch, offset).unwrap();
+            }
+        }
+        assert!(found);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
