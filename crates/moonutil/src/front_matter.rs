@@ -96,119 +96,115 @@ impl MbtxFrontMatter {
         };
         let syntax = |message, span| error(message, vec![(ManifestFieldLabel::Syntax, span)]);
         let parse_error = |err: moon_pkg::ParseError| syntax(err.to_string(), err.span().clone());
-        let (front_matter, body) = extract_mbtx_front_matter(content).map_err(|opening| {
+        let region = extract_mbtx_front_matter(content).map_err(|opening| {
             syntax(
                 "Unterminated .mbtx front matter: expected a closing `---` line.".into(),
                 opening,
             )
         })?;
+        if region.is_empty() {
+            return Ok(Self::default());
+        }
+
+        let tokens = moon_pkg::tokenize(&content[region.clone()], region.start)
+            .map_err(|err| syntax(err.kind.to_string(), err.span))?;
+        let declarations = moon_pkg::parse_tokens(content, tokens).map_err(parse_error)?;
+        // Lowering discards the modifier spans. Report the first unsupported
+        // import in declaration order, after the grammar has been validated.
+        let unsupported = declarations.iter().find_map(|decl| {
+            let moon_pkg::Declaration::Import {
+                keyword,
+                kind,
+                conditions,
+                items,
+            } = &decl.inner
+            else {
+                return None;
+            };
+            if let Some(kind) = kind {
+                return Some((
+                    keyword.clone(),
+                    kind.span.clone(),
+                    "`test-import` and `wbtest-import` are not supported in .mbtx front matter",
+                ));
+            }
+            // An empty import has no targets to resolve.
+            if !items.is_empty()
+                && let Some(cfg) = conditions.first()
+            {
+                return Some((
+                    keyword.clone(),
+                    cfg.span.clone(),
+                    "Conditional imports are only supported in moon.pkg.",
+                ));
+            }
+            None
+        });
+        let parsed = moon_pkg::lower_declarations(&content[..region.end], declarations)
+            .map_err(parse_error)?;
         let mut header = Self::default();
         let mut warnings = None;
         let mut permission = None;
-        // TODO: Remove the legacy prelude parser when imports outside front matter
-        // are retired. It also supports old imports following a permission header.
-        let legacy_import = extract_mbtx_import_source(&content[body.clone()])
-            .map(|range| body.start + range.start..body.start + range.end)
-            .unwrap_or(body.start..body.start);
-        for (region, is_front_matter) in [(front_matter, true), (legacy_import, false)] {
-            let tokens = moon_pkg::tokenize(&content[region.clone()], region.start)
-                .map_err(|err| syntax(err.kind.to_string(), err.span))?;
-            let declarations = moon_pkg::parse_tokens(content, tokens).map_err(parse_error)?;
-            // Lowering discards the modifier spans. Report the first unsupported
-            // import in declaration order, after the grammar has been validated.
-            let unsupported = declarations.iter().find_map(|decl| {
-                let moon_pkg::Declaration::Import {
-                    keyword,
-                    kind,
-                    conditions,
-                    items,
-                } = &decl.inner
-                else {
-                    return None;
-                };
-                if let Some(kind) = kind {
-                    return Some((
-                        keyword.clone(),
-                        kind.span.clone(),
-                        "`test-import` and `wbtest-import` are not supported in .mbtx front matter",
-                    ));
-                }
-                // An empty import has no targets to resolve.
-                if !items.is_empty()
-                    && let Some(cfg) = conditions.first()
-                {
-                    return Some((
-                        keyword.clone(),
-                        cfg.span.clone(),
-                        "Conditional imports are only supported in moon.pkg.",
-                    ));
-                }
-                None
-            });
-            let parsed = moon_pkg::lower_declarations(&content[..region.end], declarations)
-                .map_err(parse_error)?;
-            // Script declarations have one location each. Package-only groups
-            // with nested settings are rejected at the group name.
-            for ((key, value), field) in parsed.iter().zip(&parsed.field_locations) {
-                debug_assert_eq!(key, field.name);
-                if let Some((keyword, span, message)) = &unsupported
-                    && keyword == &field.key
-                {
-                    return Err(syntax((*message).into(), span.clone()).into());
-                }
-                let slot = match key {
-                    "import" => {
-                        let imports = serde_json_lenient::from_value::<Vec<Import>>(value.clone())?;
-                        debug_assert_eq!(imports.len(), field.imports.len());
-                        for (mut import, span) in imports.into_iter().zip(&field.imports) {
-                            let (Import::Simple(import_path)
-                            | Import::Alias {
-                                path: import_path, ..
-                            }) = &mut import;
-                            import_path.source = Some(Arc::new(ImportSource {
-                                location: SourceLocation {
-                                    file: path.to_owned(),
-                                    source_text: Some(Arc::clone(&source_text)),
-                                    span: Some(span.path.clone()),
-                                },
-                                alias: span.alias.clone(),
-                                import_all: span.import_all.clone(),
-                            }));
-                            header.imports.push(import);
-                        }
-                        continue;
+        // Script declarations have one location each. Package-only groups
+        // with nested settings are rejected at the group name.
+        for ((key, value), field) in parsed.iter().zip(&parsed.field_locations) {
+            debug_assert_eq!(key, field.name);
+            if let Some((keyword, span, message)) = &unsupported
+                && keyword == &field.key
+            {
+                return Err(syntax((*message).into(), span.clone()).into());
+            }
+            let slot = match key {
+                "import" => {
+                    let imports = serde_json_lenient::from_value::<Vec<Import>>(value.clone())?;
+                    debug_assert_eq!(imports.len(), field.imports.len());
+                    for (mut import, span) in imports.into_iter().zip(&field.imports) {
+                        let (Import::Simple(import_path)
+                        | Import::Alias {
+                            path: import_path, ..
+                        }) = &mut import;
+                        import_path.source = Some(Arc::new(ImportSource {
+                            location: SourceLocation {
+                                file: path.to_owned(),
+                                source_text: Some(Arc::clone(&source_text)),
+                                span: Some(span.path.clone()),
+                            },
+                            alias: span.alias.clone(),
+                            import_all: span.import_all.clone(),
+                        }));
+                        header.imports.push(import);
                     }
-                    "warnings" if is_front_matter => &mut warnings,
-                    "permission" => &mut permission,
-                    _ => {
-                        return Err(error(
-                            format!("Unexpected key `{key}` in .mbtx front matter."),
-                            vec![(Key(key.into()), field.key.clone())],
-                        )
-                        .into());
-                    }
-                };
-                if let Some((_, first, _)) =
-                    slot.replace((value.clone(), field.key.clone(), field.value.clone()))
-                {
+                    continue;
+                }
+                "warnings" => &mut warnings,
+                "permission" => &mut permission,
+                _ => {
                     return Err(error(
-                        format!("Duplicate `{key}` declaration in .mbtx front matter."),
-                        vec![
-                            (Key(key.into()), field.key.clone()),
-                            (Key(key.into()), first),
-                        ],
+                        format!("Unexpected key `{key}` in .mbtx front matter."),
+                        vec![(Key(key.into()), field.key.clone())],
                     )
                     .into());
                 }
+            };
+            if let Some((_, first)) = slot.replace((value.clone(), field)) {
+                return Err(error(
+                    format!("Duplicate `{key}` declaration in .mbtx front matter."),
+                    vec![
+                        (Key(key.into()), field.key.clone()),
+                        (Key(key.into()), first.key.clone()),
+                    ],
+                )
+                .into());
             }
         }
-        header.permission = permission.map(|(value, _, _)| value);
-        if let Some((value, key, span)) = warnings {
+        header.permission = permission.map(|(value, _)| value);
+        if let Some((value, field)) = warnings {
             header.warn_list = crate::manifest::decode_warnings(value, ".mbtx front matter")
                 .map_err(|err| {
+                    let span = field.value.as_ref().unwrap_or(&field.key);
                     error(
                         err.to_string(),
-                        vec![(Value("warnings".into()), span.unwrap_or(key))],
+                        vec![(Value("warnings".into()), span.clone())],
                     )
                 })?;
         }
@@ -218,10 +214,9 @@ impl MbtxFrontMatter {
 
 /// Compiler front matter fences contain at least three hyphens; the opening
 /// and closing lengths need not match. Ranges always address the original input.
-fn extract_mbtx_front_matter(source: &str) -> Result<(Range<usize>, Range<usize>), Span> {
+fn extract_mbtx_front_matter(source: &str) -> Result<Range<usize>, Span> {
     let content = source.strip_prefix('\u{feff}').unwrap_or(source);
-    // A shebang belongs on the first line. Strip it before looking for either
-    // front matter or the legacy import prelude, without changing source files.
+    // A shebang belongs on the first line, before any leading whitespace.
     let content = if content.starts_with("#!") {
         content.split_once('\n').map_or("", |(_, rest)| rest)
     } else {
@@ -233,7 +228,7 @@ fn extract_mbtx_front_matter(source: &str) -> Result<(Range<usize>, Range<usize>
         let delimiter = line.trim();
         delimiter.len() >= 3 && delimiter.bytes().all(|byte| byte == b'-')
     }) else {
-        return Ok((0..0, source.len() - content.len()..source.len()));
+        return Ok(0..0);
     };
     let opening = source.len() - trimmed.len();
     let start = opening + first.len();
@@ -241,7 +236,7 @@ fn extract_mbtx_front_matter(source: &str) -> Result<(Range<usize>, Range<usize>
     for line in lines {
         let delimiter = line.trim();
         if delimiter.len() >= 3 && delimiter.bytes().all(|byte| byte == b'-') {
-            return Ok((start..end, end + line.len()..source.len()));
+            return Ok(start..end);
         }
         end += line.len();
     }
@@ -250,23 +245,9 @@ fn extract_mbtx_front_matter(source: &str) -> Result<(Range<usize>, Range<usize>
     })
 }
 
-fn extract_mbtx_import_source(content: &str) -> Option<Range<usize>> {
-    static IMPORT_BLOCK_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let import_block_re = IMPORT_BLOCK_RE.get_or_init(|| {
-        regex::Regex::new(
-            r"(?ms)\A(?:(?:[ \t]*//[^\n]*|[ \t]*)\r?\n)*(?P<import>[ \t]*import[ \t]*\{.*?\}[^\n]*(?:\r?\n)?)",
-        )
-        .expect("valid .mbtx import-block regex")
-    });
-    import_block_re
-        .captures(content)
-        .and_then(|captures| captures.name("import"))
-        .map(|import| import.range())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{MbtxFrontMatter, extract_mbtx_front_matter, extract_mbtx_import_source};
+    use super::{MbtxFrontMatter, extract_mbtx_front_matter};
 
     fn parse(content: &str) -> anyhow::Result<MbtxFrontMatter> {
         MbtxFrontMatter::parse(content, std::path::Path::new("script.mbtx"))
@@ -307,9 +288,8 @@ mod tests {
 
         let source = r#"---
 permission(env: { "猫": true }); import { "example/lib@1.2.3/\u0068idden" @name }
----
-// Legacy prelude: the same decoded import is a separate occurrence.
 import { "example/lib@1.2.3/hidden" }
+---
 fn main {}
 "#;
         let header = parse(source).unwrap();
@@ -338,7 +318,7 @@ fn main {}
         assert_eq!(
             second.location.span.as_ref().unwrap().loc(source).start,
             Pos {
-                line: 5,
+                line: 3,
                 column: 10
             }
         );
@@ -379,7 +359,7 @@ fn main {}
     }
 
     #[test]
-    fn combines_front_matter_and_legacy_imports_in_source_order() {
+    fn collects_only_front_matter_imports_in_source_order() {
         let header = parse(
             r#"---
 import { "example/lib/first" }
@@ -397,11 +377,7 @@ fn main {}
                 .iter()
                 .map(|import| import.get_path())
                 .collect::<Vec<_>>(),
-            [
-                "example/lib/first",
-                "example/lib/second",
-                "example/lib/third"
-            ]
+            ["example/lib/first", "example/lib/second"]
         );
     }
 
@@ -427,22 +403,14 @@ fn main {}
     }
 
     #[test]
-    fn supports_a_shebang_before_front_matter_or_legacy_imports() {
+    fn supports_a_shebang_before_front_matter() {
         for (bom, newline) in [("", "\n"), ("", "\r\n"), ("\u{feff}", "\n")] {
-            for declarations in [
-                "---\nimport { \"moonbitlang/core/env\" }\npermission()\n---\n",
-                "import { \"moonbitlang/core/env\" }\n",
-            ] {
-                let source = format!("{bom}#!/usr/bin/env moonx\n\n{declarations}fn main {{}}\n")
-                    .replace('\n', newline);
-                let header = parse(&source).unwrap();
-                assert_eq!(header.imports.len(), 1);
-                assert_eq!(header.imports[0].get_path(), "moonbitlang/core/env");
-                assert_eq!(
-                    header.permission.is_some(),
-                    !declarations.starts_with("import")
-                );
-            }
+            let source = format!("{bom}#!/usr/bin/env moonx\n\n---\nimport {{ \"moonbitlang/core/env\" }}\npermission()\n---\nfn main {{}}\n")
+                .replace('\n', newline);
+            let header = parse(&source).unwrap();
+            assert_eq!(header.imports.len(), 1);
+            assert_eq!(header.imports[0].get_path(), "moonbitlang/core/env");
+            assert!(header.permission.is_some());
         }
     }
 
@@ -452,10 +420,7 @@ fn main {}
             "\n#!/usr/bin/env moonx\n---\npermission()\n---\n",
             "// comment\n#!/usr/bin/env moonx\n---\npermission()\n---\n",
         ] {
-            assert_eq!(
-                extract_mbtx_front_matter(source).unwrap(),
-                (0..0, 0..source.len())
-            );
+            assert_eq!(extract_mbtx_front_matter(source).unwrap(), 0..0);
         }
         let header = parse("#!/usr/bin/env moonx").unwrap();
         assert!(header.imports.is_empty());
@@ -481,7 +446,6 @@ fn main {}
             ),
             ("---\npolicy()\n---", "Unexpected key `policy`"),
             ("---\noptions()\n---", "Unexpected key `options`"),
-            ("import {} warnings = \"-2\"\n", "Unexpected key `warnings`"),
             (
                 "---\nwarnings = 123\n---",
                 "`warnings` in .mbtx front matter must be a string",
@@ -514,9 +478,7 @@ fn main {}
     #[test]
     fn body_delimiters_and_comments_are_not_front_matter() {
         assert_eq!(
-            extract_mbtx_front_matter("fn main {}\n---\npermission()\n---")
-                .unwrap()
-                .0,
+            extract_mbtx_front_matter("fn main {}\n---\npermission()\n---").unwrap(),
             0..0
         );
         assert!(
@@ -541,65 +503,5 @@ fn main {}
             let header = parse(&source).unwrap();
             assert_eq!(header.permission, Some(serde_json_lenient::json!({})));
         }
-    }
-
-    #[test]
-    fn extract_mbtx_import_source_returns_none_without_import() {
-        let input = "fn main { println(\"ok\") }\n";
-        assert_eq!(
-            extract_mbtx_import_source(input).map(|range| &input[range]),
-            None
-        );
-    }
-
-    #[test]
-    fn extract_mbtx_import_source_supports_crlf() {
-        let input = "import {\r\n  \"a/b@0.1.0/c\",\r\n}\r\n\r\nfn main {}\r\n";
-        assert_eq!(
-            extract_mbtx_import_source(input).map(|range| &input[range]),
-            Some("import {\r\n  \"a/b@0.1.0/c\",\r\n}\r\n")
-        );
-    }
-
-    #[test]
-    fn extract_mbtx_import_source_stops_before_doc_comment_sentinel() {
-        let input = "import {\n  \"a/b@0.1.0/c\",\n}\n///|\nfn main {}\n";
-        assert_eq!(
-            extract_mbtx_import_source(input).map(|range| &input[range]),
-            Some("import {\n  \"a/b@0.1.0/c\",\n}\n")
-        );
-    }
-
-    #[test]
-    fn extract_mbtx_import_source_stops_before_pub_sentinel() {
-        let input = "import {\n  \"a/b@0.1.0/c\",\n}\npub fn main {}\n";
-        assert_eq!(
-            extract_mbtx_import_source(input).map(|range| &input[range]),
-            Some("import {\n  \"a/b@0.1.0/c\",\n}\n")
-        );
-    }
-
-    #[test]
-    fn extract_mbtx_import_source_only_returns_first_import_statement() {
-        let input = r#"import {
-  "a/b@0.1.0/c",
-}
-import {
-  "x/y@1.2.3",
-}
-"#;
-        assert_eq!(
-            extract_mbtx_import_source(input).map(|range| &input[range]),
-            Some("import {\n  \"a/b@0.1.0/c\",\n}\n")
-        );
-    }
-
-    #[test]
-    fn extract_mbtx_import_source_finds_import_after_leading_comment() {
-        let input = "// leading comment\nimport {\n  \"a/b@0.1.0/c\",\n}\nfn main {}\n";
-        assert_eq!(
-            extract_mbtx_import_source(input).map(|range| &input[range]),
-            Some("import {\n  \"a/b@0.1.0/c\",\n}\n")
-        );
     }
 }

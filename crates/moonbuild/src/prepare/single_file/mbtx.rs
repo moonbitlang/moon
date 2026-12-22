@@ -168,14 +168,14 @@ mod tests {
     use moonutil::resolution::DEFAULT_VERSION;
     use moonutil::user_log::{UserLog, user_log_level};
 
-    fn parse_imports_from_source(content: &str) -> anyhow::Result<FrontMatterConfig> {
+    fn parse_imports_from_header(header: &str) -> anyhow::Result<FrontMatterConfig> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let suffix = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
             "moon-mbtx-parse-test-{}-{suffix}.mbtx",
             std::process::id()
         ));
-        std::fs::write(&path, content)?;
+        std::fs::write(&path, format!("---\n{header}\n---\nfn main {{}}\n"))?;
         let parsed = read_mbtx_config(&path, &UserLog::new(user_log_level(false, true)));
         let _ = std::fs::remove_file(&path);
         parsed
@@ -183,14 +183,10 @@ mod tests {
 
     #[test]
     fn parse_mbtx_imports_from_delimited_front_matter() {
-        let parsed = parse_imports_from_source(
-            r#"---
-import { "example/lib@1.2.3/first" @first }
+        let parsed = parse_imports_from_header(
+            r#"import { "example/lib@1.2.3/first" @first }
 permission(env: { "set": { "MODE": "embedded" } })
-import { "example/lib@1.2.3/second" @second * }
----
-fn main {}
-"#,
+import { "example/lib@1.2.3/second" @second * }"#,
         )
         .expect("front matter imports should resolve");
         assert_eq!(parsed.imports.len(), 2);
@@ -245,7 +241,7 @@ fn main {}
 
     #[test]
     fn parse_mbtx_rejects_conditional_imports() {
-        let error = parse_imports_from_source(
+        let error = parse_imports_from_header(
             r#"import { "example/first@1.0.0" } #cfg(target = "native") import { "example/second@1.0.0" @second }"#,
         )
         .err()
@@ -309,11 +305,8 @@ fn main {}
         let input = r#"import {
   "moonbitlang/x@0.4.38/stack" @xstack,
   "moonbitlang/x@0.4.38/queue",
-}
-
-        fn main {}
-"#;
-        let imports = parse_imports_from_source(input).expect("import should decode");
+}"#;
+        let imports = parse_imports_from_header(input).expect("import should decode");
         assert_eq!(imports.imports.len(), 2);
         assert_eq!(imports.imports[0].get_path(), "moonbitlang/x/stack");
         assert_eq!(imports.imports[1].get_path(), "moonbitlang/x/queue");
@@ -331,11 +324,8 @@ fn main {}
     fn parse_mbtx_imports_supports_import_all_alias() {
         let input = r#"import {
   "moonbitlang/x@0.4.38/stack" *,
-}
-
-        fn main {}
-"#;
-        let imports = parse_imports_from_source(input).expect("import should decode");
+}"#;
+        let imports = parse_imports_from_header(input).expect("import should decode");
         assert_eq!(imports.imports.len(), 1);
         assert_eq!(imports.imports[0].get_path(), "moonbitlang/x/stack");
         assert!(imports.deps.contains_key("moonbitlang/x"));
@@ -353,11 +343,8 @@ fn main {}
     fn parse_mbtx_imports_supports_import_all_with_named_alias() {
         let input = r#"import {
   "moonbitlang/x@0.4.38/stack" @xstack *,
-}
-
-        fn main {}
-"#;
-        let imports = parse_imports_from_source(input).expect("import should decode");
+}"#;
+        let imports = parse_imports_from_header(input).expect("import should decode");
         assert_eq!(imports.imports.len(), 1);
         assert_eq!(imports.imports[0].get_path(), "moonbitlang/x/stack");
         assert!(imports.deps.contains_key("moonbitlang/x"));
@@ -373,7 +360,7 @@ fn main {}
 
     #[test]
     fn parse_mbtx_imports_supports_top_level_package_path() {
-        let parsed = parse_imports_from_source("import { \"path/module@0.4.38/path/to/pkg\" }\n")
+        let parsed = parse_imports_from_header("import { \"path/module@0.4.38/path/to/pkg\" }")
             .expect("value should parse");
         assert_eq!(parsed.imports.len(), 1);
         assert_eq!(parsed.imports[0].get_path(), "path/module/path/to/pkg");
@@ -382,7 +369,7 @@ fn main {}
 
     #[test]
     fn parse_mbtx_imports_allow_core_without_version() {
-        let parsed = parse_imports_from_source("import { \"moonbitlang/core/env\" }\n")
+        let parsed = parse_imports_from_header("import { \"moonbitlang/core/env\" }")
             .expect("core import should parse");
         assert_eq!(parsed.imports.len(), 1);
         assert_eq!(parsed.imports[0].get_path(), "moonbitlang/core/env");
@@ -391,7 +378,7 @@ fn main {}
 
     #[test]
     fn parse_mbtx_imports_reject_core_with_version() {
-        let err = match parse_imports_from_source("import { \"moonbitlang/core@0.1.0/env\" }\n") {
+        let err = match parse_imports_from_header("import { \"moonbitlang/core@0.1.0/env\" }") {
             Ok(_) => panic!("core import with version should fail"),
             Err(err) => err,
         };
@@ -403,7 +390,7 @@ fn main {}
 
     #[test]
     fn parse_mbtx_imports_allow_corexx_with_version() {
-        let parsed = parse_imports_from_source("import { \"moonbitlang/corexx@0.1.0/env\" }\n")
+        let parsed = parse_imports_from_header("import { \"moonbitlang/corexx@0.1.0/env\" }")
             .expect("corexx import with version should parse");
         assert_eq!(parsed.imports.len(), 1);
         assert_eq!(parsed.imports[0].get_path(), "moonbitlang/corexx/env");

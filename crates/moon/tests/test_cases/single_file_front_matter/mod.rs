@@ -408,19 +408,48 @@ fn mbtx_header_import_errors_point_to_the_written_paths() {
         );
     }
 
-    // The first reference is in the header and the conflicting one is a legacy import.
     assert_mbtx_error(
         r#"#!/usr/bin/env moonx
 ---
 import { "demo/lib@1.0.0/a" }
----
 import { "demo/lib@2.0.0/b" }
+---
 fn main {}
 "#,
-        "5:10-5:28",
+        "4:10-4:28",
         "multiple versions specified for module 'demo/lib': '1.0.0' and '2.0.0'",
         Some("3:10-3:28"),
     );
+}
+
+#[test]
+fn mbtx_imports_outside_front_matter_are_left_to_the_compiler() {
+    let dir = TestDir::new_empty();
+    for (header, loc) in [("", "1:1-1:41"), ("---\npermission()\n---\n", "4:1-4:41")] {
+        // In front matter this version would trigger E4192 before moonc runs.
+        fs::write(
+            dir.join("bad.mbtx"),
+            format!("{header}import {{ \"moonbitlang/core@0.1.0/json\" }}\nfn main {{}}\n"),
+        )
+        .unwrap();
+        moon_cmd(&dir)
+            .args(["check", "bad.mbtx", "--dry-run"])
+            .assert()
+            .success();
+        let output = moon_cmd(&dir)
+            .args(["check", "bad.mbtx", "--quiet", "--json"])
+            .assert()
+            .code(1)
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(report["messages"], serde_json::json!([]));
+        let [error] = report["diagnostics"].as_array().unwrap().as_slice() else {
+            panic!("expected only the compiler error: {report}");
+        };
+        assert_eq!(error["error_code"], 3001);
+        assert_eq!(error["loc"], loc);
+    }
 }
 
 #[test]
