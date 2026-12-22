@@ -663,19 +663,18 @@ pub fn read_module_desc_file_in_dir_with_legacy(
     Ok(read_module_manifest(dir, allow_legacy)?.1)
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("Failed to find `{MOON_MOD}` or `{MOON_MOD_JSON}` for module at path `{}`", .0.display())]
+pub struct MissingModuleManifest(PathBuf);
+
 /// Read the current project's manifest. Formatting can read legacy JSON for
 /// migration. Other commands report how the project author can migrate it.
 pub fn read_module_manifest(
     dir: &Path,
     allow_legacy: bool,
 ) -> anyhow::Result<(ManifestFormat, MoonMod)> {
-    let (path, format) =
-        preferred_manifest_in_dir(dir, MOON_MOD, MOON_MOD_JSON).with_context(|| {
-            format!(
-                "Failed to find `{MOON_MOD}` or `{MOON_MOD_JSON}` for module at path `{}`",
-                dir.display()
-            )
-        })?;
+    let (path, format) = preferred_manifest_in_dir(dir, MOON_MOD, MOON_MOD_JSON)
+        .ok_or_else(|| MissingModuleManifest(dir.to_owned()))?;
     let module = match format {
         ManifestFormat::New => read_module_from_dsl(&path)?,
         ManifestFormat::Legacy if allow_legacy => read_module_from_json(&path)?,

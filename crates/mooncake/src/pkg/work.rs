@@ -36,7 +36,7 @@ use moonutil::{
     },
     resolution::{
         DependencyEdge, ModuleDependencyGraph, ModuleId, ModuleSource, ModuleSourceKind,
-        ResolvedModule, ResolvedRootModules,
+        ResolvedRootModules,
     },
     user_log::UserLog,
 };
@@ -135,7 +135,7 @@ pub fn sync_workspace(
     quiet: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<i32> {
-    let roots = workspace_roots(workspace.members(), user_log)?;
+    let roots = workspace_roots(workspace, user_log)?;
     let module_graph = resolve_workspace(roots, user_log)?;
     let updated = sync_workspace_manifests(&module_graph)?;
 
@@ -201,22 +201,16 @@ fn resolve_workspace(
 }
 
 fn workspace_roots(
-    member_dirs: &[PathBuf],
+    workspace: &WorkspaceLayout,
     user_log: &UserLog,
 ) -> anyhow::Result<ResolvedRootModules> {
-    let mut roots = ResolvedRootModules::with_key();
-
-    for member_dir in member_dirs {
-        let (format, module) = read_module_manifest(member_dir, false)?;
-        for warning in module_manifest_warnings(member_dir, format, &module) {
+    super::workspace_roots(workspace, |dir| {
+        let (format, module) = read_module_manifest(dir, false)?;
+        for warning in module_manifest_warnings(dir, format, &module) {
             user_log.warn(warning.to_string());
         }
-        let module = Arc::new(module);
-        let source = ModuleSource::from_local_module(&module, member_dir)?;
-        roots.insert(ResolvedModule::new(source, module));
-    }
-
-    Ok(roots)
+        Ok(Arc::new(module))
+    })
 }
 
 fn sync_workspace_manifests(module_graph: &ModuleDependencyGraph) -> anyhow::Result<Vec<PathBuf>> {
@@ -322,14 +316,35 @@ mod tests {
         )
         .unwrap();
         let members = [member, root.path().join("missing")];
+        std::fs::create_dir(&members[1]).unwrap();
+        std::fs::write(
+            root.path().join(MOON_WORK),
+            r#"members = ["member", "missing"]"#,
+        )
+        .unwrap();
+        let dirs = moonutil::project::SourceTargetDirs {
+            cwd: None,
+            target_dir: None,
+        }
+        .query_from(root.path(), moonutil::project::WorkspaceEnv::Auto)
+        .unwrap()
+        .select(&UserLog::captured(log::LevelFilter::Off).0)
+        .unwrap()
+        .package_dirs()
+        .unwrap();
+        let moonutil::project::ProjectManifest::Workspace(workspace) = dirs.project_manifest else {
+            panic!("expected a workspace");
+        };
+        let new_root = root.path().join("new");
+        std::fs::create_dir(&new_root).unwrap();
 
         for level in [log::LevelFilter::Warn, log::LevelFilter::Error] {
             let (user_log, capture) = UserLog::captured(level);
             // Init/use and sync have separate loading paths. Both report the
             // first member's notice even though the next member cannot be read.
             for error in [
-                init_workspace(root.path(), &members, true, &user_log).unwrap_err(),
-                workspace_roots(&members, &user_log).unwrap_err(),
+                init_workspace(&new_root, &members, true, &user_log).unwrap_err(),
+                workspace_roots(&workspace, &user_log).unwrap_err(),
             ] {
                 assert!(format!("{error:#}").contains("missing"), "{error:#}");
             }
@@ -350,7 +365,7 @@ mod tests {
                     "Legacy stdin JSON for prebuild script `build.js` in module `test/member` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead."
                 );
             }
-            assert!(!root.path().join(MOON_WORK).exists());
+            assert!(!new_root.join(MOON_WORK).exists());
         }
     }
 }

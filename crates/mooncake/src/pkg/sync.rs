@@ -60,15 +60,9 @@ pub fn auto_sync(
     user_log: &UserLog,
 ) -> anyhow::Result<(ModuleDependencyGraph, DirSyncResult)> {
     let roots = match &dirs.project_manifest {
-        ProjectManifest::Workspace(workspace) => {
-            let mut roots = ResolvedRootModules::with_key();
-            for member_dir in workspace.members() {
-                let module = Arc::new(read_module_desc_file_in_dir(member_dir)?);
-                let source = ModuleSource::from_local_module(&module, member_dir)?;
-                roots.insert(ResolvedModule::new(source, module));
-            }
-            roots
-        }
+        ProjectManifest::Workspace(workspace) => super::workspace_roots(workspace, |dir| {
+            read_module_desc_file_in_dir(dir).map(Arc::new)
+        })?,
         ProjectManifest::Module(_) | ProjectManifest::None => {
             let module = Arc::new(read_module_desc_file_in_dir(&dirs.source_dir)?);
             let source = ModuleSource::from_local_module(&module, &dirs.source_dir)?;

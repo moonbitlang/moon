@@ -469,6 +469,31 @@ fn workspace_member_errors_point_to_the_written_path() {
 }
 
 #[test]
+fn workspace_module_errors_retain_member_locations() {
+    let dir = TestDir::new_empty();
+    write_file(&dir.join("lib/moon.pkg"), "");
+    assert_workspace_error(
+        &dir,
+        "members = [\"lib\"]",
+        "workspace member is missing `moon.mod`",
+        "1:12-1:17",
+        None,
+    );
+
+    // Canonical directory order differs from declaration order.
+    for name in ["app", "lib"] {
+        write_file(&dir.join(name).join("moon.mod"), "name = \"demo/shared\"\n");
+    }
+    assert_workspace_error(
+        &dir,
+        "members = [\n  \"lib\",\n  \"./app\",\n]",
+        "multiple workspace members declare module `demo/shared`",
+        "3:3-3:10",
+        Some("2:3-2:8"),
+    );
+}
+
+#[test]
 fn test_workspace_rejects_removed_preferred_target() {
     let dir = TestDir::new("workspace_basic.in");
     std::fs::write(

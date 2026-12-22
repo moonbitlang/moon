@@ -29,7 +29,7 @@ use thiserror::Error;
 use crate::constants::{
     BUILD_DIR, DEP_PATH, MOON_MOD, MOON_MOD_JSON, MOON_NO_WORKSPACE, MOON_WORK, MOON_WORK_ENV,
 };
-use crate::manifest::ManifestFieldLabel;
+use crate::manifest::{ManifestFieldError, ManifestFieldLabel};
 use crate::source::Span;
 use crate::user_log::UserLog;
 use crate::workspace::{
@@ -316,6 +316,19 @@ impl WorkspaceLayout {
 
     pub fn members(&self) -> &[PathBuf] {
         &self.members
+    }
+
+    /// Member iteration is in canonical path order. Show the later declaration first.
+    pub fn member_error(&self, message: String, dirs: &[&Path]) -> ManifestFieldError {
+        let mut labels: Vec<_> = self
+            .members
+            .iter()
+            .zip(&self.member_spans)
+            .filter(|(dir, _)| dirs.contains(&dir.as_path()))
+            .map(|(_, span)| (ManifestFieldLabel::Value("members".into()), span.clone()))
+            .collect();
+        labels.sort_by_key(|(_, span)| std::cmp::Reverse(span.bytes.start));
+        self.source.error(message, labels)
     }
 
     fn contains_member(&self, module_dir: &Path) -> bool {
