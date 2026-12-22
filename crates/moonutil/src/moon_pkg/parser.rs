@@ -122,12 +122,8 @@ fn import_body<'a>() -> impl Rule<'a, ImportBody> {
         .spanned();
     let items = list(T::LBrace, item, T::RBrace);
     let kind = select! { T::String(s) if matches!(s.as_str(), "test" | "wbtest") => s }.spanned();
-    let legacy = kind
-        .then(items.clone())
-        .map(|(kind, items)| (items, Some(kind)));
-    let modern = items.then(just(T::For).ignore_then(kind).or_not());
-    legacy
-        .or(modern)
+    items
+        .then(just(T::For).ignore_then(kind).or_not())
         .map(|(items, kind)| ImportBody { items, kind })
 }
 
@@ -385,18 +381,16 @@ fn syntax_keeps_cfg_and_import_item_locations_before_target_selection() {
 
 #[test]
 fn parse_conditional_import_blocks() {
-    for (prefix, suffix, key) in [
-        ("", "", "import"),
-        ("", "for \"test\"", "test-import"),
-        ("", "for \"wbtest\"", "wbtest-import"),
-        ("\"test\"", "", "test-import"),
-        ("\"wbtest\"", "", "wbtest-import"),
+    for (suffix, key) in [
+        ("", "import"),
+        ("for \"test\"", "test-import"),
+        ("for \"wbtest\"", "wbtest-import"),
     ] {
         let dsl = parse(&format!(
             r#"
 import {{ "example/common" }}
 #cfg(target = "native")
-import {prefix} {{
+import {{
   "example/default",
   "example/renamed" @renamed,
   "example/legacy" as @legacy,
@@ -751,37 +745,6 @@ import {
             }
         ])
     );
-}
-
-#[test]
-fn parse_legacy_import_syntax() {
-    let source = r#"
-import "test" {
-  "path/to/pkg1",
-}
-
-import "wbtest" {
-  "path/to/pkg2",
-}
-"#;
-    let ast = parse(source).unwrap();
-    expect_test::expect![[r#"
-            [
-                (
-                    "test-import",
-                    Array [
-                        String("path/to/pkg1"),
-                    ],
-                ),
-                (
-                    "wbtest-import",
-                    Array [
-                        String("path/to/pkg2"),
-                    ],
-                ),
-            ]
-    "#]]
-    .assert_debug_eq(&ast.entries);
 }
 
 #[test]

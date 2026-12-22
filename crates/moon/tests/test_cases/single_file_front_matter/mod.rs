@@ -367,8 +367,8 @@ fn mbtx_header_unsupported_imports_point_to_the_modifier() {
             "`test-import` and `wbtest-import` are not supported in .mbtx front matter",
         ),
         (
-            r#"import "wbtest" {}"#,
-            "2:8-2:16",
+            r#"import {} for "wbtest""#,
+            "2:15-2:23",
             "`test-import` and `wbtest-import` are not supported in .mbtx front matter",
         ),
     ] {

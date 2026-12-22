@@ -1018,6 +1018,16 @@ fn invalid_package_values_are_check_json_diagnostics() {
         ),
         ("options(import: 42)", "unexpected token import", "1:9-1:15"),
         (
+            r#"import "test" { "missing/pkg" }"#,
+            r#"unexpected token "test""#,
+            "1:8-1:14",
+        ),
+        (
+            r#"import "wbtest" { "missing/pkg" }"#,
+            r#"unexpected token "wbtest""#,
+            "1:8-1:16",
+        ),
+        (
             r#"import { "e/pkg" as }"#,
             "unexpected token }",
             "1:21-1:22",
