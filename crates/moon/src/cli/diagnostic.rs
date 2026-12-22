@@ -142,6 +142,18 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
             implements.fqn(),
             format!("Package `{}` is not a virtual package", implements.fqn()),
         )),
+        PackageResolutionError::OverrideNotImplementor {
+            virtual_override,
+            location: Some(location),
+            ..
+        } => Some(import_diagnostic(
+            location,
+            virtual_override.fqn(),
+            format!(
+                "Package `{}` does not implement a virtual package",
+                virtual_override.fqn()
+            ),
+        )),
         PackageResolutionError::CannotImportVirtualImplementation {
             dependency,
             location: Some(location),

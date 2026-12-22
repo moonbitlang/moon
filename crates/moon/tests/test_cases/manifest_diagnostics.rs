@@ -144,6 +144,34 @@ fn virtual_implement_errors_point_to_the_target() {
     }
 }
 
+#[test]
+fn virtual_override_errors_point_to_the_invalid_entry() {
+    let dir = virtual_package_workspace();
+    let manifest = dir.join("app/moon.pkg");
+    // A valid first override must not be highlighted with the invalid second one.
+    for (target, loc, message) in [
+        (
+            "demo/app/missing",
+            "3:3-3:21",
+            "Cannot find package `demo/app/missing`",
+        ),
+        (
+            "demo/lib/math",
+            "3:3-3:18",
+            "Module `demo/app` must declare a dependency on `demo/lib` to use package `demo/lib/math`",
+        ),
+        (
+            "demo/app/regular",
+            "3:3-3:21",
+            "Package `demo/app/regular` does not implement a virtual package",
+        ),
+    ] {
+        let source = format!("options(overrides: [\n  \"demo/app/first\",\n  \"{target}\",\n])\n");
+        std::fs::write(&manifest, source).unwrap();
+        assert_import_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
+    }
+}
+
 // Quiet JSON must still carry a diagnostic. A user log would disappear here.
 fn assert_package_deprecation(source: &str, loc: &str, message: &str) {
     let dir = TestDir::new_empty();
