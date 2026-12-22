@@ -54,7 +54,9 @@ pub(super) struct SearchSubcommand {
 }
 
 pub(super) fn run_search(cmd: SearchSubcommand, output: &CommandOutput) -> anyhow::Result<i32> {
-    let results = RegistryClient::configured(output.user_log()).search(&cmd.keyword, cmd.limit)?;
+    let results = super::runtime::run_http(
+        RegistryClient::configured(output.user_log()).search(&cmd.keyword, cmd.limit),
+    )?;
     output.write_result(|writer| render_search_results(writer, &results))?;
     Ok(0)
 }
@@ -88,7 +90,9 @@ struct SearchJsonReport {
 }
 
 fn run_search_json(cmd: &SearchSubcommand, user_log: &UserLog) -> SearchJsonOutcome {
-    match RegistryClient::configured(user_log).search(&cmd.keyword, cmd.limit) {
+    match super::runtime::run_http(
+        RegistryClient::configured(user_log).search(&cmd.keyword, cmd.limit),
+    ) {
         Ok(results) => SearchJsonOutcome {
             exit_code: 0,
             results,

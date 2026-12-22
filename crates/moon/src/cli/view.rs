@@ -114,11 +114,11 @@ pub(super) enum ViewResult {
 }
 
 impl ViewSubcommand {
-    fn fetch(&self, user_log: &UserLog) -> anyhow::Result<ViewResult> {
+    async fn fetch(&self, user_log: &UserLog) -> anyhow::Result<ViewResult> {
         let registry = RegistryClient::configured(user_log);
         match &self.target {
             Some(ViewTarget::Module { name, version }) => {
-                let manifest = registry.module_manifest(name, version.as_ref())?;
+                let manifest = registry.module_manifest(name, version.as_ref()).await?;
                 if self.versions {
                     Ok(ViewResult::Versions(manifest.versions))
                 } else {
@@ -129,7 +129,9 @@ impl ViewSubcommand {
                 if self.versions {
                     bail!("--versions requires a module in the form `username/module`");
                 }
-                Ok(ViewResult::Published(registry.user_modules(username)?))
+                Ok(ViewResult::Published(
+                    registry.user_modules(username).await?,
+                ))
             }
             None => {
                 let credentials_path = MOON_HOME.credentials_path();
@@ -145,14 +147,16 @@ impl ViewSubcommand {
                 }
                 let username = credentials.username.filter(|name| !name.trim().is_empty())
                     .context("Username is unavailable. Run `moon login` again before using `moon view --my`.")?;
-                Ok(ViewResult::Published(registry.user_modules(&username)?))
+                Ok(ViewResult::Published(
+                    registry.user_modules(&username).await?,
+                ))
             }
         }
     }
 }
 
 pub(super) fn run_view(command: ViewSubcommand, output: &CommandOutput) -> anyhow::Result<i32> {
-    let result = command.fetch(output.user_log())?;
+    let result = super::runtime::run_http(command.fetch(output.user_log()))?;
     output.write_result(|writer| render_view(writer, &result))?;
     Ok(0)
 }
@@ -163,7 +167,7 @@ pub(super) fn json_command(command: ViewSubcommand) -> Box<dyn JsonCommand> {
 
 impl JsonCommand for ViewSubcommand {
     fn run(&self, _flags: &UniversalFlags, output: &CommandOutput) -> JsonCommandOutcome {
-        view_json_outcome(self.fetch(output.user_log()))
+        view_json_outcome(super::runtime::run_http(self.fetch(output.user_log())))
     }
 
     fn bootstrap_error(&self, message: String) -> JsonCommandOutcome {

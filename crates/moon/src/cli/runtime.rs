@@ -42,6 +42,17 @@ use super::{
 
 const INTERNAL_ERROR_EXIT_CODE: i32 = -1;
 
+/// Drive a single HTTP operation at the synchronous command boundary. Drop
+/// the runtime before handing off to builds or other runtime-owning commands.
+pub(super) fn run_http<T>(operation: impl Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .context("failed to start HTTP runtime")?
+        .block_on(operation)
+}
+
 pub(crate) fn execute(raw_args: Vec<OsString>) -> i32 {
     let invocation = invocation::select(raw_args).unwrap_or_else(|error| error.exit());
     match invocation {

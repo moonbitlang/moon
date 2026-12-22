@@ -416,21 +416,9 @@ pub(super) fn install_from_github_archive(
 ) -> anyhow::Result<i32> {
     let user_log = output.user_log();
     user_log.info(format!("Downloading `{archive_url}`..."));
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(format!("moon/{}", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(std::time::Duration::from_secs(30))
-        .timeout(std::time::Duration::from_secs(300))
-        .build()
-        .context("Failed to create GitHub archive HTTP client")?;
-    let response = client
-        .get(archive_url.clone())
-        .send()
-        .and_then(reqwest::blocking::Response::error_for_status)
-        .context(
-            "Failed to download GitHub source archive; only public repositories are supported",
-        )?;
+    let archive = super::runtime::run_http(download_github_archive(archive_url))?;
     let temporary = tempfile::tempdir().context("Failed to create temporary directory")?;
-    let repository_dir = unpack_github_archive(response, temporary.path())?;
+    let repository_dir = unpack_github_archive(archive, temporary.path())?;
     install_from_repository(
         cli,
         &repository_dir,
@@ -440,6 +428,36 @@ pub(super) fn install_from_github_archive(
         output,
     )
     .context("Failed to install from the GitHub source archive")
+}
+
+async fn download_github_archive(archive_url: &url::Url) -> anyhow::Result<std::fs::File> {
+    use std::io::{Seek, Write};
+
+    let client = reqwest::Client::builder()
+        .user_agent(format!("moon/{}", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .context("Failed to create GitHub archive HTTP client")?;
+    let mut response = client
+        .get(archive_url.clone())
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .context(
+            "Failed to download GitHub source archive; only public repositories are supported",
+        )?;
+    // The tar reader is synchronous. Keep memory bounded for large repositories.
+    let mut archive = tempfile::tempfile().context("Failed to create GitHub archive file")?;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .context("Failed to download GitHub source archive")?
+    {
+        archive.write_all(&chunk)?;
+    }
+    archive.rewind()?;
+    Ok(archive)
 }
 
 fn unpack_github_archive(
