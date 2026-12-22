@@ -191,31 +191,30 @@ pub fn canonical_workspace_module_dirs(
     workspace_root: &Path,
     work: &MoonWork,
 ) -> anyhow::Result<Vec<PathBuf>> {
-    let mut deduped = BTreeSet::new();
+    work.use_paths
+        .iter()
+        .map(|path| canonical_workspace_member(workspace_root, path))
+        .collect::<anyhow::Result<BTreeSet<_>>>()
+        .map(Vec::from_iter)
+}
 
-    for use_path in &work.use_paths {
-        let path = if use_path.is_absolute() {
-            use_path.clone()
-        } else {
-            workspace_root.join(use_path)
-        };
-        let path = dunce::canonicalize(&path).with_context(|| {
+pub(crate) fn canonical_workspace_member(root: &Path, member: &Path) -> anyhow::Result<PathBuf> {
+    let path = match dunce::canonicalize(root.join(member)) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!("workspace member `{}` does not exist", member.display());
+        }
+        result => result.with_context(|| {
             format!(
                 "failed to resolve workspace member `{}` from `{}`",
-                use_path.display(),
-                workspace_root.display()
+                member.display(),
+                root.display()
             )
-        })?;
-        if !path.is_dir() {
-            anyhow::bail!(
-                "workspace member `{}` is not a directory",
-                use_path.display()
-            );
-        }
-        deduped.insert(path);
+        })?,
+    };
+    if !path.is_dir() {
+        anyhow::bail!("workspace member `{}` is not a directory", member.display());
     }
-
-    Ok(deduped.into_iter().collect())
+    Ok(path)
 }
 
 pub fn format_workspace_dsl(work: &MoonWork) -> anyhow::Result<String> {

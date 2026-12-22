@@ -449,6 +449,26 @@ fn workspace_manifest_errors_point_to_the_declaration() {
 }
 
 #[test]
+fn workspace_member_errors_point_to_the_written_path() {
+    let dir = TestDir::new_empty();
+    write_file(&dir.join("file"), "");
+    assert_workspace_error(
+        &dir,
+        "members = [\"./missing\"]",
+        "workspace member `./missing` does not exist",
+        "1:12-1:23",
+        None,
+    );
+    assert_workspace_error(
+        &dir,
+        "members = [\"file\"]",
+        "workspace member `file` is not a directory",
+        "1:12-1:18",
+        None,
+    );
+}
+
+#[test]
 fn test_workspace_rejects_removed_preferred_target() {
     let dir = TestDir::new("workspace_basic.in");
     std::fs::write(

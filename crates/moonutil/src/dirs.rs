@@ -17,6 +17,7 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -28,8 +29,12 @@ use thiserror::Error;
 use crate::constants::{
     BUILD_DIR, DEP_PATH, MOON_MOD, MOON_MOD_JSON, MOON_NO_WORKSPACE, MOON_WORK, MOON_WORK_ENV,
 };
+use crate::manifest::ManifestFieldLabel;
+use crate::source::Span;
 use crate::user_log::UserLog;
-use crate::workspace::{MoonWork, canonical_workspace_module_dirs, workspace_manifest_path};
+use crate::workspace::{
+    MoonWork, WorkspaceSource, canonical_workspace_member, workspace_manifest_path,
+};
 
 const COLOCATED_MODULE_NOT_IN_WORKSPACE_WARNING: &str = "`moon.work` takes precedence over the module manifest in the same directory, but that module is not listed as a workspace member. Add `.` to `members` to select it from the workspace root.";
 
@@ -254,10 +259,12 @@ pub enum ProjectManifest {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct WorkspaceLayout {
-    manifest_path: PathBuf,
+    source: WorkspaceSource,
     root: PathBuf,
     manifest: MoonWork,
     members: Vec<PathBuf>,
+    // In canonical member order, retaining the first declaration of each directory.
+    member_spans: Vec<Span>,
 }
 
 impl WorkspaceLayout {
@@ -267,19 +274,36 @@ impl WorkspaceLayout {
             .context("workspace manifest path has no parent directory")
             .map(Path::to_path_buf)
             .map_err(PackageDirsError::from)?;
-        let manifest = MoonWork::read(&manifest_path).map_err(PackageDirsError::from)?;
-        let members =
-            canonical_workspace_module_dirs(&root, &manifest).map_err(PackageDirsError::from)?;
+        let (source, written) = WorkspaceSource::read(&manifest_path)?;
+        let mut use_paths = Vec::with_capacity(written.len());
+        let mut canonical = BTreeMap::new();
+        for member in written {
+            let dir = canonical_workspace_member(&root, &member.inner)
+                .map_err(|err| {
+                    source.error(
+                        format!("{err:#}"),
+                        vec![(
+                            ManifestFieldLabel::Value("members".into()),
+                            member.span.clone(),
+                        )],
+                    )
+                })
+                .context("failed to resolve workspace members")?;
+            canonical.entry(dir).or_insert(member.span);
+            use_paths.push(member.inner);
+        }
+        let (members, member_spans) = canonical.into_iter().unzip();
         Ok(Self {
-            manifest_path,
+            source,
             root,
-            manifest,
+            manifest: MoonWork { use_paths },
             members,
+            member_spans,
         })
     }
 
     pub fn manifest_path(&self) -> &Path {
-        &self.manifest_path
+        &self.source.path
     }
 
     pub fn root(&self) -> &Path {
