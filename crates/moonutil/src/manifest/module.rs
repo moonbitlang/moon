@@ -24,6 +24,7 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 use super::{
     ManifestFieldError,
     ManifestFieldLabel::{self, Key, Syntax},
+    ModuleManifestWarning,
 };
 use crate::{
     diagnostic::INVALID_MOON_MOD_CONFIG,
@@ -44,6 +45,7 @@ fn setting_name(key: &str) -> &str {
 pub(super) fn parse(
     path: &Path,
     source: &Arc<SourceText>,
+    warnings: &mut Vec<ModuleManifestWarning>,
 ) -> Result<Map<String, Value>, ManifestFieldError> {
     let error =
         |message: String, declarations: Vec<(ManifestFieldLabel, Span)>| ManifestFieldError {
@@ -81,6 +83,7 @@ pub(super) fn parse(
             vec![(ManifestFieldLabel::Value(name.into()), span.clone())],
         )
     };
+    let mut deprecated = Vec::new();
     for decl in &declarations {
         let key = match &decl.inner {
             Declaration::Import {
@@ -114,7 +117,16 @@ pub(super) fn parse(
             Declaration::Call { key, args } if key.inner == "options" => {
                 record("options", &key.span, false)?;
                 for field in args {
-                    record(&field.key.inner, &field.key.span, false)?;
+                    let key = field.key.inner.as_str();
+                    record(key, &field.key.span, false)?;
+                    match key {
+                        "private" | "readme" | "repository" | "license" | "keywords"
+                        | "description" | "source" | "supported-targets" | "preferred-target"
+                        | "warn-list" | "import" => {
+                            deprecated.push((key.to_owned(), field.key.span.clone()))
+                        }
+                        _ => {}
+                    }
                 }
                 continue;
             }
@@ -182,6 +194,19 @@ pub(super) fn parse(
     }
     if !rules.is_empty() {
         fields.insert("rule".into(), Value::Array(rules));
+    }
+    for (key, span) in deprecated {
+        let replacement = match key.as_str() {
+            "import" => "import { ... }".to_owned(),
+            _ => format!("{} = ...", setting_name(&key)),
+        };
+        warnings.push(ModuleManifestWarning::DeprecatedSyntax {
+            path: path.to_owned(),
+            message: format!("`{key}` in `options(...)` is deprecated. Use `{replacement}` at the top level instead."),
+            source_text: Arc::clone(source),
+            span,
+            warn_list: fields.get("warnings").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        });
     }
     Ok(fields)
 }

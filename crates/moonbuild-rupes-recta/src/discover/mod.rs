@@ -39,7 +39,7 @@ pub(crate) use scan::PackageInput;
 
 use crate::pkg_name::PackageFQN;
 use moonutil::{
-    manifest::{module_manifest_warnings, read_dependency_module_manifest, read_module_manifest},
+    manifest::{read_dependency_module_manifest_with_warnings, read_module_manifest_with_warnings},
     project::ProjectManifest,
     resolution::{
         DirSyncResult, ModuleDependencyGraph, ModuleSource, ModuleSourceKind, ResolvedModule,
@@ -84,24 +84,26 @@ pub fn discover_for_build(
         // directory. Dependencies still receive ordinary parse/validation errors,
         // but obsolete packaging filters only prevent loading project manifests.
         let is_project_owned = module_graph.is_project_owned(id);
+        let mut notices = Vec::new();
         let manifest = if is_project_owned {
-            read_module_manifest(dir, false).map(|(_, manifest)| manifest)
+            read_module_manifest_with_warnings(dir, false, &mut notices)
+                .map(|(_, manifest)| manifest)
         } else {
-            read_dependency_module_manifest(dir)
-        }
-        .map_err(|inner| DiscoverError::CantReadModuleFile {
-            module: source.clone(),
-            path: dir.clone(),
-            inner,
-        })?;
+            read_dependency_module_manifest_with_warnings(dir, &mut notices)
+        };
         warnings.extend(
-            module_manifest_warnings(dir, moonutil::manifest::ManifestFormat::New, &manifest)
+            notices
                 .into_iter()
                 .map(|warning| DiscoveryWarning::ModuleManifest {
                     is_project_owned,
                     warning,
                 }),
         );
+        let manifest = manifest.map_err(|inner| DiscoverError::CantReadModuleFile {
+            module: source.clone(),
+            path: dir.clone(),
+            inner,
+        })?;
         if manifest.name != module_graph.module_info(id).name {
             return Err(DiscoverError::ModuleNameMismatch {
                 registry: module_graph.module_info(id).name.clone(),
@@ -173,15 +175,16 @@ pub fn discover_for_fmt(
     };
     let mut names = HashMap::<String, PackageFQN>::new();
     for module_dir in module_dirs {
+        let mut notices = Vec::new();
         let (manifest_format, manifest) =
-            read_module_manifest(module_dir, true).map_err(|inner| {
-                DiscoverError::CantReadLocalModuleFile {
+            read_module_manifest_with_warnings(module_dir, true, &mut notices).map_err(
+                |inner| DiscoverError::CantReadLocalModuleFile {
                     path: module_dir.to_path_buf(),
                     inner,
-                }
-            })?;
+                },
+            )?;
         warnings.extend(
-            module_manifest_warnings(module_dir, manifest_format, &manifest)
+            notices
                 .into_iter()
                 .map(|warning| DiscoveryWarning::ModuleManifest {
                     is_project_owned: true,

@@ -318,7 +318,7 @@ pub fn validate_module_dsl_deps(
 }
 
 pub fn read_module_from_dsl(path: &Path) -> anyhow::Result<MoonMod> {
-    read_module_dsl_file(path, path)
+    read_module_dsl_file(path, path, &mut Vec::new())
 }
 
 pub(crate) fn decode_warnings(value: Value, source: &str) -> anyhow::Result<Option<String>> {
@@ -327,11 +327,15 @@ pub(crate) fn decode_warnings(value: Value, source: &str) -> anyhow::Result<Opti
     Ok((!warnings.is_empty()).then_some(warnings))
 }
 
-fn read_module_dsl_file(path: &Path, display_path: &Path) -> anyhow::Result<MoonMod> {
+fn read_module_dsl_file(
+    path: &Path,
+    display_path: &Path,
+    warnings: &mut Vec<ModuleManifestWarning>,
+) -> anyhow::Result<MoonMod> {
     let context = || format!("failed to load `{}`", display_path.display());
     let contents = std::fs::read_to_string(path).with_context(context)?;
     let source = SourceText::shared(contents);
-    let mut map = module::parse(display_path, &source).map_err(|error| {
+    let mut map = module::parse(display_path, &source, warnings).map_err(|error| {
         // Dependency paths may be temporary. Keep the resolver's module/version
         // context instead of presenting a bare moon.mod as the user's file.
         if path != display_path {
@@ -474,9 +478,24 @@ pub fn preferred_manifest_in_dir(
 /// Nonfatal problems observed while reading a module manifest.
 #[derive(Debug)]
 pub enum ModuleManifestWarning {
-    UnknownField { path: PathBuf, key: String },
-    DeprecatedPrebuildStdin { module: String, script: String },
-    ShadowedLegacyManifest { root: PathBuf },
+    DeprecatedSyntax {
+        path: PathBuf,
+        message: String,
+        span: crate::source::Span,
+        source_text: Arc<SourceText>,
+        warn_list: String,
+    },
+    UnknownField {
+        path: PathBuf,
+        key: String,
+    },
+    DeprecatedPrebuildStdin {
+        module: String,
+        script: String,
+    },
+    ShadowedLegacyManifest {
+        root: PathBuf,
+    },
 }
 
 impl fmt::Display for ModuleManifestWarning {
@@ -487,6 +506,7 @@ impl fmt::Display for ModuleManifestWarning {
                 "Unknown configuration key `{key}` in `{}`.",
                 path.display()
             ),
+            Self::DeprecatedSyntax { message, .. } => f.write_str(message),
             Self::DeprecatedPrebuildStdin { module, script } => write!(
                 f,
                 "Legacy stdin JSON for prebuild script `{script}` in module `{module}` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead."
@@ -633,10 +653,29 @@ pub fn read_module_manifest(
     dir: &Path,
     allow_legacy: bool,
 ) -> anyhow::Result<(ManifestFormat, MoonMod)> {
+    load_module_manifest(dir, allow_legacy, &mut Vec::new())
+}
+
+/// Read the project and retain warnings tied to the original DSL declarations.
+pub fn read_module_manifest_with_warnings(
+    dir: &Path,
+    allow_legacy: bool,
+    warnings: &mut Vec<ModuleManifestWarning>,
+) -> anyhow::Result<(ManifestFormat, MoonMod)> {
+    let (format, module) = load_module_manifest(dir, allow_legacy, warnings)?;
+    warnings.extend(module_manifest_warnings(dir, format, &module));
+    Ok((format, module))
+}
+
+fn load_module_manifest(
+    dir: &Path,
+    allow_legacy: bool,
+    warnings: &mut Vec<ModuleManifestWarning>,
+) -> anyhow::Result<(ManifestFormat, MoonMod)> {
     let (path, format) = preferred_manifest_in_dir(dir, MOON_MOD, MOON_MOD_JSON)
         .ok_or_else(|| MissingModuleManifest(dir.to_owned()))?;
     let module = match format {
-        ManifestFormat::New => read_module_from_dsl(&path)?,
+        ManifestFormat::New => read_module_dsl_file(&path, &path, warnings)?,
         ManifestFormat::Legacy if allow_legacy => read_module_from_json(&path)?,
         ManifestFormat::Legacy => bail!(
             "`{MOON_MOD_JSON}` at '{}' is no longer supported. Run `moon fmt` to migrate to `{MOON_MOD}`.",
@@ -658,9 +697,27 @@ pub fn read_module_manifest(
 /// dependencies and the standard library. Obsolete `include` and `exclude`
 /// fields do not prevent consumers from loading the module.
 pub fn read_dependency_module_manifest(dir: &Path) -> anyhow::Result<MoonMod> {
+    load_dependency_module_manifest(dir, &mut Vec::new())
+}
+
+pub fn read_dependency_module_manifest_with_warnings(
+    dir: &Path,
+    warnings: &mut Vec<ModuleManifestWarning>,
+) -> anyhow::Result<MoonMod> {
+    let module = load_dependency_module_manifest(dir, warnings)?;
+    warnings.extend(module_manifest_warnings(dir, ManifestFormat::New, &module));
+    Ok(module)
+}
+
+fn load_dependency_module_manifest(
+    dir: &Path,
+    warnings: &mut Vec<ModuleManifestWarning>,
+) -> anyhow::Result<MoonMod> {
     // The caller identifies the dependency. Its source may still be in a temporary directory.
     match preferred_manifest_in_dir(dir, MOON_MOD, MOON_MOD_JSON) {
-        Some((path, ManifestFormat::New)) => read_module_dsl_file(&path, Path::new(MOON_MOD)),
+        Some((path, ManifestFormat::New)) => {
+            read_module_dsl_file(&path, Path::new(MOON_MOD), warnings)
+        }
         Some((_, ManifestFormat::Legacy)) => bail!(
             "Dependency uses the legacy `{MOON_MOD_JSON}` format. A `{MOON_MOD}` manifest is required."
         ),

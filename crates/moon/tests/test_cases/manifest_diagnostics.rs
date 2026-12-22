@@ -1480,6 +1480,64 @@ fn package_configuration_errors_stop_before_compilation() {
 }
 
 #[test]
+fn deprecated_module_options_are_located_before_compiling() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    std::fs::write(dir.join("moon.pkg"), "").unwrap();
+    let source = r#"name = "demo/app"
+options(
+  private: true,
+  readme: "README.md",
+  repository: "https://example.com",
+  license: "MIT",
+  keywords: ["demo"],
+  description: "example",
+  source: ".",
+  "supported-targets": "all",
+  "preferred-target": "js",
+  "warn-list": "+27",
+  "import": [],
+)
+"#;
+    std::fs::write(&path, source).unwrap();
+    let report = moon_cmd(&dir)
+        .args(["check", "--json", "--deny-warn"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    assert_eq!(report["messages"], serde_json::json!([]));
+    assert_eq!(report["summary"]["diagnostic_errors"], 11);
+    assert!(report["summary"]["tasks_executed"].is_null());
+    for (index, diag) in report["diagnostics"].as_array().unwrap().iter().enumerate() {
+        let line = source.lines().nth(index + 2).unwrap();
+        let key = line.split_once(':').unwrap().0.trim().trim_matches('"');
+        assert_eq!(diag["error_code"], 27);
+        assert_eq!(diag["level"], "error");
+        assert!(diag["message"].as_str().unwrap().contains(key), "{diag}");
+        assert_eq!(
+            diag["loc"],
+            format!(
+                "{}:3-{}:{}",
+                index + 3,
+                index + 3,
+                line.find(':').unwrap() + 1
+            )
+        );
+        assert_eq!(
+            dunce::simplified(Path::new(diag["path"].as_str().unwrap())),
+            dunce::canonicalize(&path).unwrap()
+        );
+    }
+    std::fs::write(&path, source.replace("+27", "-27")).unwrap();
+    moon_cmd(&dir)
+        .args(["check", "--dry-run"])
+        .assert()
+        .success()
+        .stderr_eq("");
+}
+
+#[test]
 fn duplicate_module_target_aliases_are_errors_even_when_quiet() {
     let dir = TestDir::new_empty();
     std::fs::write(

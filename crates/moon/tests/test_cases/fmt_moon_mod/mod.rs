@@ -115,12 +115,21 @@ fn test_fmt_moon_mod_json_migration_dry_run() {
 fn test_fmt_moon_mod_both_exist() {
     let dir = TestDir::new("fmt_moon_mod_both.in");
 
-    check(
-        get_stderr(&dir, ["fmt", "--dry-run", "--sort-input"]),
-        expect![[r#"
-            Warning: Both moon.mod.json and moon.mod exist at module root '$ROOT', using the new format moon.mod. Please remove the deprecated moon.mod.json.
-        "#]],
-    );
+    moon_cmd(&dir)
+        .args(["fmt", "--dry-run", "--sort-input"])
+        .assert()
+        .success()
+        .stderr_eq(snapbox::str![[r#"
+Warning: [0027]
+   ╭─[ [..]/moon.mod:3:9 ]
+   │
+ 3 │ options(readme:"README.md")
+   │         ───┬──[..]
+   │            ╰──── `readme` in `options(...)` is deprecated. Use `readme = ...` at the top level instead.
+───╯
+Warning: Both moon.mod.json and moon.mod exist at module root '[..]', using the new format moon.mod. Please remove the deprecated moon.mod.json.
+
+"#]]);
 
     check(
         get_stdout(&dir, ["fmt", "--dry-run", "--sort-input"]),
