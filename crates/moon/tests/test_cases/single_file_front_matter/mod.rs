@@ -189,7 +189,7 @@ fn missing_front_matter_import_reports_the_original_input() {
    │
  3 │ import { "moonbitlang/core/missing" @x }
    │          ─────────────┬────────────[..]
-   │                       ╰────────────── package imported here
+   │                       ╰────────────── package referenced here
 ───╯
 
 "#]]);
@@ -254,7 +254,7 @@ fn main {}
    │
  3 │ import { "moonbitlang/core/internal/hidden" }
    │          ─────────────────┬────────────────[..]
-   │                           ╰────────────────── package imported here
+   │                           ╰────────────────── package referenced here
 ───╯
 
 "#]]);

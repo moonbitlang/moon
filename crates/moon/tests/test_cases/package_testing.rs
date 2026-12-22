@@ -395,12 +395,12 @@ fn test_validate_import() {
             .code(1)
             .stdout_eq("")
             .stderr_eq(snapbox::str![[r#"
-[E4192] Error: Cannot find import 'mbt/core/set' in username/hello/main@0.1.0
+[E4192] Error: Cannot find package `mbt/core/set`
    ╭─[ [..]main/moon.pkg:3:3 ]
    │
  3 │   "mbt/core/set",
    │   ───────┬──────[..]
-   │          ╰──────── package imported here
+   │          ╰──────── package referenced here
 ───╯
 
 "#]]);
@@ -422,7 +422,7 @@ fn test_internal_package() {
    │
  3 │   "username/hello/lib/internal",
    │   ──────────────┬──────────────[..]
-   │                 ╰──────────────── package imported here
+   │                 ╰──────────────── package referenced here
 ───╯
 ...
 "#]]);
@@ -437,12 +437,12 @@ fn test_nonexistent_package() {
         .code(1)
         .stdout_eq("")
         .stderr_eq(snapbox::str![[r#"
-[E4192] Error: Cannot find import 'username/hello/lib/b' in username/hello/main@0.1.0
+[E4192] Error: Cannot find package `username/hello/lib/b`
    ╭─[ [..]main/moon.pkg:3:3 ]
    │
  3 │   "username/hello/lib/b",
    │   ───────────┬──────────[..]
-   │              ╰──────────── package imported here
+   │              ╰──────────── package referenced here
 ───╯
 
 "#]]);

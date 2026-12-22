@@ -70,7 +70,7 @@ import { "demo/lib/math" @active }
         moon_cmd(&dir).args(["check", "--target", "native"]),
         &manifest,
         "4:10-4:25",
-        "Module `demo/app` must declare a dependency on `demo/lib` to import `demo/lib/math`",
+        "Module `demo/app` must declare a dependency on `demo/lib` to use package `demo/lib/math`",
     );
 }
 

@@ -228,7 +228,7 @@ import {{ "example/conditional/missing" }}
                 .failure()
                 .stderr_eq(snapbox::str![[r#"
 ...
-[..]Cannot find import 'example/conditional/missing' in example/conditional/app[..]
+[..]Cannot find package `example/conditional/missing`
 ...
 "#]]);
         }
@@ -260,7 +260,7 @@ import { "missing/conditional/package" }
         .failure()
         .stderr_eq(snapbox::str![[r#"
 ...
-[..]Cannot find import 'missing/conditional/package' in [..]
+[..]Cannot find package `missing/conditional/package`
 ...
 "#]]);
 }

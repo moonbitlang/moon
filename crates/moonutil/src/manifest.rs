@@ -104,7 +104,7 @@ impl fmt::Display for ManifestFieldLabel {
             Self::Syntax => f.write_str("here"),
             Self::Key(name) => write!(f, "`{name}` declared here"),
             Self::Value(name) => write!(f, "value of `{name}`"),
-            Self::ImportPath(_) => f.write_str("package imported here"),
+            Self::ImportPath(_) => f.write_str("package referenced here"),
             Self::ImportAlias(name) => write!(f, "declares alias `@{name}`"),
             Self::DefaultImportAlias(name) => write!(f, "defaults to `@{name}`"),
         }

@@ -20,7 +20,9 @@ use log::{debug, trace};
 use moonutil::constants::{
     MOONBITLANG_CORE_BUILTIN, MOONBITLANG_CORE_PRELUDE, MOONBITLANG_COVERAGE,
 };
+use moonutil::package::ImportPath;
 use moonutil::resolution::{ModuleDependencyGraph, ModuleId};
+use moonutil::source::SourceLocation;
 use moonutil::target::TargetBackend;
 use tracing::info;
 
@@ -135,14 +137,14 @@ fn solve_one_package_virtual_impl(
         pkg_data.fqn.package()
     );
 
-    let v_impl = pkg_data.raw.implement.as_deref();
-    if let Some(v_impl) = v_impl {
-        let (impl_pid, impl_data) = resolve_import_raw(builder, mid, pid, v_impl, None)?;
+    if let Some(target) = &pkg_data.raw.implement {
+        let (impl_pid, impl_data) = resolve_import_raw(builder, mid, pid, target)?;
 
         if !impl_data.is_virtual() {
             return Err(PackageResolutionError::ImplementTargetNotVirtual {
                 package: pkg_data.fqn.clone().into(),
                 implements: impl_data.fqn.clone().into(),
+                location: reference_location(target),
             });
         }
         builder.relations.virt_impl.insert(pid, impl_pid);
@@ -292,7 +294,7 @@ fn insert_black_box_dep(
 
 /// Grouped necessary information about an import
 struct ResolvedImport<'a> {
-    path: &'a moonutil::package::ImportPath,
+    path: &'a ImportPath,
     package_id: PackageId,
     target_is_subpackage: bool,
     alias: Option<&'a str>,
@@ -308,8 +310,7 @@ fn resolve_import<'a>(
     import: &'a moonutil::package::Import,
 ) -> Result<ResolvedImport<'a>, PackageResolutionError> {
     let path = import.path();
-    let location = path.source.as_ref().map(|source| &source.location);
-    let (import_pid, imported) = resolve_import_raw(builder, mid, pid, &path.text, location)?;
+    let (import_pid, imported) = resolve_import_raw(builder, mid, pid, path)?;
 
     // A virtual package implementation cannot be imported
     if imported.is_virtual_impl() {
@@ -320,7 +321,7 @@ fn resolve_import<'a>(
         return Err(PackageResolutionError::CannotImportVirtualImplementation {
             package: builder.packages.fqn(pid).clone().into(),
             dependency: imported.fqn.clone().into(),
-            location: location.cloned().map(Box::new),
+            location: reference_location(path),
         });
     }
 
@@ -353,14 +354,20 @@ fn resolve_import<'a>(
     })
 }
 
-/// Resolve a package from its import source string, with minimal validation.
+fn reference_location(path: &ImportPath) -> Option<Box<SourceLocation>> {
+    path.source
+        .as_ref()
+        .map(|source| Box::new(source.location.clone()))
+}
+
+/// Resolve a package path before checking the requested relationship.
 fn resolve_import_raw<'a>(
     builder: &mut PackageGraphBuilder<'a>,
     mid: ModuleId,
     pid: PackageId,
-    import_source: &str,
-    location: Option<&moonutil::source::SourceLocation>,
+    path: &ImportPath,
 ) -> Result<(PackageId, &'a DiscoveredPackage), PackageResolutionError> {
+    let import_source = path.text.as_str();
     trace!("Resolving import '{}' for package {:?}", import_source, pid);
 
     let Some(import_pid) = builder.packages.get_package_id_by_name(import_source) else {
@@ -371,7 +378,7 @@ fn resolve_import_raw<'a>(
         return Err(PackageResolutionError::ImportNotFound {
             import: import_source.to_owned(),
             package_fqn: builder.packages.fqn(pid).into(),
-            location: location.cloned().map(Box::new),
+            location: reference_location(path),
         });
     };
 
@@ -398,7 +405,7 @@ fn resolve_import_raw<'a>(
             import: imported.fqn.clone().into(),
             module: builder.modules.module_source(mid).clone(),
             pkg: builder.packages.get_package(pid).fqn.package().clone(),
-            location: location.cloned().map(Box::new),
+            location: reference_location(path),
         });
     }
 
@@ -479,25 +486,36 @@ fn resolve_virtual_usages(
 ) -> Result<Option<VirtualUser>, PackageResolutionError> {
     // For each override, check its implementation
     let mut v_user: Option<VirtualUser> = None;
-    for over in pkg.raw.overrides.iter().flatten() {
-        let (over_pid, over_pkg) = resolve_import_raw(builder, pkg.module, pid, over, None)?;
+    let overrides = pkg.raw.overrides.as_deref().unwrap_or_default();
+    for (index, over) in overrides.iter().enumerate() {
+        let (over_pid, over_pkg) = resolve_import_raw(builder, pkg.module, pid, over)?;
 
         // Check if it's implementing a virtual package
         let Some(&over_target) = builder.relations.virt_impl.get(over_pid) else {
             return Err(PackageResolutionError::OverrideNotImplementor {
                 package: pkg.fqn.clone().into(),
                 virtual_override: over_pkg.fqn.clone().into(),
+                location: reference_location(over),
             });
         };
 
         // Insert this override into user graph
         let user = v_user.get_or_insert_with(Default::default);
         if let Some(existing) = user.overrides.insert(over_target, over_pid) {
+            // Only a conflict needs the earlier declaration. Search the prefix so
+            // repeating the same implementation still yields two distinct ranges.
+            let declarations = overrides[..index]
+                .iter()
+                .find(|item| builder.packages.get_package_id_by_name(&item.text) == Some(existing))
+                .and_then(|item| item.source.clone())
+                .zip(over.source.clone())
+                .map(|(earlier, later)| [earlier, later]);
             return Err(PackageResolutionError::VirtualOverrideConflict {
                 package: pkg.fqn.clone().into(),
                 virtual_pkg: builder.packages.fqn(over_target).into(),
                 first_override: builder.packages.fqn(existing).into(),
                 second_override: over_pkg.fqn.clone().into(),
+                declarations,
             });
         }
     }

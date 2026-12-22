@@ -567,8 +567,6 @@ fn expect_options() {
     regex_backend = "table"
 
     options(
-      "implement": "string",
-      "overrides": [ "string1", "string2" ],
       "bin_name": "name",
       "bin_target": "wasm",
       "native_stub": [ "stub.c", "another_stub.c" ],
@@ -816,15 +814,8 @@ fn expect_options() {
                     extra: {},
                 },
             ),
-            implement: Some(
-                "string",
-            ),
-            overrides: Some(
-                [
-                    "string1",
-                    "string2",
-                ],
-            ),
+            implement: None,
+            overrides: None,
             max_concurrent_tests: Some(
                 4,
             ),
@@ -881,45 +872,26 @@ fn expect_max_concurrent_tests() {
 
 #[test]
 fn expect_virtual_implement() {
-    let actual = run(r#"
-      virtual(implement: "path/to/virtual")
-    "#);
-    expect_test::expect![[r#"
-        MoonPkg {
-            experimental: false,
-            allow_experimental_packages: None,
-            is_main: false,
-            force_link: false,
-            sub_package: None,
-            imports: [],
-            wbtest_imports: [],
-            test_imports: [],
-            formatter: MoonPkgFormatter {
-                ignore: {},
-            },
-            link: None,
-            warn_list: None,
-            proof_enabled: false,
-            targets: None,
-            pre_build: None,
-            supported_targets: {
-                Wasm,
-                WasmGC,
-                Js,
-                Native,
-                LLVM,
-            },
-            native_stub: None,
-            virtual_pkg: None,
-            implement: Some(
-                "path/to/virtual",
-            ),
-            overrides: None,
-            max_concurrent_tests: None,
-            regex_backend: None,
-            local_rules: None,
-        }"#]]
-    .assert_eq(&actual);
+    for source in [
+        r#"virtual(implement: "demo/api")
+           options(overrides: ["demo/a", "demo/b"])"#,
+        r#"options(implement: "demo/api", overrides: ["demo/a", "demo/b"])"#,
+    ] {
+        let pkg = parse(source).unwrap();
+        assert!(pkg.virtual_pkg.is_none());
+        // Source metadata stays out of the package's serialized paths.
+        assert_eq!(serde_json_lenient::json!(pkg.implement), "demo/api");
+        assert_eq!(
+            serde_json_lenient::json!(pkg.overrides),
+            serde_json_lenient::json!(["demo/a", "demo/b"]),
+        );
+        for target in pkg.implement.iter().chain(pkg.overrides.iter().flatten()) {
+            let location = &target.source.as_ref().unwrap().location;
+            let span = location.span.as_ref().unwrap();
+            let text = location.source_text.as_ref().unwrap().as_str();
+            assert_eq!(&text[span.bytes.clone()], format!(r#""{}""#, target.text));
+        }
+    }
 
     let actual = run(r#"
       virtual(has_default: true, implement: "path/to/virtual")

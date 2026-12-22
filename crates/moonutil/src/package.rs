@@ -655,8 +655,8 @@ pub struct MoonPkg {
     pub native_stub: Option<Vec<String>>,
 
     pub virtual_pkg: Option<VirtualPkg>,
-    pub implement: Option<String>,
-    pub overrides: Option<Vec<String>>,
+    pub implement: Option<ImportPath>,
+    pub overrides: Option<Vec<ImportPath>>,
 
     pub max_concurrent_tests: Option<u32>,
 

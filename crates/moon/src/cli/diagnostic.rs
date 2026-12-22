@@ -111,7 +111,11 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
             import,
             location: Some(location),
             ..
-        } => Some(import_diagnostic(location, import, error.to_string())),
+        } => Some(import_diagnostic(
+            location,
+            import,
+            format!("Cannot find package `{import}`"),
+        )),
         PackageResolutionError::ImportNotImportedByModule {
             import,
             module,
@@ -123,7 +127,7 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
                 location,
                 package,
                 format!(
-                    "Module `{}` must declare a dependency on `{}` to import `{package}`",
+                    "Module `{}` must declare a dependency on `{}` to use package `{package}`",
                     module.name(),
                     package.module().name(),
                 ),
