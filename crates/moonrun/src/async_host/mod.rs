@@ -50,7 +50,7 @@ use crate::resource::{Resource, ResourceClass, ResourcePublication, ResourceRef}
 use crate::run_signal::SignalReceiver;
 use crate::run_termination::TerminationRequest;
 pub(crate) use crate::runtime::HostKey as HandleKey;
-use crate::runtime::{Env, Handles, HostKeys, HostResourceKind as HandleKind, Stdio, StdioStream};
+use crate::runtime::{Env, HostKeys, Stdio, StdioStream};
 #[cfg(unix)]
 use crate::thread_pool::ThreadPoolCompletionNotifier;
 use crate::thread_pool::{
@@ -66,8 +66,10 @@ compile_error!("moonrun async wasm host currently supports only Linux, macOS, an
 compile_error!("moonrun async wasm host requires little-endian host memory");
 
 pub(crate) mod buffers;
+mod jobs;
 mod resources;
 use buffers::Buffers;
+use jobs::JobTable;
 use resources::ResourceHandles;
 
 #[cfg(windows)]
@@ -189,93 +191,6 @@ fn handle_from_key(key: HandleKey) -> HostHandle {
 /// Decode an untrusted Handle; the owning table validates the resulting key.
 fn key_from_handle(handle: HostHandle) -> HandleKey {
     KeyData::from_ffi(handle).into()
-}
-
-// Jobs are one-shot work items with result handles. Once a Job leaves this
-// table for synchronous execution or worker submission, its slot stays reserved
-// until the Job returns or the guest detaches it with free_job.
-enum HostJobState {
-    Ready(Job),
-    Reserved,
-    ResultReady(Job),
-}
-
-struct JobTable {
-    jobs: Handles<HostJobState>,
-}
-
-impl JobTable {
-    fn new(keys: Rc<RefCell<HostKeys>>) -> Self {
-        Self {
-            jobs: Handles::new(keys, HandleKind::Job),
-        }
-    }
-
-    fn insert_job(&mut self, job: Job) -> HandleKey {
-        self.jobs.insert(HostJobState::Ready(job))
-    }
-
-    fn visible_job(&self, key: HandleKey) -> AsyncHostResult<&Job> {
-        match self.jobs.get(key) {
-            Some(HostJobState::Ready(job) | HostJobState::ResultReady(job)) => Ok(job),
-            _ => Err(AsyncHostError::Badf),
-        }
-    }
-
-    fn visible_job_mut(&mut self, key: HandleKey) -> AsyncHostResult<&mut Job> {
-        match self.jobs.get_mut(key) {
-            Some(HostJobState::Ready(job) | HostJobState::ResultReady(job)) => Ok(job),
-            _ => Err(AsyncHostError::Badf),
-        }
-    }
-
-    fn ready_job_mut(&mut self, key: HandleKey) -> AsyncHostResult<&mut Job> {
-        match self.jobs.get_mut(key) {
-            Some(HostJobState::Ready(job)) => Ok(job),
-            _ => Err(AsyncHostError::Badf),
-        }
-    }
-
-    fn take_ready_job(&mut self, key: HandleKey) -> AsyncHostResult<Job> {
-        let slot = self.jobs.get_mut(key).ok_or(AsyncHostError::Badf)?;
-        match std::mem::replace(slot, HostJobState::Reserved) {
-            HostJobState::Ready(job) => Ok(job),
-            other => {
-                *slot = other;
-                Err(AsyncHostError::Badf)
-            }
-        }
-    }
-
-    fn restore_job(&mut self, key: HandleKey, job: Job) -> Option<Job> {
-        match self.jobs.get_mut(key) {
-            Some(slot @ HostJobState::Reserved) => {
-                *slot = HostJobState::ResultReady(job);
-                None
-            }
-            _ => Some(job),
-        }
-    }
-
-    fn restore_unrun_job(&mut self, key: HandleKey, job: Job) -> Option<Job> {
-        match self.jobs.get_mut(key) {
-            Some(slot @ HostJobState::Reserved) => {
-                *slot = HostJobState::Ready(job);
-                None
-            }
-            _ => Some(job),
-        }
-    }
-
-    fn take_for_free(&mut self, key: HandleKey) -> AsyncHostResult<Option<Job>> {
-        match self.jobs.remove(key) {
-            Some(HostJobState::Ready(job) | HostJobState::ResultReady(job)) => Ok(Some(job)),
-            // The worker owns an in-flight Job. Removing its reservation
-            // detaches the guest handle; completion will discard the result.
-            Some(HostJobState::Reserved) => Ok(None),
-            None => Err(AsyncHostError::Badf),
-        }
-    }
 }
 
 // One registration binds the owning Poll and platform completion state.
@@ -457,11 +372,8 @@ impl AsyncHost {
                     leaks.push(summary);
                 }
             }
-            {
-                let jobs = self.jobs.borrow();
-                if !jobs.jobs.is_empty() {
-                    leaks.push(format!("jobs={}", jobs.jobs.len()));
-                }
+            if let Some(summary) = self.jobs.borrow().leak_summary() {
+                leaks.push(summary);
             }
             if let Some(summary) = self.polls.borrow().leak_summary() {
                 leaks.push(summary);
@@ -1523,7 +1435,7 @@ mod tests {
     use crate::filesystem::{FsOperation, FsPath};
     use crate::policy::{self, Policy};
     use crate::process::{Job as ProcessJob, SpawnOptions};
-    use crate::runtime::{WorkingDirectory, null_handle};
+    use crate::runtime::{Handles, HostResourceKind as HandleKind, WorkingDirectory, null_handle};
 
     #[repr(align(2))]
     struct AlignedBytes<const N: usize>([u8; N]);
@@ -4101,7 +4013,7 @@ mod tests {
             ResourcePublication::Unpublished(_)
         ));
         assert_eq!(resource_count(&host), 0);
-        host.jobs.borrow_mut().jobs.remove(key);
+        host.free_job(job_handle).unwrap();
 
         {
             assert_eq!(host.restore_job(key, job), Err(AsyncHostError::Badf));
@@ -4460,25 +4372,22 @@ mod tests {
         release_tx.send(()).unwrap();
         ack_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(host.cancel_worker_with_retry(worker), Ok(1));
-        assert!(matches!(
-            host.jobs.borrow().jobs.get(key),
-            Some(HostJobState::Reserved)
-        ));
+        assert_eq!(
+            host.jobs.borrow().visible_job(key).err(),
+            Some(AsyncHostError::Badf)
+        );
 
         finish_tx.send(()).unwrap();
         completed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         // No poll or fetch call has restored the result: the combined ABI
         // must make it available before reporting that the worker finished.
-        assert!(matches!(
-            host.jobs.borrow().jobs.get(key),
-            Some(HostJobState::Reserved)
-        ));
+        assert_eq!(
+            host.jobs.borrow().visible_job(key).err(),
+            Some(AsyncHostError::Badf)
+        );
         assert_eq!(host.cancel_worker_with_retry(worker), Ok(2));
-        assert!(matches!(
-            host.jobs.borrow().jobs.get(key),
-            Some(HostJobState::ResultReady(_))
-        ));
-        assert_eq!(host.with_job(job, |job| job.ret()), Ok(73));
+        assert_eq!(host.jobs.borrow().visible_job(key).map(Job::ret), Ok(73));
+        assert_eq!(host.run_job(job), Err(AsyncHostError::Badf));
         assert_eq!(host.cancel_worker(worker), Ok(1));
 
         host.free_worker(worker).unwrap();
