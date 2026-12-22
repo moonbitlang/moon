@@ -115,8 +115,6 @@ pub fn sync_roots(
         warn_deprecated: true,
     };
 
-    // Reuse the I/O runtime for resolution and downloads. The synchronous
-    // source stores start their CPU pool only after leaving this runtime.
     let runtime = resolution_runtime()?;
     let res = resolve_modules_on(&runtime, &module_resolution_config, module_graph, user_log)?;
     let dependency_user_log = if options.quiet {
@@ -126,13 +124,32 @@ pub fn sync_roots(
     };
     let dependency_source =
         dependency_source::select(mooncakes_dir, source_cache, &res, options.jobs)?;
-    let dependency_paths = dependency_source.ensure(
-        &runtime,
-        &registry,
-        &res,
-        options.frozen,
-        &dependency_user_log,
-    )?;
+    let downloads = SourceDownloads { registry, runtime };
+    let dependency_paths =
+        dependency_source.ensure(&downloads, &res, options.frozen, &dependency_user_log)?;
 
     Ok((res, dependency_paths))
+}
+
+/// Drive registry I/O on the resolution runtime. The source stores hold their
+/// directory locks across these calls and start extraction outside the runtime.
+struct SourceDownloads {
+    registry: registry::RegistryClient,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl registry::RegistrySource for SourceDownloads {
+    fn source_archive_checksum(&self, module: &ModuleSource) -> anyhow::Result<String> {
+        self.runtime
+            .block_on(self.registry.source_archive_checksum(module))
+    }
+
+    fn download_archives(
+        &self,
+        sources: &[registry::SourceRequest],
+        user_log: &UserLog,
+    ) -> anyhow::Result<Vec<std::fs::File>> {
+        self.runtime
+            .block_on(self.registry.download_archives(sources, user_log))
+    }
 }

@@ -710,20 +710,6 @@ impl super::Registry for RegistryClient {
     }
 }
 
-impl super::RegistrySource for RegistryClient {
-    async fn download_archives(
-        &self,
-        sources: &[SourceRequest],
-        user_log: &UserLog,
-    ) -> anyhow::Result<Vec<File>> {
-        RegistryClient::download_archives(self, sources, user_log).await
-    }
-
-    async fn source_archive_checksum(&self, module: &ModuleSource) -> anyhow::Result<String> {
-        RegistryClient::source_archive_checksum(self, module).await
-    }
-}
-
 fn calc_sha2(reader: &mut impl Read) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
 
@@ -796,7 +782,7 @@ async fn persist_verified_archive(
 
 impl RegistryClient {
     #[tracing::instrument(skip_all, fields(count = sources.len()))]
-    async fn download_archives(
+    pub(crate) async fn download_archives(
         &self,
         sources: &[SourceRequest],
         user_log: &UserLog,

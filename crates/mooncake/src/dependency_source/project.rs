@@ -41,6 +41,8 @@ use crate::{
     zip_util::extract_archives,
 };
 
+use super::DependencySource;
+
 type DepDirState = HashMap<ArcStr, HashMap<ArcStr, Option<Version>>>;
 type NewDepDirState<'a> = HashMap<ArcStr, HashMap<ArcStr, &'a ModuleSource>>;
 
@@ -54,7 +56,7 @@ type NewDepDirState<'a> = HashMap<ArcStr, HashMap<ArcStr, &'a ModuleSource>>;
 /// dependencies directory for ease of scanning. Instead, we replace all slashes
 /// in the `pkgname` part with plus `+` sign. For example, a package
 /// `foo/bar/baz` will be stored in the directory `foo/bar+baz`.
-pub(crate) struct ProjectDependencySource {
+pub(super) struct ProjectDependencySource {
     path: PathBuf,
     jobs: Option<usize>,
 }
@@ -102,17 +104,17 @@ impl ProjectDependencySource {
 
         Ok(user_list)
     }
+}
 
-    pub(super) fn ensure(
+impl DependencySource for ProjectDependencySource {
+    fn ensure(
         &self,
-        runtime: &tokio::runtime::Runtime,
-        registry: &impl RegistrySource,
+        registry: &dyn RegistrySource,
         resolved: &ModuleDependencyGraph,
         frozen: bool,
         user_log: &UserLog,
     ) -> anyhow::Result<DirSyncResult> {
-        sync(self, runtime, registry, resolved, frozen, user_log)
-            .context("When installing packages")?;
+        sync(self, registry, resolved, frozen, user_log).context("When installing packages")?;
         resolve_paths(self, resolved)
     }
 }
@@ -217,8 +219,7 @@ fn diff_dep_dir_state<'a>(
 /// from the current directory, this function will return an error.
 fn sync(
     dep_dir: &ProjectDependencySource,
-    runtime: &tokio::runtime::Runtime,
-    registry: &impl RegistrySource,
+    registry: &dyn RegistrySource,
     pkg_list: &ModuleDependencyGraph,
     frozen: bool,
     user_log: &UserLog,
@@ -272,21 +273,18 @@ fn sync(
         std::fs::create_dir_all(user_path)?;
     }
     // Download and extract the missing archives before publishing their sources.
-    let (sources, archives) = runtime.block_on(async {
-        let mut sources = Vec::new();
-        for module in diff
-            .add_pkg
-            .into_values()
-            .flat_map(|pkgs| pkgs.into_values())
-        {
-            sources.push(SourceRequest {
+    let sources = diff
+        .add_pkg
+        .into_values()
+        .flat_map(|pkgs| pkgs.into_values())
+        .map(|module| {
+            Ok(SourceRequest {
                 module: module.clone(),
-                checksum: registry.source_archive_checksum(module).await?,
-            });
-        }
-        let archives = registry.download_archives(&sources, user_log).await?;
-        Ok::<_, anyhow::Error>((sources, archives))
-    })?;
+                checksum: registry.source_archive_checksum(module)?,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let archives = registry.download_archives(&sources, user_log)?;
     let staged = sources
         .iter()
         .map(|_| {

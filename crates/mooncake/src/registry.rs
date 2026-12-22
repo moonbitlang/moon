@@ -176,7 +176,7 @@ pub(crate) trait RegistrySource {
     /// Return one verified ZIP handle per request, in request order. Downloads
     /// may overlap; the caller owns extraction, publication and package hooks.
     /// Keep these handles open through extraction to avoid reopening cache paths.
-    async fn download_archives(
+    fn download_archives(
         &self,
         sources: &[SourceRequest],
         user_log: &UserLog,
@@ -184,7 +184,7 @@ pub(crate) trait RegistrySource {
 
     /// Return the registry's SHA-256 checksum for the published source
     /// ZIP archive.
-    async fn source_archive_checksum(&self, module: &ModuleSource) -> anyhow::Result<String>;
+    fn source_archive_checksum(&self, module: &ModuleSource) -> anyhow::Result<String>;
 }
 
 impl<R> Registry for &mut R

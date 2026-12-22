@@ -35,6 +35,8 @@ use crate::{
     zip_util::extract_archives,
 };
 
+use super::DependencySource;
+
 const LAYOUT_VERSION: &str = "v1";
 const SOURCES_DIRECTORY: &str = "sources";
 pub(super) const SOURCE_ARCHIVE_CHECKSUM_FILE: &str = ".moon-source-archive-checksum";
@@ -43,7 +45,7 @@ pub(super) const SOURCE_ARCHIVE_CHECKSUM_FILE: &str = ".moon-source-archive-chec
 ///
 /// This module owns the complete on-disk layout and publication protocol. A
 /// caller only asks for the resolved module directories returned by `ensure`.
-pub(crate) struct ImmutableDependencySource<'a> {
+pub(super) struct ImmutableDependencySource<'a> {
     root: &'a Path,
     jobs: Option<usize>,
 }
@@ -109,11 +111,12 @@ impl<'a> ImmutableDependencySource<'a> {
             Err(error) => Err(error.into()),
         }
     }
+}
 
-    pub(super) fn ensure(
+impl DependencySource for ImmutableDependencySource<'_> {
+    fn ensure(
         &self,
-        runtime: &tokio::runtime::Runtime,
-        registry: &impl RegistrySource,
+        registry: &dyn RegistrySource,
         resolved: &ModuleDependencyGraph,
         frozen: bool,
         user_log: &UserLog,
@@ -127,45 +130,43 @@ impl<'a> ImmutableDependencySource<'a> {
         let mut result = DirSyncResult::default();
         let mut staged = Vec::new();
 
-        let archives = runtime.block_on(async {
-            for (id, module) in resolved.all_modules_and_id() {
-                let directory = match module.source() {
-                    ModuleSourceKind::Registry if module.is_core() => toolchain::core(),
-                    ModuleSourceKind::Registry => {
-                        let checksum = registry.source_archive_checksum(module).await?;
-                        if checksum.len() != 64
-                            || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        {
-                            anyhow::bail!(
-                                "Registry returned an invalid source archive checksum for {}@{}",
-                                module.name(),
-                                module.version()
-                            );
-                        }
-                        let directory = self.source_dir(module);
-                        if let Some(staging) =
-                            self.stage_source(module, &checksum, &directory, frozen)?
-                        {
-                            staged.push((module, checksum, directory.clone(), staging));
-                        }
-                        directory
+        for (id, module) in resolved.all_modules_and_id() {
+            let directory = match module.source() {
+                ModuleSourceKind::Registry if module.is_core() => toolchain::core(),
+                ModuleSourceKind::Registry => {
+                    let checksum = registry.source_archive_checksum(module)?;
+                    if checksum.len() != 64
+                        || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    {
+                        anyhow::bail!(
+                            "Registry returned an invalid source archive checksum for {}@{}",
+                            module.name(),
+                            module.version()
+                        );
                     }
-                    ModuleSourceKind::Local(path)
-                    | ModuleSourceKind::Stdlib(path)
-                    | ModuleSourceKind::SingleFile(path) => path.clone(),
-                };
-                result.insert(id, directory);
-            }
+                    let directory = self.source_dir(module);
+                    if let Some(staging) =
+                        self.stage_source(module, &checksum, &directory, frozen)?
+                    {
+                        staged.push((module, checksum, directory.clone(), staging));
+                    }
+                    directory
+                }
+                ModuleSourceKind::Local(path)
+                | ModuleSourceKind::Stdlib(path)
+                | ModuleSourceKind::SingleFile(path) => path.clone(),
+            };
+            result.insert(id, directory);
+        }
 
-            let sources = staged
-                .iter()
-                .map(|(module, checksum, _, _)| SourceRequest {
-                    module: (*module).clone(),
-                    checksum: checksum.clone(),
-                })
-                .collect::<Vec<_>>();
-            registry.download_archives(&sources, user_log).await
-        })?;
+        let sources = staged
+            .iter()
+            .map(|(module, checksum, _, _)| SourceRequest {
+                module: (*module).clone(),
+                checksum: checksum.clone(),
+            })
+            .collect::<Vec<_>>();
+        let archives = registry.download_archives(&sources, user_log)?;
         extract_archives(
             archives
                 .into_iter()
