@@ -317,6 +317,43 @@ fn mbtx_header_syntax_uses_original_script_ranges() {
 }
 
 #[test]
+fn mbtx_header_field_errors_point_to_the_written_declarations() {
+    for (header, loc, message, related) in [
+        (
+            "warnings = 42",
+            "2:12-2:14",
+            "`warnings` in .mbtx front matter must be a string",
+            None,
+        ),
+        (
+            "options()",
+            "2:1-2:8",
+            "Unexpected key `options` in .mbtx front matter.",
+            None,
+        ),
+        (
+            "warnings = \"\"\nwarnings = \"-2\"",
+            "3:1-3:9",
+            "Duplicate `warnings` declaration in .mbtx front matter.",
+            Some("2:1-2:9"),
+        ),
+        (
+            "permission()\npermission()",
+            "3:1-3:11",
+            "Duplicate `permission` declaration in .mbtx front matter.",
+            Some("2:1-2:11"),
+        ),
+    ] {
+        assert_mbtx_error(
+            &format!("---\n{header}\n---\nfn main {{}}\n"),
+            loc,
+            message,
+            related,
+        );
+    }
+}
+
+#[test]
 fn mbtx_lexical_error_uses_the_original_script_position() {
     let dir = TestDir::new_empty();
     // The fragment starts after a shebang and a fence. The multibyte character

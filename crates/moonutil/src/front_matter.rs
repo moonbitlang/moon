@@ -84,6 +84,8 @@ impl MbtxFrontMatter {
     /// Decode declarations with positions in the original source. The logical
     /// filename need not exist; this entry point does not read the filesystem.
     pub fn parse(content: &str, path: &Path) -> anyhow::Result<Self> {
+        use ManifestFieldLabel::{Key, Value};
+
         let source_text = SourceText::shared(content);
         let error = |message, declarations| ManifestFieldError {
             error_code: INVALID_MOON_PKG_CONFIG,
@@ -102,6 +104,7 @@ impl MbtxFrontMatter {
         })?;
         let mut header = Self::default();
         let mut warnings = None;
+        let mut permission = None;
         // TODO: Remove the legacy prelude parser when imports outside front matter
         // are retired. It also supports old imports following a permission header.
         let legacy_import = extract_mbtx_import_source(&content[body.clone()])
@@ -113,13 +116,11 @@ impl MbtxFrontMatter {
             let declarations = moon_pkg::parse_tokens(content, tokens).map_err(parse_error)?;
             let parsed = moon_pkg::lower_declarations(&content[..region.end], declarations)
                 .map_err(parse_error)?;
-            let mut spans = parsed
-                .field_locations
-                .iter()
-                .filter(|field| field.name == "import")
-                .flat_map(|field| &field.imports);
-            for (key, value) in parsed.iter() {
-                match key {
+            // Script declarations have one location each. Package-only groups
+            // with nested settings are rejected at the group name.
+            for ((key, value), field) in parsed.iter().zip(&parsed.field_locations) {
+                debug_assert_eq!(key, field.name);
+                let slot = match key {
                     "import" => {
                         if value.as_array().is_some_and(|imports| {
                             imports.iter().any(|import| import.get("targets").is_some())
@@ -127,8 +128,8 @@ impl MbtxFrontMatter {
                             anyhow::bail!("Conditional imports are only supported in moon.pkg.");
                         }
                         let imports = serde_json_lenient::from_value::<Vec<Import>>(value.clone())?;
-                        for mut import in imports {
-                            let span = spans.next().expect("each DSL import has a path token");
+                        debug_assert_eq!(imports.len(), field.imports.len());
+                        for (mut import, span) in imports.into_iter().zip(&field.imports) {
                             let (Import::Simple(import_path)
                             | Import::Alias {
                                 path: import_path, ..
@@ -144,30 +145,44 @@ impl MbtxFrontMatter {
                             }));
                             header.imports.push(import);
                         }
+                        continue;
                     }
-                    "warnings" if is_front_matter => {
-                        anyhow::ensure!(
-                            warnings.replace(value.clone()).is_none(),
-                            "Duplicate `warnings` declaration in .mbtx front matter."
-                        );
-                    }
-                    "permission" => {
-                        anyhow::ensure!(
-                            header.permission.is_none(),
-                            "Duplicate `permission` declaration in .mbtx front matter."
-                        );
-                        header.permission = Some(value.clone());
-                    }
+                    "warnings" if is_front_matter => &mut warnings,
+                    "permission" => &mut permission,
                     "test-import" | "wbtest-import" => anyhow::bail!(
                         "`test-import` and `wbtest-import` are not supported in .mbtx front matter"
                     ),
-                    _ => anyhow::bail!("Unexpected key `{key}` in .mbtx front matter."),
+                    _ => {
+                        return Err(error(
+                            format!("Unexpected key `{key}` in .mbtx front matter."),
+                            vec![(Key(key.into()), field.key.clone())],
+                        )
+                        .into());
+                    }
+                };
+                if let Some((_, first, _)) =
+                    slot.replace((value.clone(), field.key.clone(), field.value.clone()))
+                {
+                    return Err(error(
+                        format!("Duplicate `{key}` declaration in .mbtx front matter."),
+                        vec![
+                            (Key(key.into()), field.key.clone()),
+                            (Key(key.into()), first),
+                        ],
+                    )
+                    .into());
                 }
             }
-            debug_assert!(spans.next().is_none());
         }
-        if let Some(warnings) = warnings {
-            header.warn_list = crate::manifest::decode_warnings(warnings, ".mbtx front matter")?;
+        header.permission = permission.map(|(value, _, _)| value);
+        if let Some((value, key, span)) = warnings {
+            header.warn_list = crate::manifest::decode_warnings(value, ".mbtx front matter")
+                .map_err(|err| {
+                    error(
+                        err.to_string(),
+                        vec![(Value("warnings".into()), span.unwrap_or(key))],
+                    )
+                })?;
         }
         Ok(header)
     }
