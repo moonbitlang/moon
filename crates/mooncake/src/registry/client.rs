@@ -212,7 +212,7 @@ pub struct RegistryClient {
 }
 
 impl RegistryClient {
-    fn api_http_client(&self) -> anyhow::Result<reqwest::blocking::Client> {
+    fn api_http_client(&self) -> anyhow::Result<reqwest::Client> {
         authentication::client(&self.endpoints.api, self.credentials.as_deref())
     }
 
@@ -335,24 +335,30 @@ impl RegistryClient {
 
     /// Search the configured registry for published modules.
     #[tracing::instrument(skip(self), fields(api = %self.config.api))]
-    pub fn search(&self, keyword: &str, limit: u32) -> anyhow::Result<Vec<RegistrySearchResult>> {
+    pub async fn search(
+        &self,
+        keyword: &str,
+        limit: u32,
+    ) -> anyhow::Result<Vec<RegistrySearchResult>> {
         let url = self.endpoints.search(keyword, limit);
         let response = self
             .api_http_client()?
             .get(&url)
             .send()
+            .await
             .with_context(|| format!("failed to search registry at {url}"))?
             .error_for_status()
             .with_context(|| format!("registry search request failed at {url}"))?;
 
         response
             .json()
+            .await
             .with_context(|| format!("failed to parse registry search response from {url}"))
     }
 
     /// Inspect a module release using live registry metadata.
     #[tracing::instrument(skip(self), fields(api = %self.config.api))]
-    pub fn module_manifest(
+    pub async fn module_manifest(
         &self,
         name: &ModuleName,
         version: Option<&Version>,
@@ -376,10 +382,12 @@ impl RegistryClient {
             .api_http_client()?
             .get(&url)
             .send()
+            .await
             .with_context(|| format!("failed to fetch module metadata from {url}"))?
             .error_for_status()
             .with_context(|| format!("registry module request failed at {url}"))?
             .json()
+            .await
             .with_context(|| format!("failed to parse registry module response from {url}"))?;
         if manifest.module != name.to_string()
             || version.is_some_and(|version| manifest.release.version != *version)
@@ -392,7 +400,7 @@ impl RegistryClient {
 
     /// List a user's published modules, including deprecated modules.
     #[tracing::instrument(skip(self), fields(api = %self.config.api))]
-    pub fn user_modules(&self, username: &str) -> anyhow::Result<RegistryUserModules> {
+    pub async fn user_modules(&self, username: &str) -> anyhow::Result<RegistryUserModules> {
         super::validate_username(username).map_err(anyhow::Error::msg)?;
         let url = format!(
             "{}/api/v0/user/{}",
@@ -405,10 +413,12 @@ impl RegistryClient {
             .api_http_client()?
             .get(&url)
             .send()
+            .await
             .with_context(|| format!("failed to fetch published modules from {url}"))?
             .error_for_status()
             .with_context(|| format!("registry user request failed at {url}"))?
             .json()
+            .await
             .with_context(|| format!("failed to parse registry user response from {url}"))?;
         if profile.username != username
             || profile.modules.iter().any(|module| {
@@ -2076,8 +2086,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn api_reads_send_the_matching_saved_token_without_classifying_modules() {
+    #[tokio::test]
+    async fn api_reads_send_the_matching_saved_token_without_classifying_modules() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}/registry", listener.local_addr().unwrap());
@@ -2110,11 +2120,19 @@ mod tests {
                 ),
             ],
         );
-        assert!(registry.search("tools", 5).unwrap().is_empty());
+        assert!(registry.search("tools", 5).await.unwrap().is_empty());
         registry
             .module_manifest(&"alice/tools".into(), None)
+            .await
             .unwrap();
-        assert!(registry.user_modules("alice").unwrap().modules.is_empty());
+        assert!(
+            registry
+                .user_modules("alice")
+                .await
+                .unwrap()
+                .modules
+                .is_empty()
+        );
         let requests = server.join().unwrap();
         assert!(requests[0].starts_with("GET /registry/api/v0/search?"));
         assert!(requests[1].starts_with("GET /registry/api/v0/manifest/alice/tools "));
@@ -2128,14 +2146,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn missing_empty_and_unmatched_credentials_keep_api_reads_anonymous() {
+    #[tokio::test]
+    async fn missing_empty_and_unmatched_credentials_keep_api_reads_anonymous() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
         let registry = api_test_registry(sandbox.path(), &api);
         let server = api_test_server(listener, vec![(200, String::new(), "[]".to_owned()); 3]);
-        registry.search("tools", 5).unwrap();
+        registry.search("tools", 5).await.unwrap();
         std::fs::write(
             sandbox.path().join("credentials.json"),
             serde_json::json!({
@@ -2145,14 +2163,14 @@ mod tests {
         )
         .unwrap();
         let registry = api_test_registry(sandbox.path(), &api);
-        registry.search("tools", 5).unwrap();
+        registry.search("tools", 5).await.unwrap();
         std::fs::write(
             sandbox.path().join("credentials.json"),
             r#"{"token":"official-secret"}"#,
         )
         .unwrap();
         let registry = api_test_registry(sandbox.path(), &api);
-        registry.search("tools", 5).unwrap();
+        registry.search("tools", 5).await.unwrap();
         for request in server.join().unwrap() {
             assert!(!request.to_ascii_lowercase().contains("authorization:"));
         }
@@ -2222,8 +2240,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn authenticated_api_redirects_stay_within_the_bound_api() {
+    #[tokio::test]
+    async fn authenticated_api_redirects_stay_within_the_bound_api() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -2257,6 +2275,7 @@ mod tests {
         assert_eq!(
             http.get(format!("{api}/api/v0/start"))
                 .send()
+                .await
                 .unwrap()
                 .status(),
             200
@@ -2264,6 +2283,7 @@ mod tests {
         assert_eq!(
             http.get(format!("{api}/api/v0/start"))
                 .send()
+                .await
                 .unwrap()
                 .status(),
             302
@@ -2271,6 +2291,7 @@ mod tests {
         assert_eq!(
             http.get(format!("{api}/api/v0/start"))
                 .send()
+                .await
                 .unwrap()
                 .status(),
             302

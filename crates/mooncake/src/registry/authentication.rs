@@ -29,23 +29,9 @@ use reqwest::{
 pub(super) fn client(
     api: &str,
     credentials: Option<&RegistryCredentials>,
-) -> anyhow::Result<reqwest::blocking::Client> {
-    let (headers, redirect) = headers_and_redirect_policy(api, credentials)?;
-    reqwest::blocking::Client::builder()
-        .user_agent(format!("mooncake/{}", env!("CARGO_PKG_VERSION")))
-        .default_headers(headers)
-        .redirect(redirect)
-        .build()
-        .context("failed to create registry HTTP client")
-}
-
-pub(super) fn async_client(
-    api: &str,
-    credentials: Option<&RegistryCredentials>,
 ) -> anyhow::Result<reqwest::Client> {
     let (headers, redirect) = headers_and_redirect_policy(api, credentials)?;
     reqwest::Client::builder()
-        // The blocking client defaults to 30 seconds; the async client does not.
         .timeout(std::time::Duration::from_secs(30))
         .user_agent(format!("mooncake/{}", env!("CARGO_PKG_VERSION")))
         .default_headers(headers)
@@ -54,7 +40,6 @@ pub(super) fn async_client(
         .context("failed to create registry HTTP client")
 }
 
-/// Both transports enforce the same credential scope, including redirects.
 fn headers_and_redirect_policy(
     api: &str,
     credentials: Option<&RegistryCredentials>,

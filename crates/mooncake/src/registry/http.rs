@@ -77,10 +77,12 @@ where
 
 pub(super) struct HttpMetadata {
     state: Arc<HttpMetadataState>,
-    client: OnceCell<reqwest::blocking::Client>,
+    // Synchronous registry callers reuse one reader and its connection pool.
+    // Neither the runtime nor the client is needed on cache hits.
+    session: OnceCell<(HttpVersionReader, tokio::runtime::Runtime)>,
 }
 
-/// Shared metadata and credentials, independent of either transport's lifetime.
+/// Shared metadata and credentials, independent of the reader's lifetime.
 struct HttpMetadataState {
     api: String,
     credentials: Option<Arc<RegistryCredentials>>,
@@ -107,7 +109,7 @@ impl HttpMetadata {
                 cache: MetadataCache::new(home, api.clone()),
                 api,
             }),
-            client: OnceCell::new(),
+            session: OnceCell::new(),
         }
     }
 
@@ -193,26 +195,20 @@ impl HttpMetadata {
         Ok(self.exact_release(name, version, frozen)?.visibility == ModuleVisibility::Private)
     }
 
-    /// This endpoint returns latest when the version query parameter is absent.
-    /// Keep that wire representation here; callers use distinct exact/latest APIs.
     fn fetch_release(
         &self,
         name: &ModuleName,
         version: Option<&Version>,
     ) -> anyhow::Result<ModuleMetadata> {
-        let url = self.state.release_url(name, version)?;
-        let response = self
-            .http_client()?
-            .get(&url)
-            .send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .map_err(|error| metadata_request_error(name, error))?;
-        let bytes = response
-            .bytes()
-            .map_err(|error| RegistryUnavailable(error.into()))
-            .with_context(|| format!("failed to read registry metadata response for {name}"))?;
-        let metadata = self.state.decode_release(name, version, &bytes)?;
-        self.state.cache.store_release(name, metadata)
+        let (reader, runtime) = self.session.get_or_try_init(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .context("failed to start registry metadata runtime")?;
+            Ok::<_, anyhow::Error>((self.version_reader(false), runtime))
+        })?;
+        runtime.block_on(reader.fetch_release(name, version))
     }
 
     pub(super) fn version_reader(&self, frozen: bool) -> HttpVersionReader {
@@ -221,14 +217,6 @@ impl HttpMetadata {
             client: OnceCell::new(),
             frozen,
         }
-    }
-
-    fn http_client(&self) -> anyhow::Result<&reqwest::blocking::Client> {
-        // Successful initialization retains connections and the operation's login.
-        // Cache-only reads never need to construct a network client.
-        self.client.get_or_try_init(|| {
-            authentication::client(&self.state.api, self.state.credentials.as_deref())
-        })
     }
 }
 
@@ -347,13 +335,14 @@ impl HttpVersionReader {
         self.fetch_release(name, Some(version)).await
     }
 
+    /// Omitting the version asks the registry for latest.
     async fn fetch_release(
         &self,
         name: &ModuleName,
         version: Option<&Version>,
     ) -> anyhow::Result<ModuleMetadata> {
         let client = self.client.get_or_try_init(|| {
-            authentication::async_client(&self.state.api, self.state.credentials.as_deref())
+            authentication::client(&self.state.api, self.state.credentials.as_deref())
         })?;
         let url = self.state.release_url(name, version)?;
         let response = client

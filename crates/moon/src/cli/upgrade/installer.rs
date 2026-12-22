@@ -28,6 +28,7 @@ use std::time::Instant;
 use tokio::time::timeout;
 
 use super::UpgradeSubcommand;
+use crate::cli::runtime::run_http;
 
 async fn check_latency(url: &str, client: &Client) -> Option<u128> {
     let start = Instant::now();
@@ -66,9 +67,14 @@ async fn test_latency() -> Result<&'static str> {
     Ok(url1) // fall back to the first URL
 }
 
-fn check_connectivity() -> anyhow::Result<&'static str> {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async { test_latency().await })
+async fn latest_version(root: &str) -> Result<VersionItems> {
+    let response = Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?
+        .get(format!("{root}/version.json"))
+        .send()
+        .await?;
+    Ok(response.json().await?)
 }
 
 fn extract_date(input: &str) -> Option<String> {
@@ -143,7 +149,7 @@ pub(super) fn upgrade(cmd: UpgradeSubcommand) -> Result<i32> {
 
     println!("Checking network ...");
     let root = if cmd.base_url.is_none() {
-        check_connectivity()?.to_string()
+        run_http(test_latency())?.to_string()
     } else {
         cmd.base_url.as_deref().unwrap().to_string()
     };
@@ -156,11 +162,9 @@ pub(super) fn upgrade(cmd: UpgradeSubcommand) -> Result<i32> {
     };
 
     println!("Checking latest toolchain version ...");
-    let version_url = format!("{root}/version.json");
     if !cmd.force && !cmd.dev {
         // if any step(network request, serde json...) fail, just do upgrade
-        if let Ok(data) = reqwest::blocking::get(version_url)
-            && let Ok(latest_version_info) = data.json::<VersionItems>()
+        if let Ok(latest_version_info) = run_http(latest_version(&root))
             && let Some(false) = should_upgrade(&latest_version_info)
         {
             println!(

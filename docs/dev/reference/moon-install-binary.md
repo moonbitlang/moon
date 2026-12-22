@@ -90,9 +90,10 @@ Rules:
 
 - Only public repositories on `github.com` are supported. GitCode and other
   hosted browser URL schemes are not recognized as permalinks.
-- Download `/<owner>/<repo>/archive/<commit>.tar.gz`, following HTTP redirects,
-  and extract the snapshot's single wrapper directory into temporary storage.
-  The wrapper name is discovered rather than reconstructed from the URL.
+- Stream `/<owner>/<repo>/archive/<commit>.tar.gz`, following HTTP redirects,
+  into a temporary extraction directory. Discover the single wrapper directory
+  from the archive. Start installation only after verifying the gzip checksum
+  and length and receiving the complete HTTP response body.
 - The requested SHA need not be on a branch: installation depends on GitHub
   serving its archive. There is no Git clone/checkout or fallback in this mode.
 - Respect the archive supplied by the repository host, including
