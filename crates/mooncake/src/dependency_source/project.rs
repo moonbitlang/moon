@@ -21,13 +21,13 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use anyhow::Context;
 use arcstr::ArcStr;
 use moonutil::{
     constants::MOONBITLANG_CORE,
+    locks::lock_directory,
     manifest::read_dependency_module_manifest,
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSource, ModuleSourceKind},
     toolchain,
@@ -37,7 +37,7 @@ use semver::Version;
 
 use crate::{
     pkg::legacy_postadd,
-    registry::{RegistrySource, SourceRequest, download::lock_directory},
+    registry::{RegistrySource, SourceRequest},
     zip_util::extract_archives,
 };
 
@@ -103,15 +103,15 @@ impl ProjectDependencySource {
         Ok(user_list)
     }
 
-    pub(super) async fn ensure(
+    pub(super) fn ensure(
         &self,
+        runtime: &tokio::runtime::Runtime,
         registry: &impl RegistrySource,
         resolved: &ModuleDependencyGraph,
         frozen: bool,
         user_log: &UserLog,
     ) -> anyhow::Result<DirSyncResult> {
-        sync(self, registry, resolved, frozen, user_log)
-            .await
+        sync(self, runtime, registry, resolved, frozen, user_log)
             .context("When installing packages")?;
         resolve_paths(self, resolved)
     }
@@ -215,8 +215,9 @@ fn diff_dep_dir_state<'a>(
 /// If `frozen` is true, the function will not change anything in the current
 /// dependency directory. If the desired dependency list cannot be created
 /// from the current directory, this function will return an error.
-async fn sync(
+fn sync(
     dep_dir: &ProjectDependencySource,
+    runtime: &tokio::runtime::Runtime,
     registry: &impl RegistrySource,
     pkg_list: &ModuleDependencyGraph,
     frozen: bool,
@@ -232,14 +233,12 @@ async fn sync(
     // Ensure the directory exists.
     std::fs::create_dir_all(dep_dir.path())?;
     // Lock with a file within the directory
-    let lock = lock_directory(dep_dir.path(), user_log)
-        .await
-        .with_context(|| {
-            format!(
-                "Unable to lock folder `{}` for downloading dependencies",
-                dep_dir.path().display()
-            )
-        })?;
+    let lock = lock_directory(dep_dir.path(), user_log).with_context(|| {
+        format!(
+            "Unable to lock folder `{}` for downloading dependencies",
+            dep_dir.path().display()
+        )
+    })?;
 
     let current_dep_dir = dep_dir.get_current_state()?;
 
@@ -273,32 +272,37 @@ async fn sync(
         std::fs::create_dir_all(user_path)?;
     }
     // Download and extract the missing archives before publishing their sources.
-    let mut sources = Vec::new();
-    for module in diff
-        .add_pkg
-        .into_values()
-        .flat_map(|pkgs| pkgs.into_values())
-    {
-        sources.push(SourceRequest {
-            module: module.clone(),
-            checksum: registry.source_archive_checksum(module).await?,
-        });
-    }
-    let archives = registry.download_archives(&sources, user_log).await?;
+    let (sources, archives) = runtime.block_on(async {
+        let mut sources = Vec::new();
+        for module in diff
+            .add_pkg
+            .into_values()
+            .flat_map(|pkgs| pkgs.into_values())
+        {
+            sources.push(SourceRequest {
+                module: module.clone(),
+                checksum: registry.source_archive_checksum(module).await?,
+            });
+        }
+        let archives = registry.download_archives(&sources, user_log).await?;
+        Ok::<_, anyhow::Error>((sources, archives))
+    })?;
     let staged = sources
         .iter()
         .map(|_| {
             tempfile::Builder::new()
                 .prefix(".source-")
                 .tempdir_in(dep_dir.path())
-                .map(Arc::new)
         })
         .collect::<std::io::Result<Vec<_>>>()?;
     extract_archives(
-        archives.into_iter().zip(staged.iter().cloned()).collect(),
+        archives
+            .into_iter()
+            .zip(&staged)
+            .map(|(archive, directory)| (archive, directory.path().to_owned()))
+            .collect(),
         dep_dir.jobs,
-    )
-    .await?;
+    )?;
     for (source, staging) in sources.into_iter().zip(staged) {
         let manifest = read_dependency_module_manifest(staging.path())
             .with_context(|| format!("Failed to load dependency `{}`", source.module))?;

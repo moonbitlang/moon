@@ -362,33 +362,35 @@ fn warn_deprecated_dependencies<R: Registry>(
     }
 }
 
-#[tracing::instrument(level = "debug", skip_all)]
 pub(crate) fn resolve_modules<R: Registry>(
     config: &ModuleResolutionConfig<'_, R>,
     module_graph: ModuleDependencyGraph,
     user_log: &UserLog,
 ) -> Result<ModuleDependencyGraph, ModuleResolutionErrors> {
-    run_resolution(resolve_modules_with_solver(
-        config,
-        &mut MvsSolver,
-        module_graph,
-        user_log,
-    ))
+    resolve_modules_on(&resolution_runtime()?, config, module_graph, user_log)
 }
 
-/// Drive a complete operation, including source acquisition when requested.
-/// The LocalSet owns the resolver's non-Send tasks.
-pub(crate) fn run_resolution<T, E: From<ModuleResolutionErrors>>(
-    operation: impl Future<Output = Result<T, E>>,
-) -> Result<T, E> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) fn resolve_modules_on<R: Registry>(
+    runtime: &tokio::runtime::Runtime,
+    config: &ModuleResolutionConfig<'_, R>,
+    module_graph: ModuleDependencyGraph,
+    user_log: &UserLog,
+) -> Result<ModuleDependencyGraph, ModuleResolutionErrors> {
+    // Scope the solver's non-Send tasks to resolution, even when the caller
+    // reuses the runtime for downloads.
+    tokio::task::LocalSet::new().block_on(
+        runtime,
+        resolve_modules_with_solver(config, &mut MvsSolver, module_graph, user_log),
+    )
+}
+
+pub(crate) fn resolution_runtime() -> Result<tokio::runtime::Runtime, ModuleResolutionErrors> {
+    tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
-        .map_err(|error| {
-            ModuleResolutionErrors(vec![ModuleResolutionError::Other(error.into())])
-        })?;
-    tokio::task::LocalSet::new().block_on(&runtime, operation)
+        .map_err(|error| ModuleResolutionErrors(vec![ModuleResolutionError::Other(error.into())]))
 }
 
 #[cfg(test)]

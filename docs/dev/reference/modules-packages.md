@@ -428,8 +428,8 @@ graph, provided published versions and their metadata remain immutable.
 
 MVS starts each distinct exact-version query on discovery, without a fixed
 concurrency cap. It expands results as they arrive. The caller owns the runtime.
-`sync_roots` resolves the full graph before acquiring the selected sources on
-that same runtime.
+`sync_roots` reuses one I/O runtime for resolution and downloads. ZIP extraction
+runs separately after downloads finish.
 
 Manifests specify full version numbers, not version ranges. After traversal,
 MVS selects the highest version actually required in each compatibility bucket:

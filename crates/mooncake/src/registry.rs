@@ -37,6 +37,7 @@ use anyhow::Context;
 pub use client::{
     RegistryClient, RegistryModuleManifest, RegistryPackageMatch, RegistryPublishedModule,
     RegistryRelease, RegistrySearchResult, RegistrySummaryFragment, RegistryUserModules,
+    SourceArchive,
 };
 pub use config::RegistryConfig;
 pub use credentials::Credentials;

@@ -18,13 +18,11 @@
 
 //! Immutable dependency sources stored in the shared global cache.
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use moonutil::{
+    locks::lock_directory,
     manifest::{MoonMod, read_dependency_module_manifest},
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSource, ModuleSourceKind},
     toolchain,
@@ -33,7 +31,7 @@ use moonutil::{
 
 use crate::{
     pkg::legacy_postadd,
-    registry::{RegistrySource, SourceRequest, download::lock_directory},
+    registry::{RegistrySource, SourceRequest},
     zip_util::extract_archives,
 };
 
@@ -112,14 +110,15 @@ impl<'a> ImmutableDependencySource<'a> {
         }
     }
 
-    pub(super) async fn ensure(
+    pub(super) fn ensure(
         &self,
+        runtime: &tokio::runtime::Runtime,
         registry: &impl RegistrySource,
         resolved: &ModuleDependencyGraph,
         frozen: bool,
         user_log: &UserLog,
     ) -> anyhow::Result<DirSyncResult> {
-        let _lock = lock_directory(self.root, user_log).await.with_context(|| {
+        let _lock = lock_directory(self.root, user_log).with_context(|| {
             format!(
                 "Unable to lock dependency source cache `{}`",
                 self.root.display()
@@ -128,52 +127,53 @@ impl<'a> ImmutableDependencySource<'a> {
         let mut result = DirSyncResult::default();
         let mut staged = Vec::new();
 
-        for (id, module) in resolved.all_modules_and_id() {
-            let directory = match module.source() {
-                ModuleSourceKind::Registry if module.is_core() => toolchain::core(),
-                ModuleSourceKind::Registry => {
-                    let checksum = registry.source_archive_checksum(module).await?;
-                    if checksum.len() != 64
-                        || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    {
-                        anyhow::bail!(
-                            "Registry returned an invalid source archive checksum for {}@{}",
-                            module.name(),
-                            module.version()
-                        );
+        let archives = runtime.block_on(async {
+            for (id, module) in resolved.all_modules_and_id() {
+                let directory = match module.source() {
+                    ModuleSourceKind::Registry if module.is_core() => toolchain::core(),
+                    ModuleSourceKind::Registry => {
+                        let checksum = registry.source_archive_checksum(module).await?;
+                        if checksum.len() != 64
+                            || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        {
+                            anyhow::bail!(
+                                "Registry returned an invalid source archive checksum for {}@{}",
+                                module.name(),
+                                module.version()
+                            );
+                        }
+                        let directory = self.source_dir(module);
+                        if let Some(staging) =
+                            self.stage_source(module, &checksum, &directory, frozen)?
+                        {
+                            staged.push((module, checksum, directory.clone(), staging));
+                        }
+                        directory
                     }
-                    let directory = self.source_dir(module);
-                    if let Some(staging) =
-                        self.stage_source(module, &checksum, &directory, frozen)?
-                    {
-                        staged.push((module, checksum, directory.clone(), Arc::new(staging)));
-                    }
-                    directory
-                }
-                ModuleSourceKind::Local(path)
-                | ModuleSourceKind::Stdlib(path)
-                | ModuleSourceKind::SingleFile(path) => path.clone(),
-            };
-            result.insert(id, directory);
-        }
+                    ModuleSourceKind::Local(path)
+                    | ModuleSourceKind::Stdlib(path)
+                    | ModuleSourceKind::SingleFile(path) => path.clone(),
+                };
+                result.insert(id, directory);
+            }
 
-        let sources = staged
-            .iter()
-            .map(|(module, checksum, _, _)| SourceRequest {
-                module: (*module).clone(),
-                checksum: checksum.clone(),
-            })
-            .collect::<Vec<_>>();
-        let archives = registry.download_archives(&sources, user_log).await?;
+            let sources = staged
+                .iter()
+                .map(|(module, checksum, _, _)| SourceRequest {
+                    module: (*module).clone(),
+                    checksum: checksum.clone(),
+                })
+                .collect::<Vec<_>>();
+            registry.download_archives(&sources, user_log).await
+        })?;
         extract_archives(
             archives
                 .into_iter()
                 .zip(&staged)
-                .map(|(archive, (_, _, _, staging))| (archive, Arc::clone(staging)))
+                .map(|(archive, (_, _, _, staging))| (archive, staging.path().to_owned()))
                 .collect(),
             self.jobs,
-        )
-        .await?;
+        )?;
         for (module, checksum, directory, staging) in staged {
             let manifest = validate_source(staging.path(), module)?;
             legacy_postadd::warn_skipped(&manifest, user_log);

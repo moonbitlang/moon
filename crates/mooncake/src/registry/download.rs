@@ -65,28 +65,12 @@ pub(super) async fn lock_archive(
 ) -> std::io::Result<std::fs::File> {
     let mut lock_path = path.as_os_str().to_os_string();
     lock_path.push(".lock");
-    acquire_lock(std::path::Path::new(&lock_path), user_log).await
-}
-
-/// Holding this lock can span downloads. Waiters on the same runtime must
-/// let the owner make progress, just like waiters for a single archive.
-pub(crate) async fn lock_directory(
-    path: &std::path::Path,
-    user_log: &moonutil::user_log::UserLog,
-) -> std::io::Result<std::fs::File> {
-    acquire_lock(&path.join(moonutil::constants::MOON_LOCK), user_log).await
-}
-
-async fn acquire_lock(
-    lock_path: &std::path::Path,
-    user_log: &moonutil::user_log::UserLog,
-) -> std::io::Result<std::fs::File> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(lock_path)?;
+        .open(&lock_path)?;
     let started = std::time::Instant::now();
     let mut reported = false;
     loop {
@@ -96,7 +80,7 @@ async fn acquire_lock(
                 if !reported && started.elapsed() >= std::time::Duration::from_secs(1) {
                     user_log.status(format!(
                         "Blocking waiting for file lock {} ...",
-                        lock_path.display()
+                        std::path::Path::new(&lock_path).display()
                     ));
                     reported = true;
                 }

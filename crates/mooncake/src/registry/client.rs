@@ -905,27 +905,6 @@ impl RegistryClient {
             .collect())
     }
 
-    #[cfg(test)]
-    async fn download_or_use_cache(
-        &self,
-        name: &ModuleName,
-        version: &Version,
-        expected_checksum: &str,
-        user_log: &UserLog,
-    ) -> anyhow::Result<File> {
-        Ok(self
-            .download_archives(
-                &[SourceRequest {
-                    module: ModuleSource::from_version(name.clone(), version.clone())?,
-                    checksum: expected_checksum.to_owned(),
-                }],
-                user_log,
-            )
-            .await?
-            .pop()
-            .expect("one requested archive"))
-    }
-
     /// Return the registry's SHA-256 checksum for a published source archive.
     pub async fn source_archive_checksum(&self, module: &ModuleSource) -> anyhow::Result<String> {
         match &self.metadata {
@@ -940,27 +919,23 @@ impl RegistryClient {
         }
     }
 
-    /// Materialize verified published source without executing package hooks.
-    pub async fn materialize_source_to(
+    /// Return an open, verified source archive for synchronous extraction.
+    pub async fn download_source(
         &self,
         module: &ModuleSource,
-        to: &Path,
         user_log: &UserLog,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<SourceArchive> {
         let checksum = self.source_archive_checksum(module).await?;
-        self.acquire_source_to(module, &checksum, to, user_log)
+        self.download_source_with_checksum(module, &checksum, user_log)
             .await
     }
 
-    /// Reuse or download, verify, and extract a registry package without
-    /// running `scripts.postadd`.
-    pub async fn acquire_source_to(
+    async fn download_source_with_checksum(
         &self,
         module: &ModuleSource,
         expected_checksum: &str,
-        pkg_install_dir: &Path,
         user_log: &UserLog,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<SourceArchive> {
         let archive = self
             .download_archives(
                 &[SourceRequest {
@@ -972,11 +947,22 @@ impl RegistryClient {
             .await?
             .pop()
             .expect("one requested archive");
-        if pkg_install_dir.exists() {
-            std::fs::remove_dir_all(pkg_install_dir)?;
+        Ok(SourceArchive(archive))
+    }
+}
+
+/// Keep the verified file open so extraction never reopens a replaced cache entry.
+#[derive(Debug)]
+pub struct SourceArchive(File);
+
+impl SourceArchive {
+    /// Replace the destination with the package contents without running hooks.
+    pub fn extract_to(self, destination: &Path) -> anyhow::Result<()> {
+        if destination.exists() {
+            std::fs::remove_dir_all(destination)?;
         }
-        std::fs::create_dir_all(pkg_install_dir)?;
-        extract_zip_to_dir(pkg_install_dir, archive)
+        std::fs::create_dir_all(destination)?;
+        extract_zip_to_dir(destination, self.0)
     }
 }
 
@@ -1376,8 +1362,10 @@ mod tests {
             checksum
         );
         registry
-            .materialize_source_to(&module, &home.path().join("source"), &quiet_user_log())
+            .download_source(&module, &quiet_user_log())
             .await
+            .unwrap()
+            .extract_to(&home.path().join("source"))
             .unwrap();
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 2);
@@ -1456,8 +1444,9 @@ mod tests {
         std::fs::create_dir_all(archive_path.parent().unwrap()).unwrap();
         std::fs::write(&archive_path, archive).unwrap();
         let registry = registry.for_frozen_dependencies();
-        let cached = registry
-            .download_or_use_cache(&name, &version, &checksum, &quiet_user_log())
+        let module = ModuleSource::from_version(name.clone(), version.clone()).unwrap();
+        let SourceArchive(cached) = registry
+            .download_source_with_checksum(&module, &checksum, &quiet_user_log())
             .await
             .unwrap();
         assert_eq!(std::io::read_to_string(cached).unwrap().as_bytes(), archive);
@@ -1471,7 +1460,7 @@ mod tests {
         );
         assert!(bob.cached_latest_version(&name).is_err());
         assert!(
-            bob.download_or_use_cache(&name, &version, &checksum, &quiet_user_log())
+            bob.download_source_with_checksum(&module, &checksum, &quiet_user_log())
                 .await
                 .is_err()
         );
@@ -1502,14 +1491,14 @@ mod tests {
         );
         assert!(
             alice
-                .download_or_use_cache(&name, &version, &checksum, &quiet_user_log())
+                .download_source_with_checksum(&module, &checksum, &quiet_user_log())
                 .await
                 .is_ok()
         );
         std::fs::write(&archive_path, b"different content").unwrap();
         assert!(
             alice
-                .download_or_use_cache(&name, &version, &checksum, &quiet_user_log())
+                .download_source_with_checksum(&module, &checksum, &quiet_user_log())
                 .await
                 .is_err()
         );
@@ -2324,10 +2313,9 @@ mod tests {
         let checksum = sha256_hex(&archive);
         let server = api_test_server(listener, vec![(200, String::new(), archive)]);
         registry
-            .acquire_source_to(
+            .download_source_with_checksum(
                 &ModuleSource::from_version(name, version).unwrap(),
                 &checksum,
-                &sandbox.path().join("downloaded-source"),
                 &quiet_user_log(),
             )
             .await
@@ -3040,10 +3028,9 @@ mod tests {
             registry.endpoints.download = format!("http://{unavailable_address}");
 
             registry
-                .acquire_source_to(
+                .download_source_with_checksum(
                     &ModuleSource::from_version(name.clone(), version.clone()).unwrap(),
                     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                    &sandbox.path().join("source"),
                     &quiet_user_log(),
                 )
                 .await
@@ -3166,8 +3153,8 @@ mod tests {
         archive.finish().unwrap().into_inner()
     }
 
-    #[tokio::test]
-    async fn acquire_source_to_reuses_and_extracts_a_verified_cached_zip() {
+    #[test]
+    fn verified_cached_source_can_be_extracted_after_the_runtime_is_dropped() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let (registry, name, version) = test_registry(&sandbox);
         let archive = test_archive();
@@ -3177,15 +3164,12 @@ mod tests {
         std::fs::write(archive_path, archive).unwrap();
         let destination = sandbox.path().join("source");
 
-        registry
-            .acquire_source_to(
-                &ModuleSource::from_version(name.clone(), version.clone()).unwrap(),
-                &checksum,
-                &destination,
-                &quiet_user_log(),
-            )
-            .await
+        let module = ModuleSource::from_version(name, version).unwrap();
+        let source = crate::resolver::resolution_runtime()
+            .unwrap()
+            .block_on(registry.download_source_with_checksum(&module, &checksum, &quiet_user_log()))
             .unwrap();
+        source.extract_to(&destination).unwrap();
 
         assert_eq!(
             std::fs::read_to_string(destination.join("moon.mod")).unwrap(),
@@ -3207,13 +3191,11 @@ mod tests {
             lock_directory(archive_path.parent().unwrap(), &quiet_user_log()).unwrap();
         let version_lock = lock_file(&archive_path, &quiet_user_log()).unwrap();
 
-        let destination = sandbox.path().join("source");
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            registry.acquire_source_to(
+            registry.download_source_with_checksum(
                 &ModuleSource::from_version(name, version).unwrap(),
                 &checksum,
-                &destination,
                 &quiet_user_log(),
             ),
         )
@@ -3299,12 +3281,12 @@ mod tests {
                     tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()?
-                        .block_on(registry.acquire_source_to(
+                        .block_on(registry.download_source_with_checksum(
                             &ModuleSource::from_version(name.clone(), version.clone()).unwrap(),
                             &checksum,
-                            &destination,
                             &quiet_user_log(),
-                        ))?;
+                        ))?
+                        .extract_to(&destination)?;
                     anyhow::ensure!(
                         std::fs::read_to_string(destination.join("moon.mod"))?
                             == "name = \"test/module\"\nversion = \"1.2.3\"\n"
@@ -3438,7 +3420,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn acquire_source_to_reports_cached_archive_io_errors() {
+    async fn download_source_reports_cached_archive_io_errors() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let (registry, name, version) = test_registry(&sandbox);
         let archive_path = registry.home.registry_source_archive_path(&name, &version);
@@ -3446,13 +3428,13 @@ mod tests {
         let destination = sandbox.path().join("source");
 
         let error = registry
-            .acquire_source_to(
+            .download_source_with_checksum(
                 &ModuleSource::from_version(name.clone(), version.clone()).unwrap(),
                 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                &destination,
                 &quiet_user_log(),
             )
             .await
+            .and_then(|archive| archive.extract_to(&destination))
             .unwrap_err();
 
         assert!(

@@ -36,7 +36,7 @@ use moonutil::{
 use super::prepare::prepare_build_modules;
 use crate::{
     dependency_source, registry,
-    resolver::{ModuleResolutionConfig, MvsSolver, resolve_modules_with_solver, run_resolution},
+    resolver::{ModuleResolutionConfig, resolution_runtime, resolve_modules_on},
 };
 
 /// Policy for module resolution and dependency source acquisition.
@@ -115,25 +115,24 @@ pub fn sync_roots(
         warn_deprecated: true,
     };
 
-    run_resolution(async {
-        let res = resolve_modules_with_solver(
-            &module_resolution_config,
-            &mut MvsSolver,
-            module_graph,
-            user_log,
-        )
-        .await?;
-        let dependency_user_log = if options.quiet {
-            user_log.with_level(log::LevelFilter::Error)
-        } else {
-            user_log.clone()
-        };
-        let dependency_source =
-            dependency_source::select(mooncakes_dir, source_cache, &res, options.jobs)?;
-        let dependency_paths = dependency_source
-            .ensure(&registry, &res, options.frozen, &dependency_user_log)
-            .await?;
+    // Reuse the I/O runtime for resolution and downloads. The synchronous
+    // source stores start their CPU pool only after leaving this runtime.
+    let runtime = resolution_runtime()?;
+    let res = resolve_modules_on(&runtime, &module_resolution_config, module_graph, user_log)?;
+    let dependency_user_log = if options.quiet {
+        user_log.with_level(log::LevelFilter::Error)
+    } else {
+        user_log.clone()
+    };
+    let dependency_source =
+        dependency_source::select(mooncakes_dir, source_cache, &res, options.jobs)?;
+    let dependency_paths = dependency_source.ensure(
+        &runtime,
+        &registry,
+        &res,
+        options.frozen,
+        &dependency_user_log,
+    )?;
 
-        Ok((res, dependency_paths))
-    })
+    Ok((res, dependency_paths))
 }
