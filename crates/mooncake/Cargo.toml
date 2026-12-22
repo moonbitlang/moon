@@ -45,7 +45,7 @@ tokio = { workspace = true, features = [
     "io-util",
     "net",
     "process",
-    "rt-multi-thread",
+    "rt",
     "time",
 ] }
 once_cell.workspace = true

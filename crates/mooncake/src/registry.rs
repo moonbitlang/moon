@@ -104,8 +104,12 @@ pub struct RegistryUnavailable(pub anyhow::Error);
 /// Futures may stay on the calling thread, so no `Send` bound is required.
 #[allow(async_fn_in_trait)]
 pub trait VersionReader {
-    /// Read only the requested version, with the same absence and failure
-    /// semantics as [`Registry::version_info`].
+    /// Read the requested version without substituting another release.
+    /// Return [`RegistryVersionNotFound`] if the version is absent from a known module,
+    /// [`RegistryModuleNotFound`] if the module has no registry entry, and
+    /// preserve read errors so callers can distinguish failures from absence.
+    /// Backends that cannot distinguish absence from denied access return an
+    /// error rather than guessing which part of the coordinate is missing.
     async fn read_version(
         &self,
         name: &ModuleName,
@@ -113,24 +117,11 @@ pub trait VersionReader {
     ) -> anyhow::Result<RegistryVersionInfo>;
 }
 
+#[allow(async_fn_in_trait)]
 pub trait Registry {
     /// Start a resolution's read session, sharing this registry's metadata cache.
     /// Drop the reader and its tasks before dropping the resolution runtime.
     fn version_reader(&self) -> impl VersionReader + 'static;
-
-    /// Read one exact published version synchronously. Never substitute another version.
-    /// Module resolution uses [`Self::version_reader`] instead.
-    ///
-    /// Return [`RegistryVersionNotFound`] if the version is absent from a known module,
-    /// [`RegistryModuleNotFound`] if the module has no registry entry, and
-    /// preserve read errors so callers can distinguish failures from absence.
-    /// Backends that cannot distinguish absence from denied access return an
-    /// error rather than guessing which part of the coordinate is missing.
-    fn version_info(
-        &self,
-        name: &ModuleName,
-        version: &Version,
-    ) -> anyhow::Result<RegistryVersionInfo>;
 
     /// Read the locally known latest version without contacting the registry.
     /// `None` means there is no cached latest answer, not that the remote module
@@ -144,7 +135,7 @@ pub trait Registry {
     /// Git synchronizes its index; an HTTP backend queries its latest endpoint.
     /// Return [`RegistryUnavailable`] when acquiring or refreshing metadata fails,
     /// distinguishing that failure from reading or validating a module's answer.
-    fn query_latest_version(
+    async fn query_latest_version(
         &self,
         name: &ModuleName,
         user_log: &UserLog,
@@ -184,7 +175,7 @@ pub(crate) trait RegistrySource {
     /// Return one verified ZIP handle per request, in request order. Downloads
     /// may overlap; the caller owns extraction, publication and package hooks.
     /// Keep these handles open through extraction to avoid reopening cache paths.
-    fn download_archives(
+    async fn download_archives(
         &self,
         sources: &[SourceRequest],
         user_log: &UserLog,
@@ -192,7 +183,7 @@ pub(crate) trait RegistrySource {
 
     /// Return the registry's SHA-256 checksum for the published source
     /// ZIP archive.
-    fn source_archive_checksum(&self, module: &ModuleSource) -> anyhow::Result<String>;
+    async fn source_archive_checksum(&self, module: &ModuleSource) -> anyhow::Result<String>;
 }
 
 impl<R> Registry for &mut R
@@ -203,24 +194,16 @@ where
         (**self).version_reader()
     }
 
-    fn version_info(
-        &self,
-        name: &ModuleName,
-        version: &Version,
-    ) -> anyhow::Result<RegistryVersionInfo> {
-        (**self).version_info(name, version)
-    }
-
     fn cached_latest_version(&self, name: &ModuleName) -> anyhow::Result<Option<Version>> {
         (**self).cached_latest_version(name)
     }
 
-    fn query_latest_version(
+    async fn query_latest_version(
         &self,
         name: &ModuleName,
         user_log: &UserLog,
     ) -> anyhow::Result<Version> {
-        (**self).query_latest_version(name, user_log)
+        (**self).query_latest_version(name, user_log).await
     }
 
     fn resolve_cached_unversioned_path(
@@ -239,24 +222,16 @@ where
         (**self).version_reader()
     }
 
-    fn version_info(
-        &self,
-        name: &ModuleName,
-        version: &Version,
-    ) -> anyhow::Result<RegistryVersionInfo> {
-        (**self).version_info(name, version)
-    }
-
     fn cached_latest_version(&self, name: &ModuleName) -> anyhow::Result<Option<Version>> {
         (**self).cached_latest_version(name)
     }
 
-    fn query_latest_version(
+    async fn query_latest_version(
         &self,
         name: &ModuleName,
         user_log: &UserLog,
     ) -> anyhow::Result<Version> {
-        (**self).query_latest_version(name, user_log)
+        (**self).query_latest_version(name, user_log).await
     }
 
     fn resolve_cached_unversioned_path(

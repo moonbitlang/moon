@@ -21,15 +21,14 @@ use std::{
     path::Path,
 };
 
-/// CPU work runs on a dedicated, bounded worker pool. This runtime has no
-/// network tasks; source downloads finish before extraction starts.
+/// Bound CPU work independently of network concurrency. A blocking task can
+/// outlive a cancelled future, so each one keeps its staging directory alive.
 #[tracing::instrument(level = "debug", skip_all)]
-pub(crate) fn extract_archives(
-    archives: Vec<(std::fs::File, std::path::PathBuf)>,
+pub(crate) async fn extract_archives(
+    archives: Vec<(std::fs::File, std::sync::Arc<tempfile::TempDir>)>,
     jobs: Option<usize>,
 ) -> anyhow::Result<()> {
     use anyhow::Context;
-    use tracing::Instrument;
 
     let workers = jobs
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
@@ -37,26 +36,31 @@ pub(crate) fn extract_archives(
         .min(archives.len());
     if workers <= 1 {
         for (archive, directory) in archives {
-            extract_zip_to_dir(&directory, archive)?;
+            extract_zip_to_dir(directory.path(), archive)?;
         }
         return Ok(());
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(workers)
-        .build()
-        .context("failed to start source extraction workers")?;
-    // Runtime destruction waits for running synchronous jobs before callers
-    // can clean up staging directories, including after an extraction fails.
-    runtime.block_on(async {
-        let mut tasks = tokio::task::JoinSet::new();
-        for (archive, directory) in archives {
-            tasks.spawn(async move { extract_zip_to_dir(&directory, archive) }.in_current_span());
+
+    let mut pending = archives.into_iter();
+    let mut tasks = tokio::task::JoinSet::new();
+    loop {
+        while tasks.len() < workers
+            && let Some((archive, directory)) = pending.next()
+        {
+            let span = tracing::Span::current();
+            tasks.spawn_blocking(move || {
+                span.in_scope(|| extract_zip_to_dir(directory.path(), archive))
+            });
         }
-        while let Some(result) = tasks.join_next().await {
-            result.context("source extraction task failed")??;
+        let Some(result) = tasks.join_next().await else {
+            return Ok(());
+        };
+        if let Err(error) = result.context("source extraction task failed").flatten() {
+            // Finish in-flight writes before releasing the publication lock.
+            tasks.shutdown().await;
+            return Err(error);
         }
-        Ok(())
-    })
+    }
 }
 
 #[tracing::instrument(level = "debug", skip_all)]

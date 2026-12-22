@@ -366,12 +366,12 @@ pub(super) fn add_cli(
 
     let registry = RegistryClient::configured(user_log);
     let allow_remote = !cmd.no_update;
-    let module = registry_queries::resolve_module(
+    let module = super::runtime::run_http(registry_queries::resolve_module(
         &registry,
         path.module_request()?,
         allow_remote,
         user_log,
-    )
+    ))
     .map_err(|error| {
         if !allow_remote && error.is::<ModuleNotFound>() {
             let hint = if registry.uses_http_metadata() {

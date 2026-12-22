@@ -1231,22 +1231,8 @@ mod test {
                 name: &ModuleName,
                 version: &Version,
             ) -> anyhow::Result<RegistryVersionInfo> {
-                Registry::version_info(self, name, version)
-            }
-        }
-
-        impl Registry for UnreadableRegistry {
-            fn version_reader(&self) -> impl VersionReader + 'static {
-                self.clone()
-            }
-
-            fn version_info(
-                &self,
-                name: &ModuleName,
-                version: &Version,
-            ) -> anyhow::Result<RegistryVersionInfo> {
                 if name.to_string() != "dep/shared" {
-                    return self.inner.version_info(name, version);
+                    return self.inner.read_version(name, version).await;
                 }
                 self.failed_reads.set(self.failed_reads.get() + 1);
                 Err(anyhow::Error::new(std::io::Error::new(
@@ -1255,12 +1241,18 @@ mod test {
                 ))
                 .context("could not read registry metadata"))
             }
+        }
+
+        impl Registry for UnreadableRegistry {
+            fn version_reader(&self) -> impl VersionReader + 'static {
+                self.clone()
+            }
 
             fn cached_latest_version(&self, _name: &ModuleName) -> anyhow::Result<Option<Version>> {
                 unreachable!("MVS only queries exact versions")
             }
 
-            fn query_latest_version(
+            async fn query_latest_version(
                 &self,
                 _name: &ModuleName,
                 _user_log: &UserLog,
@@ -1350,9 +1342,19 @@ mod test {
                         self.child_read.notify_one();
                     }
                 }
-                let result = Registry::version_info(self, name, version);
+                assert!(
+                    self.reads
+                        .borrow_mut()
+                        .insert((name.clone(), version.clone())),
+                    "registry metadata for {name}@{version} was read again"
+                );
+                let info = self.inner.read_version(name, version).await;
                 self.active.set(self.active.get() - 1);
-                result
+                Ok(RegistryVersionInfo {
+                    yanked: name.to_string() == "dep/shared",
+                    yanked_reason: Some("Use dep/replacement.".into()),
+                    ..info?
+                })
             }
         }
 
@@ -1361,29 +1363,11 @@ mod test {
                 self.clone()
             }
 
-            fn version_info(
-                &self,
-                name: &ModuleName,
-                version: &Version,
-            ) -> anyhow::Result<RegistryVersionInfo> {
-                assert!(
-                    self.reads
-                        .borrow_mut()
-                        .insert((name.clone(), version.clone())),
-                    "registry metadata for {name}@{version} was read again"
-                );
-                Ok(RegistryVersionInfo {
-                    yanked: name.to_string() == "dep/shared",
-                    yanked_reason: Some("Use dep/replacement.".into()),
-                    ..self.inner.version_info(name, version)?
-                })
-            }
-
             fn cached_latest_version(&self, _name: &ModuleName) -> anyhow::Result<Option<Version>> {
                 unreachable!("MVS only queries exact versions")
             }
 
-            fn query_latest_version(
+            async fn query_latest_version(
                 &self,
                 _name: &ModuleName,
                 _user_log: &UserLog,

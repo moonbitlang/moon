@@ -309,7 +309,7 @@ fn dispatch(
         Coverage(command) => super::coverage::run_coverage(flags, command, output),
         Doc(command) => super::doc::run_doc(flags, command, output).map(Into::into),
         Fetch(command) => {
-            super::fetch::fetch_cli(flags, command, output.user_log()).map(Into::into)
+            run_http(super::fetch::fetch_cli(flags, command, output.user_log())).map(Into::into)
         }
         RunPostadd(command) => super::deps::run_postadd_cli(flags, command, output).map(Into::into),
         Work(command) => super::work::work_cli(flags, command, output.user_log()).map(Into::into),

@@ -432,10 +432,10 @@ Registry configuration follows these rules.
   searches the remote service and downloads and verifies package archives and
   prebuilt wasm assets. Resolver code sees only the narrower `Registry`
   capability.
-- The public `Registry` trait exposes exact-version metadata and two distinct
-  latest operations. `cached_latest_version` reads the locally known answer
-  without network access; `None` means no cached answer, not remote absence.
-  `query_latest_version` contacts the registry and retains the answer; it must
+- The public `Registry` trait supplies an asynchronous exact-version reader
+  and two latest operations. `cached_latest_version` synchronously reads the
+  locally known answer. `None` indicates a cache miss.
+  `query_latest_version` asynchronously refreshes and retains the answer. It must
   not silently fall back to a stale version. The Git client implements the
   latter by synchronizing its index before reading it. Metadata refreshes do
   not update `symbols.zip`; Git-mode `moon update` explicitly synchronizes the
@@ -489,13 +489,11 @@ Registry configuration follows these rules.
 - Existing `registry`-format configurations and `MOONCAKES_REGISTRY` retain
   their former combined endpoint layout while users migrate to the split
   configuration.
-- MVS requests every declared dependency's exact version through
-  `Registry::version_info`, without constructing transport URLs or enumerating
-  version histories. The default adapter still reads the local Git index.
-  `MOON_REGISTRY_API=1` enables the experimental HTTP metadata adapter globally,
-  including modules already present in that index. The initial HTTP adapter
-  accepts public metadata only and sends no login credentials for resolver
-  requests. The configured server must support public metadata.
+- MVS awaits each declared version through `VersionReader::read_version`.
+  The default adapter reads the local Git index. `MOON_REGISTRY_API=1` enables
+  the experimental HTTP metadata adapter globally, including modules already
+  present in that index. The HTTP reader uses the configured API credentials
+  and checks access to private releases on cache hits too.
   See [Moon home layout](./moon-home-layout.md) for caching and frozen behavior.
 
 [semver]: https://semver.org/

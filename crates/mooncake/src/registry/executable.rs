@@ -114,7 +114,7 @@ impl RegistryClient {
             user_log,
             policy,
             || self.cached_latest_version(module_name),
-            async || self.query_latest_version_async(module_name, user_log).await,
+            async || self.query_latest_version(module_name, user_log).await,
         )
         .await
     }

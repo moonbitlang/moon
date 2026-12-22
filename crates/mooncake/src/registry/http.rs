@@ -75,24 +75,16 @@ where
     )
 }
 
+/// Release records and credentials shared across operation-scoped readers.
 pub(super) struct HttpMetadata {
-    state: Arc<HttpMetadataState>,
-    // Synchronous registry callers reuse one reader and its connection pool.
-    // Neither the runtime nor the client is needed on cache hits.
-    session: OnceCell<(HttpVersionReader, tokio::runtime::Runtime)>,
-}
-
-/// Shared metadata and credentials, independent of the reader's lifetime.
-struct HttpMetadataState {
     api: String,
     credentials: Option<Arc<RegistryCredentials>>,
     cache: MetadataCache,
 }
 
-/// The asynchronous connection pool belongs to the caller's operation runtime.
-/// It shares metadata with synchronous registry and source-acquisition callers.
+/// Each operation creates a reader so its connections stay on one runtime.
 pub struct HttpVersionReader {
-    state: Arc<HttpMetadataState>,
+    state: Arc<HttpMetadata>,
     client: OnceCell<reqwest::Client>,
     frozen: bool,
 }
@@ -104,23 +96,10 @@ impl HttpMetadata {
         credentials: Option<Arc<RegistryCredentials>>,
     ) -> Self {
         Self {
-            state: Arc::new(HttpMetadataState {
-                credentials,
-                cache: MetadataCache::new(home, api.clone()),
-                api,
-            }),
-            session: OnceCell::new(),
+            credentials,
+            cache: MetadataCache::new(home, api.clone()),
+            api,
         }
-    }
-
-    pub(super) fn version_info(
-        &self,
-        name: &ModuleName,
-        version: &Version,
-        frozen: bool,
-    ) -> anyhow::Result<RegistryVersionInfo> {
-        let metadata = self.exact_release(name, version, frozen)?;
-        Ok(metadata.into())
     }
 
     pub(super) fn cached_version_info(
@@ -128,99 +107,28 @@ impl HttpMetadata {
         name: &ModuleName,
         version: &Version,
     ) -> anyhow::Result<Option<RegistryVersionInfo>> {
-        Ok(self.state.cached_release(name, version)?.map(Into::into))
-    }
-
-    pub(super) fn refresh_version_info(
-        &self,
-        name: &ModuleName,
-        version: &Version,
-    ) -> anyhow::Result<RegistryVersionInfo> {
-        super::path::parse_module_path(&name.to_string())?;
-        Ok(self.fetch_release(name, Some(version))?.into())
-    }
-
-    pub(super) fn source_archive_checksum(
-        &self,
-        name: &ModuleName,
-        version: &Version,
-        frozen: bool,
-    ) -> anyhow::Result<String> {
-        Ok(self
-            .exact_release(name, version, frozen)?
-            .checksum
-            .to_ascii_lowercase())
-    }
-
-    fn exact_release(
-        &self,
-        name: &ModuleName,
-        version: &Version,
-        frozen: bool,
-    ) -> anyhow::Result<ModuleMetadata> {
-        super::path::parse_module_path(&name.to_string())?;
-        if let Some(metadata) = self.state.cached_release(name, version)? {
-            return Ok(metadata);
-        }
-        if frozen {
-            bail!("missing cached registry metadata for {name}; frozen mode cannot fetch it");
-        }
-        self.fetch_release(name, Some(version))
-    }
-
-    pub(super) fn query_latest_version(&self, name: &ModuleName) -> anyhow::Result<Version> {
-        super::path::parse_module_path(&name.to_string())?;
-        let metadata = self.fetch_release(name, None)?;
-        self.state.cache.store_latest(name, &metadata.version)?;
-        Ok(metadata.version)
+        Ok(self.cached_release(name, version)?.map(Into::into))
     }
 
     pub(super) fn cached_latest_version(
         &self,
         name: &ModuleName,
     ) -> anyhow::Result<Option<Version>> {
-        let version = self.state.cache.latest(name)?;
+        let version = self.cache.latest(name)?;
         if let Some(version) = &version {
-            self.state.cached_release(name, version)?;
+            self.cached_release(name, version)?;
         }
         Ok(version)
     }
 
-    pub(super) fn is_restricted(
-        &self,
-        name: &ModuleName,
-        version: &Version,
-        frozen: bool,
-    ) -> anyhow::Result<bool> {
-        Ok(self.exact_release(name, version, frozen)?.visibility == ModuleVisibility::Private)
-    }
-
-    fn fetch_release(
-        &self,
-        name: &ModuleName,
-        version: Option<&Version>,
-    ) -> anyhow::Result<ModuleMetadata> {
-        let (reader, runtime) = self.session.get_or_try_init(|| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_io()
-                .enable_time()
-                .build()
-                .context("failed to start registry metadata runtime")?;
-            Ok::<_, anyhow::Error>((self.version_reader(false), runtime))
-        })?;
-        runtime.block_on(reader.fetch_release(name, version))
-    }
-
-    pub(super) fn version_reader(&self, frozen: bool) -> HttpVersionReader {
+    pub(super) fn version_reader(self: &Arc<Self>, frozen: bool) -> HttpVersionReader {
         HttpVersionReader {
-            state: Arc::clone(&self.state),
+            state: Arc::clone(self),
             client: OnceCell::new(),
             frozen,
         }
     }
-}
 
-impl HttpMetadataState {
     fn cached_release(
         &self,
         name: &ModuleName,
@@ -294,6 +202,18 @@ impl HttpVersionReader {
         Ok(self.fetch_release(name, Some(version)).await?.into())
     }
 
+    pub(super) async fn source_archive_checksum(
+        &self,
+        name: &ModuleName,
+        version: &Version,
+    ) -> anyhow::Result<String> {
+        Ok(self
+            .exact_release(name, version)
+            .await?
+            .checksum
+            .to_ascii_lowercase())
+    }
+
     pub(super) async fn is_restricted(
         &self,
         name: &ModuleName,
@@ -307,9 +227,14 @@ impl HttpVersionReader {
             bail!("frozen mode cannot query the latest registry version for {name}");
         }
         super::path::parse_module_path(&name.to_string())?;
-        let metadata = self.fetch_release(name, None).await?;
-        self.state.cache.store_latest(name, &metadata.version)?;
-        Ok(metadata.version)
+        let version = self.fetch_release(name, None).await?.version;
+        let state = Arc::clone(&self.state);
+        let name = name.clone();
+        tokio::task::spawn_blocking(move || {
+            state.cache.store_latest(&name, &version)?;
+            Ok(version)
+        })
+        .await?
     }
 
     async fn exact_release(
@@ -321,8 +246,6 @@ impl HttpVersionReader {
         let state = Arc::clone(&self.state);
         let owned_name = name.clone();
         let owned_version = version.clone();
-        // Cache reads and publications use the same complete operations as
-        // synchronous callers. Only network I/O is driven directly by Tokio.
         let cached =
             tokio::task::spawn_blocking(move || state.cached_release(&owned_name, &owned_version))
                 .await??;

@@ -368,10 +368,19 @@ pub(crate) fn resolve_modules<R: Registry>(
     module_graph: ModuleDependencyGraph,
     user_log: &UserLog,
 ) -> Result<ModuleDependencyGraph, ModuleResolutionErrors> {
-    // The synchronous entry point drives the computation; the solver only
-    // describes it. Source acquisition starts after this boundary returns.
-    // TODO: Move runtime ownership to command orchestration when resolution
-    // and test execution share a runtime.
+    run_resolution(resolve_modules_with_solver(
+        config,
+        &mut MvsSolver,
+        module_graph,
+        user_log,
+    ))
+}
+
+/// Drive a complete operation, including source acquisition when requested.
+/// The LocalSet owns the resolver's non-Send tasks.
+pub(crate) fn run_resolution<T, E: From<ModuleResolutionErrors>>(
+    operation: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
@@ -379,10 +388,7 @@ pub(crate) fn resolve_modules<R: Registry>(
         .map_err(|error| {
             ModuleResolutionErrors(vec![ModuleResolutionError::Other(error.into())])
         })?;
-    tokio::task::LocalSet::new().block_on(
-        &runtime,
-        resolve_modules_with_solver(config, &mut MvsSolver, module_graph, user_log),
-    )
+    tokio::task::LocalSet::new().block_on(&runtime, operation)
 }
 
 #[cfg(test)]

@@ -33,16 +33,26 @@ use crate::registry::RegistrySource;
 
 use self::{global::ImmutableDependencySource, project::ProjectDependencySource};
 
-pub(crate) trait DependencySource {
+pub(crate) enum DependencySource<'a> {
+    Project(ProjectDependencySource),
+    Global(ImmutableDependencySource<'a>),
+}
+
+impl DependencySource<'_> {
     /// Ensure that every resolved dependency has a source directory and return
     /// those directories indexed by module ID.
-    fn ensure(
+    pub(crate) async fn ensure(
         &self,
-        registry: &dyn RegistrySource,
+        registry: &impl RegistrySource,
         resolved: &ModuleDependencyGraph,
         frozen: bool,
         user_log: &UserLog,
-    ) -> anyhow::Result<DirSyncResult>;
+    ) -> anyhow::Result<DirSyncResult> {
+        match self {
+            Self::Project(source) => source.ensure(registry, resolved, frozen, user_log).await,
+            Self::Global(source) => source.ensure(registry, resolved, frozen, user_log).await,
+        }
+    }
 }
 
 /// Select the dependency source adapter for one resolution.
@@ -54,15 +64,20 @@ pub(crate) fn select<'a>(
     cache: &'a CacheRoot,
     resolved: &ModuleDependencyGraph,
     jobs: Option<usize>,
-) -> anyhow::Result<Box<dyn DependencySource + 'a>> {
+) -> anyhow::Result<DependencySource<'a>> {
     let has_registry_sources = resolved
         .all_modules()
         .any(|module| matches!(module.source(), ModuleSourceKind::Registry) && !module.is_core());
     if has_registry_sources && let Some(root) = cache.initialize()? {
-        return Ok(Box::new(ImmutableDependencySource::new(root, jobs)));
+        return Ok(DependencySource::Global(ImmutableDependencySource::new(
+            root, jobs,
+        )));
     }
 
-    Ok(Box::new(ProjectDependencySource::new(project_dir, jobs)))
+    Ok(DependencySource::Project(ProjectDependencySource::new(
+        project_dir,
+        jobs,
+    )))
 }
 
 #[cfg(test)]
@@ -124,12 +139,15 @@ mod tests {
     }
 
     impl RegistrySource for TestRegistry {
-        fn download_archives(
+        async fn download_archives(
             &self,
             sources: &[crate::registry::SourceRequest],
             _user_log: &UserLog,
         ) -> anyhow::Result<Vec<std::fs::File>> {
             use std::io::{Seek, Write};
+
+            // Let another sync on this runtime contend for the publication lock.
+            tokio::task::yield_now().await;
 
             sources
                 .iter()
@@ -161,7 +179,7 @@ mod tests {
                 .collect()
         }
 
-        fn source_archive_checksum(&self, _module: &ModuleSource) -> anyhow::Result<String> {
+        async fn source_archive_checksum(&self, _module: &ModuleSource) -> anyhow::Result<String> {
             let read = self.checksum_reads.fetch_add(1, Ordering::SeqCst);
             Ok(if read == 0 {
                 &self.checksum
@@ -215,8 +233,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn source_is_published_once_and_reused() {
+    #[tokio::test]
+    async fn source_is_published_once_and_reused() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let cache = global_cache(&sandbox.path().join("cache"));
         let registry = TestRegistry::new(false);
@@ -225,11 +243,13 @@ mod tests {
 
         let first = source
             .ensure(&registry, &resolved, false, &user_log())
+            .await
             .unwrap();
         let sentinel = first[module].join("reuse-sentinel");
         std::fs::write(&sentinel, "keep").unwrap();
         let second = source
             .ensure(&registry, &resolved, false, &user_log())
+            .await
             .unwrap();
 
         assert_eq!(first[module], second[module]);
@@ -241,8 +261,48 @@ mod tests {
         );
     }
 
-    #[test]
-    fn postadd_sources_are_cached_without_executing_hooks() {
+    #[tokio::test]
+    async fn multiple_downloads_publish_the_matching_sources_on_one_runtime() {
+        let sandbox = tempfile::TempDir::new().unwrap();
+        let registry = TestRegistry::new(false);
+        let (mut resolved, first) = test_env();
+        let version = Version::new(1, 0, 0);
+        let second = resolved.add_module(
+            ModuleSource::from_version("test/other".into(), version.clone()).unwrap(),
+            Arc::new(MoonMod {
+                name: "test/other".into(),
+                version: Some(version),
+                ..Default::default()
+            }),
+        );
+
+        for cache in [
+            CacheRoot::Disabled,
+            global_cache(&sandbox.path().join("cache")),
+        ] {
+            let source = select(
+                sandbox.path().join(".mooncakes"),
+                &cache,
+                &resolved,
+                Some(2),
+            )
+            .unwrap();
+            let paths = source
+                .ensure(&registry, &resolved, false, &user_log())
+                .await
+                .unwrap();
+            for id in [first, second] {
+                let manifest =
+                    moonutil::manifest::read_dependency_module_manifest(&paths[id]).unwrap();
+                let module = resolved.module_source(id);
+                assert_eq!(manifest.name, module.name().to_string());
+                assert_eq!(manifest.version.as_ref(), Some(module.version()));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn postadd_sources_are_cached_without_executing_hooks() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let cache_dir = sandbox.path().join("cache");
         let cache = global_cache(&cache_dir);
@@ -255,6 +315,7 @@ mod tests {
         let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
         source
             .ensure(&registry, &resolved, false, &user_log)
+            .await
             .unwrap();
         assert!(
             capture
@@ -266,12 +327,13 @@ mod tests {
         assert!(directory.join("moon.mod").is_file());
         source
             .ensure(&registry, &resolved, true, &user_log)
+            .await
             .unwrap();
         assert_eq!(registry.installations.load(Ordering::SeqCst), 1);
     }
 
-    #[test]
-    fn frozen_mode_rejects_a_missing_source() {
+    #[tokio::test]
+    async fn frozen_mode_rejects_a_missing_source() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let cache = global_cache(&sandbox.path().join("cache"));
         let registry = TestRegistry::new(false);
@@ -280,6 +342,7 @@ mod tests {
 
         let error = source
             .ensure(&registry, &resolved, true, &user_log())
+            .await
             .unwrap_err();
 
         assert!(
@@ -289,36 +352,28 @@ mod tests {
         assert_eq!(registry.installations.load(Ordering::SeqCst), 0);
     }
 
-    #[test]
-    fn concurrent_publication_installs_once() {
+    #[tokio::test]
+    async fn concurrent_publication_installs_once() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let project_dir = sandbox.path().join(".mooncakes");
         let cache = global_cache(&sandbox.path().join("cache"));
-        let registry = Arc::new(TestRegistry::new(false));
+        let registry = TestRegistry::new(false);
         let (resolved, _) = test_env();
 
-        std::thread::scope(|scope| {
-            let first = scope.spawn(|| {
-                let source = select(&project_dir, &cache, &resolved, None).unwrap();
-                source
-                    .ensure(registry.as_ref(), &resolved, false, &user_log())
-                    .unwrap();
-            });
-            let second = scope.spawn(|| {
-                let source = select(&project_dir, &cache, &resolved, None).unwrap();
-                source
-                    .ensure(registry.as_ref(), &resolved, false, &user_log())
-                    .unwrap();
-            });
-            first.join().unwrap();
-            second.join().unwrap();
-        });
+        let source = select(&project_dir, &cache, &resolved, None).unwrap();
+        let log = user_log();
+        let (first, second) = tokio::join!(
+            source.ensure(&registry, &resolved, false, &log),
+            source.ensure(&registry, &resolved, false, &log),
+        );
+        first.unwrap();
+        second.unwrap();
 
         assert_eq!(registry.installations.load(Ordering::SeqCst), 1);
     }
 
-    #[test]
-    fn changed_checksum_is_rejected_without_replacing_the_source() {
+    #[tokio::test]
+    async fn changed_checksum_is_rejected_without_replacing_the_source() {
         // `lijunchen/hello18@0.1.30` was historically replaced after
         // publication. Registry versions are nevertheless immutable from the
         // dependency source cache's perspective: accepting the replacement
@@ -332,12 +387,14 @@ mod tests {
 
         let first = source
             .ensure(&first_registry, &resolved, false, &user_log())
+            .await
             .unwrap();
         let sentinel = first[module].join("must-survive");
         std::fs::write(&sentinel, "original source").unwrap();
 
         let error = source
             .ensure(&second_registry, &resolved, false, &user_log())
+            .await
             .unwrap_err();
 
         assert!(
@@ -352,8 +409,8 @@ mod tests {
         assert_eq!(second_registry.installations.load(Ordering::SeqCst), 0);
     }
 
-    #[test]
-    fn extraction_and_metadata_use_one_archive_checksum_read() {
+    #[tokio::test]
+    async fn extraction_and_metadata_use_one_archive_checksum_read() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let cache_dir = sandbox.path().join("cache");
         let cache = global_cache(&cache_dir);
@@ -363,6 +420,7 @@ mod tests {
 
         let paths = source
             .ensure(&registry, &resolved, false, &user_log())
+            .await
             .unwrap();
 
         assert_eq!(
@@ -381,8 +439,8 @@ mod tests {
         assert_eq!(registry.checksum_reads.load(Ordering::SeqCst), 1);
     }
 
-    #[test]
-    fn source_with_missing_or_invalid_checksum_metadata_is_rejected() {
+    #[tokio::test]
+    async fn source_with_missing_or_invalid_checksum_metadata_is_rejected() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let cache_dir = sandbox.path().join("cache");
         let cache = global_cache(&cache_dir);
@@ -400,6 +458,7 @@ mod tests {
 
         let missing_error = source
             .ensure(&registry, &resolved, false, &user_log())
+            .await
             .unwrap_err();
 
         assert!(
@@ -411,6 +470,7 @@ mod tests {
         std::fs::write(directory.join(SOURCE_ARCHIVE_CHECKSUM_FILE), "not-a-sha256").unwrap();
         let invalid_error = source
             .ensure(&registry, &resolved, false, &user_log())
+            .await
             .unwrap_err();
 
         assert!(
@@ -421,8 +481,8 @@ mod tests {
         assert_eq!(registry.installations.load(Ordering::SeqCst), 0);
     }
 
-    #[test]
-    fn disabled_cache_uses_project_sources() {
+    #[tokio::test]
+    async fn disabled_cache_uses_project_sources() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let project_dir = sandbox.path().join(".mooncakes");
         let cache = CacheRoot::Disabled;
@@ -433,6 +493,7 @@ mod tests {
 
         let paths = source
             .ensure(&registry, &resolved, false, &user_log)
+            .await
             .unwrap();
 
         assert_eq!(paths[module], project_dir.join("test/module"));

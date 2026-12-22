@@ -36,7 +36,7 @@ use moonutil::{
 use super::prepare::prepare_build_modules;
 use crate::{
     dependency_source, registry,
-    resolver::{ModuleResolutionConfig, resolve_modules},
+    resolver::{ModuleResolutionConfig, MvsSolver, resolve_modules_with_solver, run_resolution},
 };
 
 /// Policy for module resolution and dependency source acquisition.
@@ -115,16 +115,25 @@ pub fn sync_roots(
         warn_deprecated: true,
     };
 
-    let res = resolve_modules(&module_resolution_config, module_graph, user_log)?;
-    let dependency_user_log = if options.quiet {
-        user_log.with_level(log::LevelFilter::Error)
-    } else {
-        user_log.clone()
-    };
-    let dependency_source =
-        dependency_source::select(mooncakes_dir, source_cache, &res, options.jobs)?;
-    let dependency_paths =
-        dependency_source.ensure(&registry, &res, options.frozen, &dependency_user_log)?;
+    run_resolution(async {
+        let res = resolve_modules_with_solver(
+            &module_resolution_config,
+            &mut MvsSolver,
+            module_graph,
+            user_log,
+        )
+        .await?;
+        let dependency_user_log = if options.quiet {
+            user_log.with_level(log::LevelFilter::Error)
+        } else {
+            user_log.clone()
+        };
+        let dependency_source =
+            dependency_source::select(mooncakes_dir, source_cache, &res, options.jobs)?;
+        let dependency_paths = dependency_source
+            .ensure(&registry, &res, options.frozen, &dependency_user_log)
+            .await?;
 
-    Ok((res, dependency_paths))
+        Ok((res, dependency_paths))
+    })
 }

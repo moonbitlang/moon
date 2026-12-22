@@ -40,7 +40,7 @@ pub(super) struct FetchSubcommand {
     pub no_update: bool,
 }
 
-pub(super) fn fetch_cli(
+pub(super) async fn fetch_cli(
     cli: UniversalFlags,
     cmd: FetchSubcommand,
     user_log: &UserLog,
@@ -49,12 +49,9 @@ pub(super) fn fetch_cli(
     let registry = RegistryClient::configured(user_log);
 
     let allow_remote = !cmd.no_update;
-    let module = registry_queries::resolve_module(
-        &registry,
-        path.module_request()?,
-        allow_remote,
-        user_log,
-    )?;
+    let module =
+        registry_queries::resolve_module(&registry, path.module_request()?, allow_remote, user_log)
+            .await?;
     let pkg_name = module.name();
     let version = module.version();
     if path.version.is_none() && !cli.quiet {
@@ -93,7 +90,9 @@ pub(super) fn fetch_cli(
         println!("Fetching {}@{version} to {}", pkg_name, pkg_dir.display());
     }
 
-    registry.materialize_source_to(&module, &pkg_dir, user_log)?;
+    registry
+        .materialize_source_to(&module, &pkg_dir, user_log)
+        .await?;
     let manifest = moonutil::manifest::read_dependency_module_manifest(&pkg_dir)?;
     legacy_postadd::warn_skipped(&manifest, user_log);
 

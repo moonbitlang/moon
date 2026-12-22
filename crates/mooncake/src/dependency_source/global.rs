@@ -18,11 +18,13 @@
 
 //! Immutable dependency sources stored in the shared global cache.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::Context;
 use moonutil::{
-    locks::lock_directory,
     manifest::{MoonMod, read_dependency_module_manifest},
     resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSource, ModuleSourceKind},
     toolchain,
@@ -31,11 +33,9 @@ use moonutil::{
 
 use crate::{
     pkg::legacy_postadd,
-    registry::{RegistrySource, SourceRequest},
+    registry::{RegistrySource, SourceRequest, download::lock_directory},
     zip_util::extract_archives,
 };
-
-use super::DependencySource;
 
 const LAYOUT_VERSION: &str = "v1";
 const SOURCES_DIRECTORY: &str = "sources";
@@ -45,7 +45,7 @@ pub(super) const SOURCE_ARCHIVE_CHECKSUM_FILE: &str = ".moon-source-archive-chec
 ///
 /// This module owns the complete on-disk layout and publication protocol. A
 /// caller only asks for the resolved module directories returned by `ensure`.
-pub(super) struct ImmutableDependencySource<'a> {
+pub(crate) struct ImmutableDependencySource<'a> {
     root: &'a Path,
     jobs: Option<usize>,
 }
@@ -111,17 +111,15 @@ impl<'a> ImmutableDependencySource<'a> {
             Err(error) => Err(error.into()),
         }
     }
-}
 
-impl DependencySource for ImmutableDependencySource<'_> {
-    fn ensure(
+    pub(super) async fn ensure(
         &self,
-        registry: &dyn RegistrySource,
+        registry: &impl RegistrySource,
         resolved: &ModuleDependencyGraph,
         frozen: bool,
         user_log: &UserLog,
     ) -> anyhow::Result<DirSyncResult> {
-        let _lock = lock_directory(self.root, user_log).with_context(|| {
+        let _lock = lock_directory(self.root, user_log).await.with_context(|| {
             format!(
                 "Unable to lock dependency source cache `{}`",
                 self.root.display()
@@ -134,7 +132,7 @@ impl DependencySource for ImmutableDependencySource<'_> {
             let directory = match module.source() {
                 ModuleSourceKind::Registry if module.is_core() => toolchain::core(),
                 ModuleSourceKind::Registry => {
-                    let checksum = registry.source_archive_checksum(module)?;
+                    let checksum = registry.source_archive_checksum(module).await?;
                     if checksum.len() != 64
                         || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
                     {
@@ -148,7 +146,7 @@ impl DependencySource for ImmutableDependencySource<'_> {
                     if let Some(staging) =
                         self.stage_source(module, &checksum, &directory, frozen)?
                     {
-                        staged.push((module, checksum, directory.clone(), staging));
+                        staged.push((module, checksum, directory.clone(), Arc::new(staging)));
                     }
                     directory
                 }
@@ -166,15 +164,16 @@ impl DependencySource for ImmutableDependencySource<'_> {
                 checksum: checksum.clone(),
             })
             .collect::<Vec<_>>();
-        let archives = registry.download_archives(&sources, user_log)?;
+        let archives = registry.download_archives(&sources, user_log).await?;
         extract_archives(
             archives
                 .into_iter()
                 .zip(&staged)
-                .map(|(archive, (_, _, _, staging))| (archive, staging.path().to_owned()))
+                .map(|(archive, (_, _, _, staging))| (archive, Arc::clone(staging)))
                 .collect(),
             self.jobs,
-        )?;
+        )
+        .await?;
         for (module, checksum, directory, staging) in staged {
             let manifest = validate_source(staging.path(), module)?;
             legacy_postadd::warn_skipped(&manifest, user_log);

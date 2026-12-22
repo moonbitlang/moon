@@ -46,7 +46,7 @@ use super::{
 /// Select the metadata implementation once, when constructing the client.
 enum MetadataBackend {
     Git(Arc<GitIndex>),
-    Http(HttpMetadata),
+    Http(Arc<HttpMetadata>),
 }
 
 struct RegistryEndpoints {
@@ -235,11 +235,11 @@ impl RegistryClient {
         };
         let endpoints = RegistryEndpoints::from_config(&config);
         let metadata = if std::env::var("MOON_REGISTRY_API").is_ok_and(|value| value == "1") {
-            MetadataBackend::Http(HttpMetadata::new(
+            MetadataBackend::Http(Arc::new(HttpMetadata::new(
                 endpoints.api.clone(),
                 home.clone(),
                 credentials.clone(),
-            ))
+            )))
         } else {
             MetadataBackend::Git(Arc::new(GitIndex::new(home.clone())))
         };
@@ -305,7 +305,7 @@ impl RegistryClient {
     /// Refresh an exact release, including advisory status, without changing its
     /// version. Always contacts the registry; callers choose any cached fallback.
     /// Git refreshes its index; HTTP preserves cached dependencies and checksum.
-    pub fn refresh_version_info(
+    pub async fn refresh_version_info(
         &self,
         name: &ModuleName,
         version: &Version,
@@ -316,11 +316,23 @@ impl RegistryClient {
         }
         match &self.metadata {
             MetadataBackend::Git(index) => {
-                self.sync_index(user_log)
-                    .map_err(super::RegistryUnavailable)?;
-                index.version_info(name, version)
+                let index = Arc::clone(index);
+                let config = self.config.clone();
+                let user_log = user_log.clone();
+                let (name, version) = (name.clone(), version.clone());
+                tokio::task::spawn_blocking(move || {
+                    index
+                        .sync(&config, &user_log)
+                        .map_err(super::RegistryUnavailable)?;
+                    index.version_info(&name, &version)
+                })
+                .await?
             }
-            MetadataBackend::Http(http) => http.refresh_version_info(name, version).map(Some),
+            MetadataBackend::Http(http) => http
+                .version_reader(self.frozen_dependencies)
+                .refresh_version_info(name, version)
+                .await
+                .map(Some),
         }
     }
 
@@ -511,23 +523,6 @@ impl RegistryClient {
         })
         .await
     }
-
-    // FIXME: Replace the synchronous query entry point when the remaining
-    // registry commands have asynchronous orchestration.
-    pub(super) async fn query_latest_version_async(
-        &self,
-        name: &ModuleName,
-        user_log: &UserLog,
-    ) -> anyhow::Result<Version> {
-        match &self.metadata {
-            MetadataBackend::Http(http) => {
-                http.version_reader(self.frozen_dependencies)
-                    .query_latest_version(name)
-                    .await
-            }
-            MetadataBackend::Git(_) => super::Registry::query_latest_version(self, name, user_log),
-        }
-    }
 }
 
 fn wasm_artifact_name(name: &ModuleName, package_path: &str) -> String {
@@ -680,25 +675,6 @@ impl super::Registry for RegistryClient {
         }
     }
 
-    fn version_info(
-        &self,
-        name: &ModuleName,
-        version: &Version,
-    ) -> anyhow::Result<RegistryVersionInfo> {
-        match &self.metadata {
-            MetadataBackend::Git(index) => index.version_info(name, version)?.ok_or_else(|| {
-                super::RegistryVersionNotFound {
-                    name: name.clone(),
-                    version: version.clone(),
-                }
-                .into()
-            }),
-            MetadataBackend::Http(http) => {
-                http.version_info(name, version, self.frozen_dependencies)
-            }
-        }
-    }
-
     fn cached_latest_version(&self, name: &ModuleName) -> anyhow::Result<Option<Version>> {
         match &self.metadata {
             MetadataBackend::Git(index) => index.cached_latest_version(name),
@@ -706,7 +682,7 @@ impl super::Registry for RegistryClient {
         }
     }
 
-    fn query_latest_version(
+    async fn query_latest_version(
         &self,
         name: &ModuleName,
         user_log: &UserLog,
@@ -715,23 +691,36 @@ impl super::Registry for RegistryClient {
             bail!("frozen mode cannot query the latest registry version for {name}");
         }
         match &self.metadata {
-            MetadataBackend::Git(index) => index.query_latest_version(&self.config, name, user_log),
-            MetadataBackend::Http(http) => http.query_latest_version(name),
+            MetadataBackend::Git(index) => {
+                let index = Arc::clone(index);
+                let config = self.config.clone();
+                let user_log = user_log.clone();
+                let name = name.clone();
+                tokio::task::spawn_blocking(move || {
+                    index.query_latest_version(&config, &name, &user_log)
+                })
+                .await?
+            }
+            MetadataBackend::Http(http) => {
+                http.version_reader(self.frozen_dependencies)
+                    .query_latest_version(name)
+                    .await
+            }
         }
     }
 }
 
 impl super::RegistrySource for RegistryClient {
-    fn download_archives(
+    async fn download_archives(
         &self,
         sources: &[SourceRequest],
         user_log: &UserLog,
     ) -> anyhow::Result<Vec<File>> {
-        RegistryClient::download_archives(self, sources, user_log)
+        RegistryClient::download_archives(self, sources, user_log).await
     }
 
-    fn source_archive_checksum(&self, module: &ModuleSource) -> anyhow::Result<String> {
-        RegistryClient::source_archive_checksum(self, module)
+    async fn source_archive_checksum(&self, module: &ModuleSource) -> anyhow::Result<String> {
+        RegistryClient::source_archive_checksum(self, module).await
     }
 }
 
@@ -807,29 +796,26 @@ async fn persist_verified_archive(
 
 impl RegistryClient {
     #[tracing::instrument(skip_all, fields(count = sources.len()))]
-    fn download_archives(
+    async fn download_archives(
         &self,
         sources: &[SourceRequest],
         user_log: &UserLog,
     ) -> anyhow::Result<Vec<File>> {
+        let reader = self.http_version_reader();
         let mut archives = Vec::with_capacity(sources.len());
         let mut pending = Vec::new();
         for (index, source) in sources.iter().enumerate() {
             let name = source.module.name();
             let version = source.module.version();
             validate_registry_module_name(name)?;
-            // Metadata access may use a synchronous entry point. Resolve the
-            // access policy before entering the download runtime.
-            let restricted = match &self.metadata {
-                MetadataBackend::Git(_) => {
-                    if !self.home.registry_index_file(name).exists() {
-                        bail!("Module {name}@{version} not found");
-                    }
-                    false
+            // Check access even on cache hits, before opening the archive.
+            let restricted = if let Some(reader) = &reader {
+                reader.is_restricted(name, version).await?
+            } else {
+                if !self.home.registry_index_file(name).exists() {
+                    bail!("Module {name}@{version} not found");
                 }
-                MetadataBackend::Http(http) => {
-                    http.is_restricted(name, version, self.frozen_dependencies)?
-                }
+                false
             };
             let cache_file = self.home.registry_source_archive_path(name, version);
             let archive = open_cached_archive(&cache_file, &source.checksum)?;
@@ -844,91 +830,74 @@ impl RegistryClient {
             archives.push(archive);
         }
         if !pending.is_empty() {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_io()
-                .enable_time()
-                .build()
-                .context("failed to start source download runtime")?;
             let client = download::client_with_retry()?;
-            runtime.block_on(async {
-                let mut downloads = tokio::task::JoinSet::new();
-                for (index, cache_file, restricted) in pending {
-                    let source = &sources[index];
-                    let module = source.module.clone();
-                    let checksum = source.checksum.clone();
-                    let url = self
-                        .endpoints
-                        .package_archive(module.name(), module.version());
-                    let api = self.endpoints.api.clone();
-                    let credentials = self.credentials.clone();
-                    let client = client.clone();
-                    let user_log = user_log.clone();
-                    downloads.spawn(async move {
-                        let name = module.name();
-                        let version = module.version();
-                        std::fs::create_dir_all(
-                            cache_file.parent().expect("archive has a parent"),
-                        )?;
-                        let _lock = download::lock_archive(&cache_file, &user_log)
-                            .await
-                            .with_context(|| {
-                                format!(
-                                    "Unable to lock registry archive cache file `{}`",
-                                    cache_file.display()
-                                )
-                            })?;
-                        // Another process may have published it while we waited.
-                        if let Some(archive) = open_cached_archive(&cache_file, &checksum)? {
-                            user_log.status(format!("Using cached {name}@{version}"));
-                            return Ok::<_, anyhow::Error>((index, archive));
-                        }
-                        user_log.status(format!("Downloading {name}@{version}"));
-                        let archive = if restricted {
-                            let (staged, cache_file) = stage_registry_cache_file(&cache_file)?;
-                            let credentials = credentials
-                                .as_deref()
-                                .context("Registry login is required")?
-                                .clone();
-                            super::external::download_archive(&RegistryDownloadRequest {
-                                api,
-                                module: name.to_string(),
-                                version: version.clone(),
-                                checksum: checksum.clone(),
-                                destination: staged.path().into(),
-                                credentials,
-                            })
-                            .await?;
-                            // Recheck bytes at the process boundary before publication.
-                            let archive = open_verified_archive(staged.path(), &checksum)?
-                                .context(
-                                    "mooncake returned a source archive with an invalid checksum",
-                                )?;
-                            drop(archive);
-                            staged.as_file().sync_all()?;
-                            let mut archive =
-                                staged.persist(cache_file).map_err(|error| error.error)?;
-                            archive.rewind()?;
-                            archive
-                        } else {
-                            let response = client.get(url).send().await?.error_for_status()?;
-                            persist_verified_archive(
-                                response,
-                                &cache_file,
-                                name,
-                                version,
-                                &checksum,
+            let mut downloads = tokio::task::JoinSet::new();
+            for (index, cache_file, restricted) in pending {
+                let source = &sources[index];
+                let module = source.module.clone();
+                let checksum = source.checksum.clone();
+                let url = self
+                    .endpoints
+                    .package_archive(module.name(), module.version());
+                let api = self.endpoints.api.clone();
+                let credentials = self.credentials.clone();
+                let client = client.clone();
+                let user_log = user_log.clone();
+                downloads.spawn(async move {
+                    let name = module.name();
+                    let version = module.version();
+                    std::fs::create_dir_all(cache_file.parent().expect("archive has a parent"))?;
+                    let _lock = download::lock_archive(&cache_file, &user_log)
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "Unable to lock registry archive cache file `{}`",
+                                cache_file.display()
                             )
+                        })?;
+                    // Another process may have published it while we waited.
+                    if let Some(archive) = open_cached_archive(&cache_file, &checksum)? {
+                        user_log.status(format!("Using cached {name}@{version}"));
+                        return Ok::<_, anyhow::Error>((index, archive));
+                    }
+                    user_log.status(format!("Downloading {name}@{version}"));
+                    let archive = if restricted {
+                        let (staged, cache_file) = stage_registry_cache_file(&cache_file)?;
+                        let credentials = credentials
+                            .as_deref()
+                            .context("Registry login is required")?
+                            .clone();
+                        super::external::download_archive(&RegistryDownloadRequest {
+                            api,
+                            module: name.to_string(),
+                            version: version.clone(),
+                            checksum: checksum.clone(),
+                            destination: staged.path().into(),
+                            credentials,
+                        })
+                        .await?;
+                        // Recheck bytes at the process boundary before publication.
+                        let archive = open_verified_archive(staged.path(), &checksum)?.context(
+                            "mooncake returned a source archive with an invalid checksum",
+                        )?;
+                        drop(archive);
+                        staged.as_file().sync_all()?;
+                        let mut archive =
+                            staged.persist(cache_file).map_err(|error| error.error)?;
+                        archive.rewind()?;
+                        archive
+                    } else {
+                        let response = client.get(url).send().await?.error_for_status()?;
+                        persist_verified_archive(response, &cache_file, name, version, &checksum)
                             .await?
-                        };
-                        Ok((index, archive))
-                    });
-                }
-                while let Some(completed) = downloads.join_next().await {
-                    let (index, archive) = completed??;
-                    archives[index] = Some(archive);
-                }
-                Ok::<_, anyhow::Error>(())
-            })?;
+                    };
+                    Ok((index, archive))
+                });
+            }
+            while let Some(completed) = downloads.join_next().await {
+                let (index, archive) = completed??;
+                archives[index] = Some(archive);
+            }
         }
         Ok(archives
             .into_iter()
@@ -937,7 +906,7 @@ impl RegistryClient {
     }
 
     #[cfg(test)]
-    fn download_or_use_cache(
+    async fn download_or_use_cache(
         &self,
         name: &ModuleName,
         version: &Version,
@@ -951,39 +920,41 @@ impl RegistryClient {
                     checksum: expected_checksum.to_owned(),
                 }],
                 user_log,
-            )?
+            )
+            .await?
             .pop()
             .expect("one requested archive"))
     }
 
     /// Return the registry's SHA-256 checksum for a published source archive.
-    pub fn source_archive_checksum(&self, module: &ModuleSource) -> anyhow::Result<String> {
+    pub async fn source_archive_checksum(&self, module: &ModuleSource) -> anyhow::Result<String> {
         match &self.metadata {
             MetadataBackend::Git(index) => {
                 index.source_archive_checksum(module.name(), module.version())
             }
-            MetadataBackend::Http(http) => http.source_archive_checksum(
-                module.name(),
-                module.version(),
-                self.frozen_dependencies,
-            ),
+            MetadataBackend::Http(http) => {
+                http.version_reader(self.frozen_dependencies)
+                    .source_archive_checksum(module.name(), module.version())
+                    .await
+            }
         }
     }
 
     /// Materialize verified published source without executing package hooks.
-    pub fn materialize_source_to(
+    pub async fn materialize_source_to(
         &self,
         module: &ModuleSource,
         to: &Path,
         user_log: &UserLog,
     ) -> anyhow::Result<()> {
-        let checksum = self.source_archive_checksum(module)?;
+        let checksum = self.source_archive_checksum(module).await?;
         self.acquire_source_to(module, &checksum, to, user_log)
+            .await
     }
 
     /// Reuse or download, verify, and extract a registry package without
     /// running `scripts.postadd`.
-    pub fn acquire_source_to(
+    pub async fn acquire_source_to(
         &self,
         module: &ModuleSource,
         expected_checksum: &str,
@@ -997,7 +968,8 @@ impl RegistryClient {
                     checksum: expected_checksum.to_owned(),
                 }],
                 user_log,
-            )?
+            )
+            .await?
             .pop()
             .expect("one requested archive");
         if pkg_install_dir.exists() {
@@ -1033,7 +1005,8 @@ mod tests {
 
     use super::*;
     use crate::registry::{
-        Registry, authentication::registry_authorization, credentials::registry_api_url,
+        Registry, VersionReader, authentication::registry_authorization,
+        credentials::registry_api_url,
     };
 
     fn quiet_user_log() -> UserLog {
@@ -1058,11 +1031,11 @@ mod tests {
 
     fn http_test_registry(home: &Path, api: &str) -> RegistryClient {
         let mut registry = api_test_registry(home, api);
-        registry.metadata = MetadataBackend::Http(HttpMetadata::new(
+        registry.metadata = MetadataBackend::Http(Arc::new(HttpMetadata::new(
             registry.endpoints.api.clone(),
             registry.home.clone(),
             registry.credentials.clone(),
-        ));
+        )));
         registry
     }
 
@@ -1193,8 +1166,8 @@ mod tests {
         let registry = http_test_registry(home.path(), &api);
         let name: ModuleName = "alice/secret".into();
         let version = Version::new(0, 1, 0);
-        // Each resolution owns a new runtime and reader; both share the registry
-        // metadata with the later synchronous checksum lookup.
+        // Each resolution owns a new runtime and reader. Later operations
+        // on a different runtime share only the cached release records.
         for _ in 0..2 {
             let root = crate::registry::mock::create_mock_module(
                 "test/root",
@@ -1221,8 +1194,14 @@ mod tests {
             assert_eq!(graph.all_modules().count(), 3);
         }
         let source = ModuleSource::from_version(name.clone(), version.clone()).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         assert_eq!(
-            registry.source_archive_checksum(&source).unwrap(),
+            runtime
+                .block_on(registry.source_archive_checksum(&source))
+                .unwrap(),
             "b".repeat(64)
         );
         let requests = server.join().unwrap();
@@ -1236,12 +1215,7 @@ mod tests {
             requests[0].starts_with("GET /api/v0/registry/modules/alice/secret?version=0.1.0 ")
         );
         let cached = http_test_registry(home.path(), &api).for_frozen_dependencies();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
         let reader = cached.version_reader();
-        use crate::registry::VersionReader;
         assert!(
             runtime
                 .block_on(reader.read_version(&name, &version))
@@ -1255,8 +1229,8 @@ mod tests {
         assert!(cached.cached_latest_version(&name).unwrap().is_none());
     }
 
-    #[test]
-    fn resolver_exact_requests_encode_build_metadata_and_validate_the_version() {
+    #[tokio::test]
+    async fn resolver_exact_requests_encode_build_metadata_and_validate_the_version() {
         let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -1284,19 +1258,25 @@ mod tests {
         let registry = http_test_registry(home.path(), &api);
         assert!(
             registry
-                .version_info(&name, &"0.1.0+01".parse().unwrap())
+                .version_reader()
+                .read_version(&name, &"0.1.0+01".parse().unwrap())
+                .await
                 .is_ok()
         );
         assert!(
             registry
-                .version_info(&name, &Version::new(0, 1, 0))
+                .version_reader()
+                .read_version(&name, &Version::new(0, 1, 0))
+                .await
                 .unwrap_err()
                 .to_string()
                 .contains("different version than requested")
         );
         assert!(
             registry
-                .version_info(&name, &Version::new(0, 1, 0))
+                .version_reader()
+                .read_version(&name, &Version::new(0, 1, 0))
+                .await
                 .unwrap_err()
                 .to_string()
                 .contains("different version than requested")
@@ -1309,13 +1289,15 @@ mod tests {
         assert!(
             registry
                 .for_frozen_dependencies()
-                .version_info(&name, &Version::new(0, 1, 0))
+                .version_reader()
+                .read_version(&name, &Version::new(0, 1, 0))
+                .await
                 .is_err()
         );
     }
 
-    #[test]
-    fn git_index_queries_do_not_use_http_metadata() {
+    #[tokio::test]
+    async fn git_index_queries_do_not_use_http_metadata() {
         let home = tempfile::tempdir().unwrap();
         let registry = api_test_registry(home.path(), "http://127.0.0.1:1");
         let name: ModuleName = "alice/public".into();
@@ -1330,10 +1312,18 @@ mod tests {
             registry.cached_latest_version(&name).unwrap(),
             Some(Version::new(0, 1, 0))
         );
-        assert!(registry.version_info(&name, &Version::new(0, 1, 0)).is_ok());
         assert!(
             registry
-                .version_info(&name, &Version::new(0, 2, 0))
+                .version_reader()
+                .read_version(&name, &Version::new(0, 1, 0))
+                .await
+                .is_ok()
+        );
+        assert!(
+            registry
+                .version_reader()
+                .read_version(&name, &Version::new(0, 2, 0))
+                .await
                 .unwrap_err()
                 .is::<crate::registry::RegistryVersionNotFound>()
         );
@@ -1342,13 +1332,14 @@ mod tests {
                 .source_archive_checksum(
                     &ModuleSource::from_version(name, Version::new(0, 1, 0)).unwrap()
                 )
+                .await
                 .unwrap(),
             "a".repeat(64)
         );
     }
 
-    #[test]
-    fn api_mode_authenticates_metadata_but_keeps_public_downloads_anonymous() {
+    #[tokio::test]
+    async fn api_mode_authenticates_metadata_but_keeps_public_downloads_anonymous() {
         let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -1372,11 +1363,21 @@ mod tests {
                 (200, String::new(), archive),
             ],
         );
-        assert!(registry.version_info(&name, &version).is_ok());
+        assert!(
+            registry
+                .version_reader()
+                .read_version(&name, &version)
+                .await
+                .is_ok()
+        );
         let module = ModuleSource::from_version(name.clone(), version.clone()).unwrap();
-        assert_eq!(registry.source_archive_checksum(&module).unwrap(), checksum);
+        assert_eq!(
+            registry.source_archive_checksum(&module).await.unwrap(),
+            checksum
+        );
         registry
             .materialize_source_to(&module, &home.path().join("source"), &quiet_user_log())
+            .await
             .unwrap();
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 2);
@@ -1403,8 +1404,8 @@ mod tests {
         assert!(!registry.home.registry_dir().join("symbols").exists());
     }
 
-    #[test]
-    fn private_cache_reuses_one_login_and_checks_new_clients_on_cache_hits() {
+    #[tokio::test]
+    async fn private_cache_reuses_one_login_and_checks_new_clients_on_cache_hits() {
         let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -1429,10 +1430,18 @@ mod tests {
         let name: ModuleName = "alice/secret".into();
         let version = registry
             .query_latest_version(&name, &quiet_user_log())
+            .await
             .unwrap();
-        assert!(registry.version_info(&name, &version).is_ok());
+        assert!(
+            registry
+                .version_reader()
+                .read_version(&name, &version)
+                .await
+                .is_ok()
+        );
         registry
             .refresh_version_info(&name, &version, &quiet_user_log())
+            .await
             .unwrap();
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 2);
@@ -1449,14 +1458,21 @@ mod tests {
         let registry = registry.for_frozen_dependencies();
         let cached = registry
             .download_or_use_cache(&name, &version, &checksum, &quiet_user_log())
+            .await
             .unwrap();
         assert_eq!(std::io::read_to_string(cached).unwrap().as_bytes(), archive);
 
         let bob = http_test_registry(home.path(), &api).for_frozen_dependencies();
-        assert!(bob.version_info(&name, &version).is_err());
+        assert!(
+            bob.version_reader()
+                .read_version(&name, &version)
+                .await
+                .is_err()
+        );
         assert!(bob.cached_latest_version(&name).is_err());
         assert!(
             bob.download_or_use_cache(&name, &version, &checksum, &quiet_user_log())
+                .await
                 .is_err()
         );
         std::fs::remove_file(home.path().join("credentials.json")).unwrap();
@@ -1473,7 +1489,13 @@ mod tests {
         );
         save_test_login(home.path(), &api, "alice", "rotated-token");
         let alice = http_test_registry(home.path(), &api).for_frozen_dependencies();
-        assert!(alice.version_info(&name, &version).is_ok());
+        assert!(
+            alice
+                .version_reader()
+                .read_version(&name, &version)
+                .await
+                .is_ok()
+        );
         assert_eq!(
             alice.cached_latest_version(&name).unwrap(),
             Some(version.clone())
@@ -1481,18 +1503,20 @@ mod tests {
         assert!(
             alice
                 .download_or_use_cache(&name, &version, &checksum, &quiet_user_log())
+                .await
                 .is_ok()
         );
         std::fs::write(&archive_path, b"different content").unwrap();
         assert!(
             alice
                 .download_or_use_cache(&name, &version, &checksum, &quiet_user_log())
+                .await
                 .is_err()
         );
     }
 
-    #[test]
-    fn private_metadata_from_an_unbound_api_is_not_accepted_or_cached() {
+    #[tokio::test]
+    async fn private_metadata_from_an_unbound_api_is_not_accepted_or_cached() {
         let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -1517,7 +1541,13 @@ mod tests {
         let registry = http_test_registry(home.path(), &api);
         let name = "alice/secret".into();
         let version = Version::new(0, 1, 0);
-        assert!(registry.version_info(&name, &version).is_err());
+        assert!(
+            registry
+                .version_reader()
+                .read_version(&name, &version)
+                .await
+                .is_err()
+        );
         assert!(
             registry
                 .cached_version_info(&name, &version)
@@ -1531,8 +1561,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn latest_refresh_does_not_invalidate_exact_release_metadata() {
+    #[tokio::test]
+    async fn latest_refresh_does_not_invalidate_exact_release_metadata() {
         let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -1556,6 +1586,7 @@ mod tests {
         assert_eq!(
             registry
                 .query_latest_version(&name, &quiet_user_log())
+                .await
                 .unwrap(),
             Version::new(0, 1, 0)
         );
@@ -1566,22 +1597,41 @@ mod tests {
         assert_eq!(
             registry
                 .query_latest_version(&name, &quiet_user_log())
+                .await
                 .unwrap(),
             Version::new(0, 1, 1)
         );
-        assert!(registry.version_info(&name, &Version::new(0, 1, 0)).is_ok());
+        assert!(
+            registry
+                .version_reader()
+                .read_version(&name, &Version::new(0, 1, 0))
+                .await
+                .is_ok()
+        );
         assert_eq!(server.join().unwrap().len(), 2);
         let cached = http_test_registry(home.path(), &api).for_frozen_dependencies();
         assert_eq!(
             cached.cached_latest_version(&name).unwrap(),
             Some(Version::new(0, 1, 1))
         );
-        assert!(cached.version_info(&name, &Version::new(0, 1, 0)).is_ok());
-        assert!(cached.version_info(&name, &Version::new(0, 1, 2)).is_err());
+        assert!(
+            cached
+                .version_reader()
+                .read_version(&name, &Version::new(0, 1, 0))
+                .await
+                .is_ok()
+        );
+        assert!(
+            cached
+                .version_reader()
+                .read_version(&name, &Version::new(0, 1, 2))
+                .await
+                .is_err()
+        );
     }
 
-    #[test]
-    fn latest_queries_preserve_cached_immutable_release_content() {
+    #[tokio::test]
+    async fn latest_queries_preserve_cached_immutable_release_content() {
         for field in ["deps", "checksum", "visibility"] {
             let home = tempfile::tempdir().unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1606,9 +1656,14 @@ mod tests {
             let version = Version::new(0, 1, 0);
             let source = ModuleSource::from_version(name.clone(), version.clone()).unwrap();
             let registry = http_test_registry(home.path(), &api);
-            let expected = registry.version_info(&name, &version).unwrap();
+            let expected = registry
+                .version_reader()
+                .read_version(&name, &version)
+                .await
+                .unwrap();
             let error = registry
                 .query_latest_version(&name, &quiet_user_log())
+                .await
                 .unwrap_err();
             assert!(error.to_string().contains("immutable"), "{error:#}");
             assert!(registry.cached_latest_version(&name).unwrap().is_none());
@@ -1619,12 +1674,19 @@ mod tests {
                 http_test_registry(home.path(), &api).for_frozen_dependencies(),
             ] {
                 assert_eq!(
-                    serde_json::to_value(cached.version_info(&name, &version).unwrap().deps)
-                        .unwrap(),
+                    serde_json::to_value(
+                        cached
+                            .version_reader()
+                            .read_version(&name, &version)
+                            .await
+                            .unwrap()
+                            .deps
+                    )
+                    .unwrap(),
                     serde_json::to_value(&expected.deps).unwrap()
                 );
                 assert_eq!(
-                    cached.source_archive_checksum(&source).unwrap(),
+                    cached.source_archive_checksum(&source).await.unwrap(),
                     "b".repeat(64)
                 );
                 assert!(cached.cached_latest_version(&name).unwrap().is_none());
@@ -1633,8 +1695,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn latest_queries_can_update_cached_release_deprecation_status() {
+    #[tokio::test]
+    async fn latest_queries_can_update_cached_release_deprecation_status() {
         let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -1655,10 +1717,15 @@ mod tests {
         let name: ModuleName = "alice/public".into();
         let version = Version::new(0, 1, 0);
         let registry = http_test_registry(home.path(), &api);
-        let expected = registry.version_info(&name, &version).unwrap();
+        let expected = registry
+            .version_reader()
+            .read_version(&name, &version)
+            .await
+            .unwrap();
         assert_eq!(
             registry
                 .query_latest_version(&name, &quiet_user_log())
+                .await
                 .unwrap(),
             version.clone()
         );
@@ -1666,7 +1733,11 @@ mod tests {
             registry.for_frozen_dependencies(),
             http_test_registry(home.path(), &api).for_frozen_dependencies(),
         ] {
-            let release = cached.version_info(&name, &version).unwrap();
+            let release = cached
+                .version_reader()
+                .read_version(&name, &version)
+                .await
+                .unwrap();
             assert_eq!(
                 serde_json::to_value(release.deps).unwrap(),
                 serde_json::to_value(&expected.deps).unwrap()
@@ -1680,8 +1751,8 @@ mod tests {
         assert_eq!(server.join().unwrap().len(), 2);
     }
 
-    #[test]
-    fn cached_latest_read_does_not_suppress_online_latest_query() {
+    #[tokio::test]
+    async fn cached_latest_read_does_not_suppress_online_latest_query() {
         let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -1710,6 +1781,7 @@ mod tests {
         assert_eq!(
             previous
                 .query_latest_version(&name, &quiet_user_log())
+                .await
                 .unwrap(),
             Version::new(0, 1, 0)
         );
@@ -1722,6 +1794,7 @@ mod tests {
         assert_eq!(
             current
                 .query_latest_version(&name, &quiet_user_log())
+                .await
                 .unwrap(),
             Version::new(0, 2, 0)
         );
@@ -1729,6 +1802,7 @@ mod tests {
         assert_eq!(
             current
                 .query_latest_version(&name, &quiet_user_log())
+                .await
                 .unwrap(),
             Version::new(0, 3, 0)
         );
@@ -1738,6 +1812,7 @@ mod tests {
             current
                 .for_frozen_dependencies()
                 .query_latest_version(&name, &quiet_user_log())
+                .await
                 .is_err()
         );
         let frozen = http_test_registry(home.path(), &api).for_frozen_dependencies();
@@ -1747,8 +1822,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resolver_refresh_denial_does_not_reuse_a_previous_success() {
+    #[tokio::test]
+    async fn resolver_refresh_denial_does_not_reuse_a_previous_success() {
         let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -1768,10 +1843,12 @@ mod tests {
         let registry = http_test_registry(home.path(), &api);
         registry
             .query_latest_version(&name, &quiet_user_log())
+            .await
             .unwrap();
         let current = http_test_registry(home.path(), &api);
         let error = current
             .query_latest_version(&name, &quiet_user_log())
+            .await
             .unwrap_err();
         assert!(error.to_string().contains("not found or access denied"));
         assert!(!error.to_string().contains("PUBLIC"));
@@ -1780,8 +1857,8 @@ mod tests {
         assert!(offline.cached_latest_version(&name).is_ok());
     }
 
-    #[test]
-    fn resolver_rejects_invalid_authoritative_metadata_without_caching_it() {
+    #[tokio::test]
+    async fn resolver_rejects_invalid_authoritative_metadata_without_caching_it() {
         let mut responses = vec![
             resolver_response("alice/wrong", "PUBLIC", "0.1.0"),
             resolver_response("alice/secret", "UNKNOWN", "0.1.0"),
@@ -1809,17 +1886,24 @@ mod tests {
             assert!(
                 registry
                     .query_latest_version(&name, &quiet_user_log())
+                    .await
                     .is_err()
             );
             assert!(registry.cached_latest_version(&name).unwrap().is_none());
             let frozen = registry.for_frozen_dependencies();
-            assert!(frozen.version_info(&name, &Version::new(0, 1, 0)).is_err());
+            assert!(
+                frozen
+                    .version_reader()
+                    .read_version(&name, &Version::new(0, 1, 0))
+                    .await
+                    .is_err()
+            );
             server.join().unwrap();
         }
     }
 
-    #[test]
-    fn exact_refresh_bypasses_cache_and_updates_only_advisory_status() {
+    #[tokio::test]
+    async fn exact_refresh_bypasses_cache_and_updates_only_advisory_status() {
         let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -1844,7 +1928,14 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(!registry.version_info(&name, &version).unwrap().yanked);
+        assert!(
+            !registry
+                .version_reader()
+                .read_version(&name, &version)
+                .await
+                .unwrap()
+                .yanked
+        );
         assert!(
             !registry
                 .cached_version_info(&name, &version)
@@ -1856,6 +1947,7 @@ mod tests {
             assert!(
                 registry
                     .refresh_version_info(&name, &version, &quiet_user_log())
+                    .await
                     .unwrap()
                     .unwrap()
                     .yanked
@@ -1863,10 +1955,18 @@ mod tests {
         }
         assert!(registry.cached_latest_version(&name).unwrap().is_none());
         let fresh = http_test_registry(home.path(), &api).for_frozen_dependencies();
-        assert!(fresh.version_info(&name, &version).unwrap().yanked);
+        assert!(
+            fresh
+                .version_reader()
+                .read_version(&name, &version)
+                .await
+                .unwrap()
+                .yanked
+        );
         assert!(
             fresh
                 .refresh_version_info(&name, &version, &quiet_user_log())
+                .await
                 .is_err()
         );
         let requests = server.join().unwrap();
@@ -1878,7 +1978,6 @@ mod tests {
 
     #[test]
     fn stalled_async_metadata_response_times_out() {
-        use crate::registry::VersionReader;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let home = tempfile::tempdir().unwrap();
@@ -1930,8 +2029,8 @@ mod tests {
         });
     }
 
-    #[test]
-    fn only_unavailable_http_responses_allow_explicit_cached_fallback() {
+    #[tokio::test]
+    async fn only_unavailable_http_responses_allow_explicit_cached_fallback() {
         for (status, body, unavailable) in [
             (503, "{}", true),
             (429, "{}", true),
@@ -1962,9 +2061,11 @@ mod tests {
             let registry = http_test_registry(home.path(), &api);
             registry
                 .query_latest_version(&name, &quiet_user_log())
+                .await
                 .unwrap();
             let error = registry
                 .query_latest_version(&name, &quiet_user_log())
+                .await
                 .unwrap_err();
             assert_eq!(
                 error.is::<crate::registry::RegistryUnavailable>(),
@@ -1973,6 +2074,7 @@ mod tests {
             );
             let error = registry
                 .refresh_version_info(&name, &version, &quiet_user_log())
+                .await
                 .unwrap_err();
             assert_eq!(
                 error.is::<crate::registry::RegistryUnavailable>(),
@@ -2176,8 +2278,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn credentials_are_not_attached_to_archive_or_asset_download_clients() {
+    #[tokio::test]
+    async fn credentials_are_not_attached_to_archive_or_asset_download_clients() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -2191,20 +2293,16 @@ mod tests {
         .unwrap();
         let registry = api_test_registry(sandbox.path(), &api);
         let server = api_test_server(listener, vec![(200, String::new(), "artifact".to_owned())]);
-        tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .enable_time()
-            .build()
-            .unwrap()
-            .block_on(download_registry_asset(
-                &download::client_with_retry().unwrap(),
-                &format!(
-                    "{}/prebuild/alice/tools@0.1.0/main.wasm",
-                    registry.endpoints.download
-                ),
-                &quiet_user_log(),
-            ))
-            .unwrap();
+        download_registry_asset(
+            &download::client_with_retry().unwrap(),
+            &format!(
+                "{}/prebuild/alice/tools@0.1.0/main.wasm",
+                registry.endpoints.download
+            ),
+            &quiet_user_log(),
+        )
+        .await
+        .unwrap();
         assert!(
             !server.join().unwrap()[0]
                 .to_ascii_lowercase()
@@ -2232,6 +2330,7 @@ mod tests {
                 &sandbox.path().join("downloaded-source"),
                 &quiet_user_log(),
             )
+            .await
             .unwrap();
         assert!(
             !server.join().unwrap()[0]
@@ -2928,8 +3027,8 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn registry_download_returns_error_when_system_proxy_service_is_unavailable() {
+    #[tokio::test]
+    async fn registry_download_returns_error_when_system_proxy_service_is_unavailable() {
         const CHILD_PROCESS: &str = "MOON_TEST_SYSTEM_PROXY_UNAVAILABLE_CHILD";
 
         if std::env::var_os(CHILD_PROCESS).is_some() {
@@ -2947,6 +3046,7 @@ mod tests {
                     &sandbox.path().join("source"),
                     &quiet_user_log(),
                 )
+                .await
                 .unwrap_err();
             return;
         }
@@ -3066,8 +3166,8 @@ mod tests {
         archive.finish().unwrap().into_inner()
     }
 
-    #[test]
-    fn acquire_source_to_reuses_and_extracts_a_verified_cached_zip() {
+    #[tokio::test]
+    async fn acquire_source_to_reuses_and_extracts_a_verified_cached_zip() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let (registry, name, version) = test_registry(&sandbox);
         let archive = test_archive();
@@ -3084,6 +3184,7 @@ mod tests {
                 &destination,
                 &quiet_user_log(),
             )
+            .await
             .unwrap();
 
         assert_eq!(
@@ -3092,8 +3193,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn verified_cached_archive_does_not_wait_for_download_lock() {
+    #[tokio::test]
+    async fn verified_cached_archive_does_not_wait_for_download_lock() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let (registry, name, version) = test_registry(&sandbox);
         let archive = test_archive();
@@ -3107,22 +3208,18 @@ mod tests {
         let version_lock = lock_file(&archive_path, &quiet_user_log()).unwrap();
 
         let destination = sandbox.path().join("source");
-        let (result_sender, result_receiver) = std::sync::mpsc::channel();
-        let client = std::thread::spawn(move || {
-            result_sender
-                .send(registry.acquire_source_to(
-                    &ModuleSource::from_version(name.clone(), version.clone()).unwrap(),
-                    &checksum,
-                    &destination,
-                    &quiet_user_log(),
-                ))
-                .unwrap();
-        });
-
-        let result = result_receiver.recv_timeout(Duration::from_secs(5));
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            registry.acquire_source_to(
+                &ModuleSource::from_version(name, version).unwrap(),
+                &checksum,
+                &destination,
+                &quiet_user_log(),
+            ),
+        )
+        .await;
         drop(version_lock);
         drop(module_lock);
-        client.join().unwrap();
         result
             .expect("verified cache hits should not wait for the download lock")
             .unwrap();
@@ -3199,12 +3296,15 @@ mod tests {
                         &quiet_user_log(),
                     );
                     barrier.wait();
-                    registry.acquire_source_to(
-                        &ModuleSource::from_version(name.clone(), version.clone()).unwrap(),
-                        &checksum,
-                        &destination,
-                        &quiet_user_log(),
-                    )?;
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?
+                        .block_on(registry.acquire_source_to(
+                            &ModuleSource::from_version(name.clone(), version.clone()).unwrap(),
+                            &checksum,
+                            &destination,
+                            &quiet_user_log(),
+                        ))?;
                     anyhow::ensure!(
                         std::fs::read_to_string(destination.join("moon.mod"))?
                             == "name = \"test/module\"\nversion = \"1.2.3\"\n"
@@ -3254,8 +3354,8 @@ mod tests {
         assert_eq!(std::fs::read_dir(sandbox.path()).unwrap().count(), 0);
     }
 
-    #[test]
-    fn source_downloads_overlap_and_duplicate_requests_share_the_archive() {
+    #[tokio::test]
+    async fn source_downloads_overlap_and_duplicate_requests_share_the_archive() {
         use std::io::BufRead;
 
         let sandbox = tempfile::tempdir().unwrap();
@@ -3323,6 +3423,7 @@ mod tests {
             .collect::<Vec<_>>();
         let archives = registry
             .download_archives(&sources, &quiet_user_log())
+            .await
             .unwrap();
         server.join().unwrap();
         assert_eq!(archives.len(), sources.len());
@@ -3336,8 +3437,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn acquire_source_to_reports_cached_archive_io_errors() {
+    #[tokio::test]
+    async fn acquire_source_to_reports_cached_archive_io_errors() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let (registry, name, version) = test_registry(&sandbox);
         let archive_path = registry.home.registry_source_archive_path(&name, &version);
@@ -3351,6 +3452,7 @@ mod tests {
                 &destination,
                 &quiet_user_log(),
             )
+            .await
             .unwrap_err();
 
         assert!(
@@ -3392,14 +3494,16 @@ mod tests {
         assert!(error.is::<std::io::Error>(), "{error:#}");
     }
 
-    #[test]
-    fn registry_queries_distinguish_missing_modules_from_invalid_metadata() {
+    #[tokio::test]
+    async fn registry_queries_distinguish_missing_modules_from_invalid_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let registry = api_test_registry(dir.path(), "https://registry.example.test");
         let module: ModuleName = "test/module".into();
         assert_eq!(registry.cached_latest_version(&module).unwrap(), None);
         let error = registry
-            .version_info(&module, &Version::new(1, 0, 0))
+            .version_reader()
+            .read_version(&module, &Version::new(1, 0, 0))
+            .await
             .unwrap_err();
         assert!(error.is::<crate::registry::RegistryModuleNotFound>());
 
@@ -3525,6 +3629,7 @@ mod tests {
             assert!(
                 registry
                     .refresh_version_info(&module, &Version::new(1, 2, 3), &user_log)
+                    .await
                     .unwrap()
                     .is_some()
             );
@@ -3573,6 +3678,7 @@ mod tests {
             assert_eq!(
                 registry
                     .query_latest_version(&module, &quiet_user_log())
+                    .await
                     .unwrap(),
                 Version::new(1, 2, 4)
             );
@@ -3582,11 +3688,12 @@ mod tests {
             );
             let source = ModuleSource::from_version(module.clone(), Version::new(1, 2, 4)).unwrap();
             assert_eq!(
-                registry.source_archive_checksum(&source).unwrap(),
+                registry.source_archive_checksum(&source).await.unwrap(),
                 "b".repeat(64)
             );
             let error = registry
                 .query_latest_version(&"alice/missing".into(), &quiet_user_log())
+                .await
                 .unwrap_err();
             assert!(error.is::<crate::registry::RegistryModuleNotFound>());
         }
@@ -3595,6 +3702,7 @@ mod tests {
         for registry in &registries {
             let error = registry
                 .query_latest_version(&module, &quiet_user_log())
+                .await
                 .unwrap_err();
             assert_eq!(error.to_string(), "Failed to update registry index");
             assert_eq!(
@@ -3615,8 +3723,8 @@ mod tests {
         assert!(error.is::<std::io::Error>());
     }
 
-    #[test]
-    fn registry_queries_accept_single_rule_object_from_index_jsonl() {
+    #[tokio::test]
+    async fn registry_queries_accept_single_rule_object_from_index_jsonl() {
         let home = MoonHomeLayout::new(temp_index_dir());
         let module: ModuleName = "bobzhang/openseek".into();
         let index_file = home.registry_index_file(&module);
@@ -3640,9 +3748,18 @@ mod tests {
             &quiet_user_log(),
         );
         let version = Version::parse("0.2.1").unwrap();
-        assert!(registry.version_info(&module, &version).is_ok());
+        assert!(
+            registry
+                .version_reader()
+                .read_version(&module, &version)
+                .await
+                .is_ok()
+        );
         let source = ModuleSource::from_version(module, version).unwrap();
-        assert_eq!(registry.source_archive_checksum(&source).unwrap(), "abc123");
+        assert_eq!(
+            registry.source_archive_checksum(&source).await.unwrap(),
+            "abc123"
+        );
 
         let _ = std::fs::remove_dir_all(home.root());
     }

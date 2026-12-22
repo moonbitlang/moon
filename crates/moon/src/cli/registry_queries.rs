@@ -28,7 +28,7 @@ use semver::Version;
 /// Select a module under the command's metadata-query policy. When remote queries
 /// are allowed, unversioned requests query current latest, with a warned fallback
 /// if unavailable. Disabling remote queries requires a cached latest answer.
-pub(super) fn resolve_module(
+pub(super) async fn resolve_module(
     registry: &RegistryClient,
     request: ModuleRequest,
     allow_remote: bool,
@@ -39,7 +39,7 @@ pub(super) fn resolve_module(
             if allow_remote {
                 let name = module.name();
                 let version = module.version();
-                match registry.refresh_version_info(name, version, user_log) {
+                match registry.refresh_version_info(name, version, user_log).await {
                     Ok(Some(_)) => {}
                     Ok(None) => anyhow::bail!("Module `{name}` has no version {version}"),
                     Err(error) if error.is::<RegistryUnavailable>() => {
@@ -57,7 +57,7 @@ pub(super) fn resolve_module(
         }
         ModuleRequest::Unversioned(name) => {
             let version = if allow_remote {
-                query_latest_with_cached_fallback(registry, &name, user_log)?
+                query_latest_with_cached_fallback(registry, &name, user_log).await?
             } else {
                 registry
                     .cached_latest_version(&name)?
@@ -71,12 +71,12 @@ pub(super) fn resolve_module(
 /// These commands prefer current latest, but permit a known cached version
 /// when the registry is unavailable. An authoritative result, including
 /// absence or invalid metadata, must never be replaced with stale local data.
-fn query_latest_with_cached_fallback(
+async fn query_latest_with_cached_fallback(
     registry: &impl Registry,
     name: &ModuleName,
     user_log: &UserLog,
 ) -> anyhow::Result<Version> {
-    match registry.query_latest_version(name, user_log) {
+    match registry.query_latest_version(name, user_log).await {
         Ok(version) => Ok(version),
         Err(error) if error.is::<RegistryUnavailable>() => {
             let Some(version) = registry.cached_latest_version(name)? else {
@@ -123,19 +123,11 @@ mod tests {
             NoVersionReads
         }
 
-        fn version_info(
-            &self,
-            _name: &ModuleName,
-            _version: &Version,
-        ) -> anyhow::Result<RegistryVersionInfo> {
-            panic!("latest selection must not query an exact release")
-        }
-
         fn cached_latest_version(&self, _name: &ModuleName) -> anyhow::Result<Option<Version>> {
             (self.cached)()
         }
 
-        fn query_latest_version(
+        async fn query_latest_version(
             &self,
             _name: &ModuleName,
             _user_log: &UserLog,
@@ -144,8 +136,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn current_answer_does_not_read_cached_latest() {
+    #[tokio::test]
+    async fn current_answer_does_not_read_cached_latest() {
         let queries = Cell::new(0);
         let registry = TestRegistry {
             query: || {
@@ -156,22 +148,26 @@ mod tests {
         };
         let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
         assert_eq!(
-            query_latest_with_cached_fallback(&registry, &"test/tool".into(), &user_log).unwrap(),
+            query_latest_with_cached_fallback(&registry, &"test/tool".into(), &user_log)
+                .await
+                .unwrap(),
             Version::new(0, 2, 0)
         );
         assert_eq!(queries.get(), 1);
         assert!(capture.take().is_empty());
     }
 
-    #[test]
-    fn unavailable_registry_warns_before_using_cached_latest() {
+    #[tokio::test]
+    async fn unavailable_registry_warns_before_using_cached_latest() {
         let registry = TestRegistry {
             query: || Err(RegistryUnavailable(anyhow::anyhow!("offline")).into()),
             cached: || Ok(Some(Version::new(0, 1, 0))),
         };
         let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
         assert_eq!(
-            query_latest_with_cached_fallback(&registry, &"test/tool".into(), &user_log).unwrap(),
+            query_latest_with_cached_fallback(&registry, &"test/tool".into(), &user_log)
+                .await
+                .unwrap(),
             Version::new(0, 1, 0)
         );
         let entries = capture.take();
@@ -186,22 +182,23 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cache_miss_preserves_remote_failure() {
+    #[tokio::test]
+    async fn cache_miss_preserves_remote_failure() {
         let registry = TestRegistry {
             query: || Err(RegistryUnavailable(anyhow::anyhow!("offline")).into()),
             cached: || Ok(None),
         };
         let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
         let error = query_latest_with_cached_fallback(&registry, &"test/tool".into(), &user_log)
+            .await
             .unwrap_err();
         assert!(error.is::<RegistryUnavailable>());
         assert_eq!(error.to_string(), "offline");
         assert!(capture.take().is_empty());
     }
 
-    #[test]
-    fn authoritative_failure_does_not_fall_back_to_cached_latest() {
+    #[tokio::test]
+    async fn authoritative_failure_does_not_fall_back_to_cached_latest() {
         for error in [
             anyhow::Error::new(RegistryModuleNotFound("test/tool".into())),
             anyhow::anyhow!("invalid metadata"),
@@ -214,20 +211,22 @@ mod tests {
             let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
             assert!(
                 query_latest_with_cached_fallback(&registry, &"test/tool".into(), &user_log)
+                    .await
                     .is_err()
             );
             assert!(capture.take().is_empty());
         }
     }
 
-    #[test]
-    fn unreadable_cache_is_not_treated_as_a_miss() {
+    #[tokio::test]
+    async fn unreadable_cache_is_not_treated_as_a_miss() {
         let registry = TestRegistry {
             query: || Err(RegistryUnavailable(anyhow::anyhow!("offline")).into()),
             cached: || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into()),
         };
         let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
         let error = query_latest_with_cached_fallback(&registry, &"test/tool".into(), &user_log)
+            .await
             .unwrap_err();
         assert!(error.is::<std::io::Error>());
         assert!(capture.take().is_empty());

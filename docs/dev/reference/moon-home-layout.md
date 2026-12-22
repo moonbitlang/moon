@@ -225,9 +225,10 @@ separate:
   commands and verified downloads. `Registry` exposes exact-version and latest
   queries without requiring a complete version history. `registry::git::GitIndex`
   owns JSONL compatibility and the parsed index cache. Its internal `git::sync`
-  module owns Git commands and synchronization state;
-  `registry::http::HttpMetadata` owns HTTP queries and response validation. Its
-  internal `MetadataCache` owns disk layout, memory reuse, atomic writes and
+  module owns Git commands and synchronization state.
+  `HttpVersionReader` performs asynchronous release queries for one operation.
+  `registry::http::HttpMetadata` shares credentials and validates responses.
+  Its internal `MetadataCache` owns disk layout, memory reuse, atomic writes and
   immutable-content checks. Memory entries use module/version keys within one
   API namespace; filesystem hashes are only computed for disk access.
   Cached latest reads and current latest queries are
