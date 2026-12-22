@@ -21,12 +21,19 @@ use std::{
     fs::File,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::Context;
 use serde::{Deserialize, Deserializer};
 
-use crate::{constants::MOON_WORK, moon_pkg};
+use crate::{
+    constants::MOON_WORK,
+    diagnostic::INVALID_MOON_MOD_CONFIG,
+    manifest::{ManifestFieldError, ManifestFieldLabel},
+    moon_pkg::{self, Declaration, Expr, Located},
+    source::{SourceText, Span},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +44,21 @@ pub struct MoonWork {
 
 impl MoonWork {
     pub fn read(path: &Path) -> anyhow::Result<Self> {
+        let (_, members) = WorkspaceSource::read(path)?;
+        Ok(Self {
+            use_paths: members.into_iter().map(|member| member.inner).collect(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WorkspaceSource {
+    pub(crate) path: PathBuf,
+    text: Arc<SourceText>,
+}
+
+impl WorkspaceSource {
+    pub(crate) fn read(path: &Path) -> anyhow::Result<(Self, Vec<Located<PathBuf>>)> {
         if path.file_name().and_then(|name| name.to_str()) != Some(MOON_WORK) {
             anyhow::bail!(
                 "expected workspace file to be `{}`, got `{}`",
@@ -47,8 +69,93 @@ impl MoonWork {
 
         let content = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read workspace file `{}`", path.display()))?;
-        parse_workspace_dsl(&content)
-            .with_context(|| format!("failed to parse workspace file `{}`", path.display()))
+        let source = Self {
+            path: path.to_owned(),
+            text: SourceText::shared(content),
+        };
+        let members = source
+            .parse()
+            .with_context(|| format!("failed to parse workspace file `{}`", path.display()))?;
+        Ok((source, members))
+    }
+
+    pub(crate) fn error(
+        &self,
+        message: String,
+        declarations: Vec<(ManifestFieldLabel, Span)>,
+    ) -> ManifestFieldError {
+        ManifestFieldError {
+            error_code: INVALID_MOON_MOD_CONFIG,
+            path: self.path.clone(),
+            source_text: Some(Arc::clone(&self.text)),
+            message,
+            declarations,
+        }
+    }
+
+    fn parse(&self) -> Result<Vec<Located<PathBuf>>, ManifestFieldError> {
+        use ManifestFieldLabel::{Key, Syntax, Value};
+
+        let input = self.text.as_str();
+        let tokens = moon_pkg::tokenize(input, 0)
+            .map_err(|err| self.error(err.kind.to_string(), vec![(Syntax, err.span)]))?;
+        let declarations = moon_pkg::parse_tokens(input, tokens)
+            .map_err(|err| self.error(err.to_string(), vec![(Syntax, err.span().clone())]))?;
+
+        // Decode the single workspace field directly so each path keeps its own span.
+        let mut members = None;
+        for decl in declarations {
+            let (key, value) = match decl.inner {
+                Declaration::Assign { key, value } => (key, Some(value)),
+                Declaration::Call { key, .. } => (key, None),
+                Declaration::Import { keyword, .. } => {
+                    (Located::new("import".into(), keyword), None)
+                }
+            };
+            if key.inner != "members" {
+                return Err(self.error(
+                    format!("unknown field `{}`, expected `members`", key.inner),
+                    vec![(Key(key.inner), key.span)],
+                ));
+            }
+            if let Some((first, _)) = members.replace((key.span.clone(), value)) {
+                return Err(self.error(
+                    "duplicate field `members` in moon.work".into(),
+                    vec![
+                        (Key("members".into()), key.span),
+                        (Key("members".into()), first),
+                    ],
+                ));
+            }
+        }
+
+        let Some((key, value)) = members else {
+            let eof = input.len();
+            return Err(self.error(
+                "missing field `members` in moon.work".into(),
+                vec![(Syntax, Span { bytes: eof..eof })],
+            ));
+        };
+        let Some(Located {
+            inner: Expr::Array(paths),
+            ..
+        }) = value
+        else {
+            return Err(self.error(
+                "`members` must be an array of paths".into(),
+                vec![(Value("members".into()), value.map_or(key, |v| v.span))],
+            ));
+        };
+        paths
+            .into_iter()
+            .map(|item| match item.inner {
+                Expr::String(path) => Ok(Located::new(PathBuf::from(path), item.span)),
+                _ => Err(self.error(
+                    "workspace member must be a string".into(),
+                    vec![(Value("members".into()), item.span)],
+                )),
+            })
+            .collect()
     }
 }
 
@@ -111,19 +218,6 @@ pub fn canonical_workspace_module_dirs(
     Ok(deduped.into_iter().collect())
 }
 
-fn parse_workspace_dsl(content: &str) -> anyhow::Result<MoonWork> {
-    let dsl = moon_pkg::parse(content)?;
-    let mut json = serde_json_lenient::Map::new();
-    for (key, value) in dsl.iter() {
-        if json.insert(key.to_string(), value.clone()).is_some() {
-            anyhow::bail!("Duplicate key '{}' found in moon.work.", key);
-        }
-    }
-    let json = serde_json_lenient::Value::Object(json);
-    let workspace: MoonWork = serde_json_lenient::from_value(json)?;
-    Ok(workspace)
-}
-
 pub fn format_workspace_dsl(work: &MoonWork) -> anyhow::Result<String> {
     let mut out = String::new();
 
@@ -156,6 +250,14 @@ fn write_text_with_trailing_newline(writer: &mut impl Write, content: &str) -> a
 mod tests {
     use super::*;
 
+    fn parse_workspace_dsl(content: &str) -> Result<Vec<Located<PathBuf>>, ManifestFieldError> {
+        WorkspaceSource {
+            path: MOON_WORK.into(),
+            text: SourceText::shared(content),
+        }
+        .parse()
+    }
+
     #[test]
     fn parse_workspace_dsl_rejects_conditional_imports() {
         assert!(
@@ -179,7 +281,10 @@ import { "example/dep@1.2.3" }
         .unwrap();
 
         assert_eq!(
-            parsed.use_paths,
+            parsed
+                .into_iter()
+                .map(|member| member.inner)
+                .collect::<Vec<_>>(),
             vec![PathBuf::from("./app"), PathBuf::from("./shared")]
         );
     }
@@ -188,7 +293,7 @@ import { "example/dep@1.2.3" }
     fn parse_workspace_dsl_with_empty_members() {
         let parsed = parse_workspace_dsl("members = []").unwrap();
 
-        assert!(parsed.use_paths.is_empty());
+        assert!(parsed.is_empty());
     }
 
     #[test]

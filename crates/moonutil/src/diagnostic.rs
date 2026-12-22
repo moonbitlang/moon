@@ -25,6 +25,8 @@ pub const DEPRECATED_SYNTAX: u32 = 27;
 pub const UNUSED_PACKAGE: u32 = 29;
 /// `invalid_moon_pkg_config` in the compiler's diagnostic catalog.
 pub const INVALID_MOON_PKG_CONFIG: u32 = 4192;
+/// Module and workspace configuration errors.
+pub const INVALID_MOON_MOD_CONFIG: u32 = 4212;
 
 #[derive(Debug)]
 pub struct ManifestWarning {

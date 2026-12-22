@@ -379,6 +379,75 @@ fn test_empty_workspace_fmt_formats_workspace_manifest() {
     );
 }
 
+fn assert_workspace_error(
+    dir: &TestDir,
+    source: &str,
+    message: &str,
+    loc: &str,
+    related: Option<&str>,
+) {
+    let path = dir.join("moon.work");
+    write_file(&path, source);
+    let output = moon_cmd(dir)
+        .args(["check", "--json", "--quiet"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["messages"], serde_json::json!([]), "{source}");
+    assert_eq!(report["summary"]["diagnostic_errors"], 1);
+    let [error] = report["diagnostics"].as_array().unwrap().as_slice() else {
+        panic!("expected one workspace diagnostic: {report}");
+    };
+    assert_eq!(error["level"], "error");
+    assert_eq!(error["error_code"], 4212);
+    assert_eq!(error["message"], message, "{source}");
+    assert_eq!(error["loc"], loc, "{source}");
+    assert_eq!(error["children"][0]["loc"].as_str(), related, "{source}");
+    assert_eq!(
+        dunce::simplified(Path::new(error["path"].as_str().unwrap())),
+        dunce::canonicalize(path).unwrap()
+    );
+}
+
+#[test]
+fn workspace_manifest_errors_point_to_the_declaration() {
+    let dir = TestDir::new_empty();
+    for (source, message, loc) in [
+        (
+            "members = [\"猫/\\q\"]",
+            "cannot decode string escape",
+            "1:15-1:17",
+        ),
+        ("members = [\r\n", "unexpected token <EOF>", "2:1-2:1"),
+        ("", "missing field `members` in moon.work", "1:1-1:1"),
+        (
+            "unknown = true\nmembers = []",
+            "unknown field `unknown`, expected `members`",
+            "1:1-1:8",
+        ),
+        (
+            "members = \"x\"",
+            "`members` must be an array of paths",
+            "1:11-1:14",
+        ),
+        (
+            "members = [\"猫\", 42]",
+            "workspace member must be a string",
+            "1:17-1:19",
+        ),
+    ] {
+        assert_workspace_error(&dir, source, message, loc, None);
+    }
+    assert_workspace_error(
+        &dir,
+        "members = []\nmembers = []",
+        "duplicate field `members` in moon.work",
+        "2:1-2:8",
+        Some("1:1-1:8"),
+    );
+}
+
 #[test]
 fn test_workspace_rejects_removed_preferred_target() {
     let dir = TestDir::new("workspace_basic.in");
@@ -393,13 +462,16 @@ preferred_target = "wasm-gc"
     moon_cmd(&dir)
         .args(["build", "--dry-run"])
         .assert()
-        .failure()
+        .code(1)
         .stdout_eq("")
         .stderr_eq(snapbox::str![[r#"
-Error: failed to parse workspace file `[..]/moon.work`
-
-Caused by:
-    unknown field `preferred_target`, expected `members`
+[E4212] Error: unknown field `preferred_target`, expected `members`
+   ╭─[ [..]/moon.work:2:1 ]
+   │
+ 2 │ preferred_target = "wasm-gc"
+   │ ────────┬───────[..]
+   │         ╰───────── `preferred_target` declared here
+───╯
 
 "#]]);
 }
