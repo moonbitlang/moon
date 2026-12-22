@@ -111,8 +111,8 @@ shared grammar; the host adds its own prefix only when starting preparation.
 An input whose extension is `.mbtx` is treated as a persistent standalone
 script path. Moonx reuses the same synthesized-package dependency resolution,
 build planning, and incremental target directory as a standalone linear-memory
-Wasm build through `moon run`. Imports declared by `.mbtx` front matter or the
-legacy prelude are resolved and built before the synthesized script package.
+Wasm build through `moon run`. Moon resolves and builds imports declared in
+`.mbtx` front matter before the synthesized script package.
 Prelude is available implicitly, as in an ordinary package. Other packages
 require explicit imports; an absent or empty import block imports no additional
 packages.
@@ -146,15 +146,13 @@ fn main {
 ```
 
 Moon's header parser accepts an optional shebang, such as `#!/usr/bin/env moonx`,
-on the first line before front matter or a legacy import prelude. It also
+on the first line before front matter. It also
 accepts a leading UTF-8 BOM and blank lines after the shebang. Without a
 shebang, front matter starts at the beginning of the file, optionally after a
 BOM and whitespace. The closing delimiter is required; its hyphen count need
 not match the opening delimiter. Imports support versioned paths, named aliases, and `@_` for initialization.
 The `*` import-all syntax is deprecated. Multiple import blocks are
-combined in source order. The old `import { ... }` prelude outside front matter
-remains supported, including after a permission header; these imports follow
-any front matter imports. Conditional and test-only imports remain unsupported.
+combined in source order. Conditional and test-only imports remain unsupported.
 As in `moon.pkg`, `warnings` takes a string. An empty string uses the defaults.
 Unknown declarations and repeated `warnings` or `permission` declarations are errors.
 Embedded policies use `permission(...)` in front matter. The former
