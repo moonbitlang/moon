@@ -16,6 +16,8 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+mod github_archive;
+
 use crate::cli::UniversalFlags;
 use crate::cli::diagnostic::ManifestDiagnostics;
 use anyhow::{Context, bail};
@@ -417,10 +419,8 @@ pub(super) fn install_from_github_archive(
     let user_log = output.user_log();
     user_log.info(format!("Downloading `{archive_url}`..."));
     let temporary = tempfile::tempdir().context("Failed to create temporary directory")?;
-    let repository_dir = super::runtime::run_http(download_github_archive(
-        archive_url,
-        temporary.path().to_owned(),
-    ))?;
+    let repository_dir =
+        super::runtime::run_http(download_github_archive(archive_url, &temporary))?;
     install_from_repository(
         cli,
         &repository_dir,
@@ -434,7 +434,7 @@ pub(super) fn install_from_github_archive(
 
 async fn download_github_archive(
     archive_url: &url::Url,
-    destination: PathBuf,
+    destination: &tempfile::TempDir,
 ) -> anyhow::Result<PathBuf> {
     let client = reqwest::Client::builder()
         .user_agent(format!("moon/{}", env!("CARGO_PKG_VERSION")))
@@ -442,7 +442,7 @@ async fn download_github_archive(
         .timeout(std::time::Duration::from_secs(300))
         .build()
         .context("Failed to create GitHub archive HTTP client")?;
-    let response = client
+    let mut response = client
         .get(archive_url.clone())
         .send()
         .await
@@ -450,45 +450,17 @@ async fn download_github_archive(
         .context(
             "Failed to download GitHub source archive; only public repositories are supported",
         )?;
-    unpack_github_response(response, destination).await
-}
-
-async fn unpack_github_response(
-    response: reqwest::Response,
-    destination: PathBuf,
-) -> anyhow::Result<PathBuf> {
-    use http_body_util::BodyExt;
-    use tokio_util::io::{StreamReader, SyncIoBridge};
-
-    // Let the synchronous tar reader pull data as needed. It must run off
-    // the runtime thread so Tokio can keep driving the HTTP connection.
-    let stream = reqwest::Body::from(response)
-        .map_err(std::io::Error::other)
-        .into_data_stream();
-    let archive = SyncIoBridge::new(StreamReader::new(stream));
-    tokio::task::spawn_blocking(move || unpack_github_archive(archive, &destination)).await?
-}
-
-fn unpack_github_archive(
-    archive: impl std::io::Read,
-    destination: &Path,
-) -> anyhow::Result<PathBuf> {
-    // Let the archive library enforce extraction containment and preserve file
-    // modes and symlinks. GitHub's export-ignore/export-subst choices are retained.
-    tar::Archive::new(flate2::read::GzDecoder::new(archive))
-        .unpack(destination)
-        .context("Failed to extract GitHub source archive")?;
-    let entries = std::fs::read_dir(destination)?.collect::<Result<Vec<_>, _>>()?;
-    // GitHub wraps the snapshot in one directory, whose name can change after a
-    // repository rename. Do not reconstruct that name from the pasted URL.
-    let [root] = entries.as_slice() else {
-        bail!("GitHub source archive must contain exactly one repository directory");
-    };
-    anyhow::ensure!(
-        root.file_type()?.is_dir(),
-        "GitHub source archive root must be a directory"
-    );
-    Ok(root.path())
+    github_archive::extract(
+        async || {
+            response
+                .chunk()
+                .await
+                .context("Failed to download GitHub source archive")
+        },
+        destination,
+    )
+    .await
+    .context("Failed to extract GitHub source archive")
 }
 
 fn install_from_repository(
@@ -1004,156 +976,6 @@ mod tests {
                 "https://{authority}/owner/repo/tree/0123456789abcdef0123456789abcdef01234567/cmd/tool"
             )).is_err());
         }
-    }
-
-    #[tokio::test]
-    async fn github_archive_extracts_before_the_response_finishes() {
-        use hyper::body::{Body, Bytes, Frame};
-        use std::{pin::Pin, task::Poll};
-
-        // Requesting the second frame must find the first file already on disk.
-        // This checks streaming without a server, sleeps or timing assumptions.
-        struct SplitArchive {
-            first: Option<Bytes>,
-            rest: Option<Bytes>,
-            first_file: PathBuf,
-        }
-
-        impl Body for SplitArchive {
-            type Data = Bytes;
-            type Error = std::io::Error;
-
-            fn poll_frame(
-                mut self: Pin<&mut Self>,
-                _: &mut std::task::Context<'_>,
-            ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
-                if let Some(first) = self.first.take() {
-                    return Poll::Ready(Some(Ok(Frame::data(first))));
-                }
-                Poll::Ready(self.rest.take().map(|rest| {
-                    assert_eq!(
-                        std::fs::read(&self.first_file)
-                            .expect("first file must already be unpacked"),
-                        b"first"
-                    );
-                    Ok(Frame::data(rest))
-                }))
-            }
-        }
-
-        // Split in the middle of a large, uncompressed second entry so the
-        // gzip decoder can read ahead without needing the rest of the body.
-        let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
-        let mut archive = tar::Builder::new(gzip);
-        let second = vec![42; 128 * 1024];
-        for (path, data) in [
-            ("repo/first", b"first".as_slice()),
-            ("repo/second", &second),
-        ] {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(data.len() as u64);
-            header.set_mode(0o644);
-            archive.append_data(&mut header, path, data).unwrap();
-        }
-        let mut bytes = Bytes::from(archive.into_inner().unwrap().finish().unwrap());
-        let destination = tempfile::tempdir().unwrap();
-        let response = http::Response::new(reqwest::Body::wrap(SplitArchive {
-            first: Some(bytes.split_to(bytes.len() / 2)),
-            rest: Some(bytes),
-            first_file: destination.path().join("repo/first"),
-        }));
-        let root = unpack_github_response(response.into(), destination.path().to_owned())
-            .await
-            .unwrap();
-        assert_eq!(std::fs::read(root.join("second")).unwrap(), second);
-    }
-
-    #[test]
-    fn github_archive_rejects_invalid_layout() {
-        for paths in [vec![], vec!["file"], vec!["one/file", "two/file"]] {
-            let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-            let mut archive = tar::Builder::new(gzip);
-            for path in paths {
-                let mut header = tar::Header::new_gnu();
-                header.set_size(0);
-                header.set_mode(0o644);
-                header.set_cksum();
-                archive
-                    .append_data(&mut header, path, std::io::empty())
-                    .unwrap();
-            }
-            let archive = archive.into_inner().unwrap().finish().unwrap();
-            let destination = tempfile::tempdir().unwrap();
-            assert!(unpack_github_archive(archive.as_slice(), destination.path()).is_err());
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn github_archive_preserves_executables_and_symlinks() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        let mut archive = tar::Builder::new(gzip);
-        let mut file = tar::Header::new_gnu();
-        file.set_size(4);
-        file.set_mode(0o755);
-        file.set_cksum();
-        archive
-            .append_data(&mut file, "renamed-repository/script", &b"exit"[..])
-            .unwrap();
-        let mut link = tar::Header::new_gnu();
-        link.set_entry_type(tar::EntryType::Symlink);
-        link.set_size(0);
-        link.set_mode(0o777);
-        archive
-            .append_link(&mut link, "renamed-repository/alias", "script")
-            .unwrap();
-        let archive = archive.into_inner().unwrap().finish().unwrap();
-        let destination = tempfile::tempdir().unwrap();
-        let root = unpack_github_archive(archive.as_slice(), destination.path()).unwrap();
-
-        assert_eq!(root, destination.path().join("renamed-repository"));
-        assert_eq!(std::fs::read(root.join("alias")).unwrap(), b"exit");
-        assert_eq!(
-            std::fs::read_link(root.join("alias")).unwrap(),
-            Path::new("script")
-        );
-        assert_eq!(
-            std::fs::metadata(root.join("script"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o755
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn github_archive_rejects_writes_through_escaping_symlinks() {
-        let destination = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        let mut archive = tar::Builder::new(gzip);
-        let mut link = tar::Header::new_gnu();
-        link.set_entry_type(tar::EntryType::Symlink);
-        link.set_size(0);
-        link.set_mode(0o777);
-        archive
-            .append_link(&mut link, "repo/escape", outside.path())
-            .unwrap();
-        let mut file = tar::Header::new_gnu();
-        file.set_size(0);
-        file.set_mode(0o644);
-        file.set_cksum();
-        archive
-            .append_data(&mut file, "repo/escape/file", std::io::empty())
-            .unwrap();
-        let archive = archive.into_inner().unwrap().finish().unwrap();
-
-        assert!(unpack_github_archive(archive.as_slice(), destination.path()).is_err());
-        assert!(!outside.path().join("file").exists());
     }
 
     #[test]
