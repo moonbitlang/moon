@@ -686,7 +686,13 @@ fn test_import_and_supported_targets_warnings_are_local_only() {
         .success()
         .stderr_eq(snapbox::str![[r#"
 Using cached local/jsdep@0.1.0
-Warning: `options("supported-targets": ...)` in `moon.pkg` is deprecated. Please use `supported_targets = ...` instead.
+Warning: [0027]
+   ╭─[ [..]/web/moon.pkg:6:3 ]
+   │
+ 6 │   "supported-targets": ["js"],
+   │   ─────────┬─────────[..]
+   │            ╰─────────── `supported-targets` in `options(...)` is deprecated. Use `supported_targets = "..."` at the top level instead.
+───╯
 Warning: Package `mixed/localdep/web` uses legacy array syntax for `supported_targets`; use expression syntax like `<backend>` instead
 
 "#]]);

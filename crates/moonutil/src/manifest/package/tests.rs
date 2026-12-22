@@ -96,6 +96,11 @@ fn assert_pkg_dsl_matches_json(source: &str, json: Value) {
         "{source}",
     );
     assert_eq!(actual_decl, expected_decl, "{source}");
+    // Only the DSL deprecates the options(...) spelling of warn-list.
+    if source.starts_with(r#"options("warn-list":"#) {
+        assert_eq!(dsl_warnings.len(), 1);
+        assert!(dsl_warnings.remove(0).to_string().contains("warn-list"));
+    }
     assert_eq!(
         dsl_warnings
             .iter()
@@ -258,7 +263,7 @@ fn package_warning_list_preserves_empty_spelling_and_decoded_strings() {
         (r#"warnings = """#, None),
         (r#"options(warnings: "")"#, None),
         (r#"options("warn-list": "")"#, Some("")),
-        (r#"options = {"warn_list": ""}"#, Some("")),
+        (r#"options("warn_list": "")"#, Some("")),
         (r#"options("warn-list": "\u002b1")"#, Some("+1")),
     ] {
         let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
@@ -268,7 +273,7 @@ fn package_warning_list_preserves_empty_spelling_and_decoded_strings() {
 
 #[test]
 fn warning_type_error_labels_the_written_value() {
-    let source = "// options\r\noptions = {\"猫\": {\"warn_list\": true}, \"warn_list\": [1, 2]}";
+    let source = "// options\r\noptions(\"猫\": {\"warn_list\": true}, \"warn_list\": [1, 2])";
     let error = convert_test_pkg_dsl(source)
         .unwrap_err()
         .downcast::<ManifestFieldError>()
@@ -279,7 +284,7 @@ fn warning_type_error_labels_the_written_value() {
     assert_eq!(label.to_string(), "value of `warn_list`");
     assert_eq!(&source[span.bytes.clone()], "[1, 2]");
     let start = span.loc(source).start;
-    assert_eq!((start.line, start.column), (2, 51));
+    assert_eq!((start.line, start.column), (2, 48));
 }
 
 #[test]
@@ -387,7 +392,7 @@ fn convert_pkg_dsl_accepts_legacy_options() {
             serde_json_lenient::json!({"link": true}),
         ),
         (
-            r#"supported_targets = ["wasm", "js"]"#,
+            r#"options(supported_targets: ["wasm", "js"])"#,
             serde_json_lenient::json!({"supported-targets": ["wasm", "js"]}),
         ),
     ] {
@@ -528,12 +533,16 @@ fn deprecated_import_all_highlights_the_written_marker() {
         parse_package(&source, Path::new("moon.pkg"), &mut warnings).unwrap();
         let [
             PackageManifestWarning::DeprecatedSyntax {
+                span: Some(option), ..
+            },
+            PackageManifestWarning::DeprecatedSyntax {
                 span: Some(span), ..
             },
         ] = warnings.as_slice()
         else {
-            panic!("expected a located deprecation for {source}: {warnings:?}");
+            panic!("expected deprecations for both the option and the marker: {warnings:?}");
         };
+        assert_eq!(&source[option.bytes.clone()], r#""import""#);
         assert_eq!(&source[span.bytes.clone()], marker);
     }
 }

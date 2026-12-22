@@ -35,7 +35,7 @@ use mooncake::pkg::sync::{SyncOptions, auto_sync};
 use moonutil::{
     cache::CacheRoot,
     diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning, UNUSED_PACKAGE},
-    manifest::PackageManifestWarning,
+    manifest::{ModuleManifestWarning, PackageManifestWarning},
     project::PackageDirs,
     resolution::{DirSyncResult, ModuleDependencyGraph},
     user_log::UserLog,
@@ -164,9 +164,26 @@ pub fn report_discovery_warnings(
             DiscoveryWarning::ModuleManifest {
                 is_project_owned: true,
                 warning,
-            } => {
-                user_log.warn(warning.to_string());
-            }
+            } => match warning {
+                ModuleManifestWarning::DeprecatedSyntax {
+                    path,
+                    message,
+                    span,
+                    source_text,
+                    warn_list,
+                } => {
+                    reporter.report(ManifestWarning {
+                        code: DEPRECATED_SYNTAX,
+                        path,
+                        message,
+                        span: Some(span),
+                        source_text: Some(source_text),
+                        warn_list,
+                        fix: None,
+                    })?;
+                }
+                warning => user_log.warn(warning.to_string()),
+            },
             DiscoveryWarning::PackageManifest {
                 is_project_owned: true,
                 path,

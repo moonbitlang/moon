@@ -18,7 +18,7 @@
 
 use super::*;
 
-fn assert_import_error(
+fn assert_manifest_error(
     command: snapbox::cmd::Command,
     path: &Path,
     loc: &str,
@@ -32,11 +32,19 @@ fn assert_import_error(
     let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
     assert_eq!(report["messages"], serde_json::json!([]));
     assert_eq!(report["summary"]["moon_errors"], 0);
+    assert!(report["summary"]["tasks_executed"].is_null());
     assert_eq!(report["summary"]["diagnostic_errors"], 1);
     let [diagnostic] = report["diagnostics"].as_array().unwrap().as_slice() else {
         panic!("expected one diagnostic: {report}");
     };
-    assert_eq!(diagnostic["error_code"], 4192);
+    assert_eq!(
+        diagnostic["error_code"],
+        if path.ends_with("moon.mod") {
+            4212
+        } else {
+            4192
+        }
+    );
     assert_eq!(diagnostic["level"], "error");
     assert_eq!(diagnostic["message"], message);
     assert_eq!(diagnostic["loc"], loc);
@@ -72,7 +80,7 @@ import { "demo/lib/math" @active }
 "#,
     )
     .unwrap();
-    assert_import_error(
+    assert_manifest_error(
         moon_cmd(&dir).args(["check", "--target", "native"]),
         &manifest,
         "4:10-4:25",
@@ -96,7 +104,7 @@ fn virtual_implementation_error_points_to_the_import() {
     // The implementation is valid. The importing package must name the virtual package.
     let manifest = dir.join("moon.pkg");
     std::fs::write(&manifest, "import {\n  \"demo/app/impl\" @app_impl,\n}\n").unwrap();
-    assert_import_error(
+    assert_manifest_error(
         moon_cmd(&dir).arg("check"),
         &manifest,
         "2:3-2:18",
@@ -151,7 +159,7 @@ fn virtual_implement_errors_point_to_the_target() {
         ),
     ] {
         std::fs::write(&manifest, source).unwrap();
-        assert_import_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
     }
 }
 
@@ -179,7 +187,7 @@ fn virtual_override_errors_point_to_the_invalid_entry() {
     ] {
         let source = format!("options(overrides: [\n  \"demo/app/first\",\n  \"{target}\",\n])\n");
         std::fs::write(&manifest, source).unwrap();
-        assert_import_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
     }
 }
 
@@ -192,7 +200,7 @@ fn virtual_override_conflict_points_to_both_entries() {
     for (second, loc) in [("second", "3:3-3:15"), ("first", "3:3-3:14")] {
         let source = format!("options(overrides: [\n  \"app/first\",\n  \"app/{second}\",\n])\n");
         std::fs::write(&manifest, source).unwrap();
-        let diagnostic = assert_import_error(
+        let diagnostic = assert_manifest_error(
             moon_cmd(&dir).arg("check"),
             &manifest,
             loc,
@@ -322,7 +330,11 @@ Error: [0027] [..]/moon.pkg.json: `link: true` is deprecated; remove it from exe
 fn build_commands_finish_manifest_diagnostics_before_stopping() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
-    std::fs::write(dir.join("moon.pkg"), "options(is_main: true, link: true)\n").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        "options(is_main: true, link: false)\n",
+    )
+    .unwrap();
     // No command may reach the compiler after the discovery phase is rejected.
     std::fs::write(dir.join("main.mbt"), "this is deliberately invalid\n").unwrap();
     for command in ["build", "run", "test", "bench", "bundle"] {
@@ -351,7 +363,7 @@ fn terminal_commands_finish_manifest_diagnostics_before_side_effects() {
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
     std::fs::write(
         dir.join("moon.pkg"),
-        "warnings = \"@27\"\noptions(is_main: true, link: true)\n",
+        "warnings = \"@27\"\noptions(is_main: true, link: false)\n",
     )
     .unwrap();
     let source = "fn main{println(\"hello\")}\n";
@@ -372,16 +384,16 @@ fn terminal_commands_finish_manifest_diagnostics_before_side_effects() {
 Error: [0027]
    ╭─[ [..]moon.pkg:2:9 ]
    │
- 2 │ options(is_main: true, link: true)
+ 2 │ options(is_main: true, link: false)
    │         ───┬───[..]
    │            ╰───── `is-main: true` is deprecated; use `pkgtype(kind: "executable")` instead.
 ───╯
 Error: [0027]
    ╭─[ [..]moon.pkg:2:24 ]
    │
- 2 │ options(is_main: true, link: true)
+ 2 │ options(is_main: true, link: false)
    │                        ──┬─[..]
-   │                          ╰─── `link: true` is deprecated; remove it from executable packages.
+   │                          ╰─── `link: false` is deprecated; remove it.
 ───╯
 
 "#]]);
@@ -402,7 +414,7 @@ Error: [0027]
     assert_eq!(report["status"], "failure");
     assert_eq!(
         report["error"],
-        "`is-main: true` is deprecated; use `pkgtype(kind: \"executable\")` instead.\n`link: true` is deprecated; remove it from executable packages."
+        "`is-main: true` is deprecated; use `pkgtype(kind: \"executable\")` instead.\n`link: false` is deprecated; remove it."
     );
     assert_eq!(report["logs"], serde_json::json!([]));
     assert_eq!(report["nodes"], serde_json::json!([]));
@@ -412,7 +424,11 @@ Error: [0027]
 fn denied_manifest_warnings_are_all_reported_before_stopping_check() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.mod"), "name = \"test/diagnostics\"\n").unwrap();
-    std::fs::write(dir.join("moon.pkg"), "options(is_main: true, link: true)\n").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        "options(is_main: true, link: false)\n",
+    )
+    .unwrap();
     // Compilation must not start after discovery reports denied warnings.
     std::fs::write(dir.join("main.mbt"), "this is deliberately invalid\n").unwrap();
 
@@ -1130,7 +1146,7 @@ dev_build(input: "b", output: "c")"#,
         ),
         (
             r#"supported_targets = 42"#,
-            "`supported_targets` must be a backend expression string or an array of backend names",
+            "`supported_targets` must be a string",
             "1:21-1:23",
         ),
         (
@@ -1140,7 +1156,7 @@ dev_build(input: "b", output: "c")"#,
         ),
         (
             r#"supported_targets = ["js", "bogus"]"#,
-            "invalid backend: bogus, only support wasm, wasm-gc, js, native, llvm",
+            "`supported_targets` must be a string",
             "1:21-1:36",
         ),
         (
@@ -1165,7 +1181,7 @@ dev_build(input: "b", output: "c")"#,
         ),
         (
             r#"options = "oops""#,
-            "`options` must be an object",
+            "use `options(...)` instead of assigning to `options`",
             "1:11-1:17",
         ),
         (
@@ -1302,6 +1318,276 @@ Error: `.` is not a main package
 }
 
 #[test]
+fn module_declarations_are_checked_before_resolving_imports() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (declaration, loc, message) in [
+        (
+            "source = \"猫/\\q\"",
+            "2:13-2:15",
+            "cannot decode string escape",
+        ),
+        ("import {\r\n", "3:1-3:1", "unexpected token <EOF>"),
+        (
+            "#cfg(true)\nimport {}",
+            "2:1-2:11",
+            "`#cfg` is not supported in moon.mod",
+        ),
+        (
+            "#cfg(target = \"js\")\nimport { \"unknown/dep@1.2.3\" }",
+            "2:1-2:20",
+            "`#cfg` is not supported in moon.mod",
+        ),
+        (
+            "import {} for \"test\"",
+            "2:15-2:21",
+            "test imports are not supported in moon.mod",
+        ),
+        (
+            "import {} for \"wbtest\"",
+            "2:15-2:23",
+            "test imports are not supported in moon.mod",
+        ),
+        ("unknown = 1", "2:1-2:8", "Unexpected key 'unknown'"),
+    ] {
+        std::fs::write(&path, format!("name = \"demo/app\"\r\n{declaration}")).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+    std::fs::write(&path, "private = true\n").unwrap();
+    assert_manifest_error(
+        moon_cmd(&dir).arg("check"),
+        &path,
+        "2:1-2:1",
+        "missing field `name` in moon.mod",
+    );
+}
+
+#[test]
+fn duplicate_module_settings_show_both_declarations() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (declaration, key, first, second) in [
+        ("import {}\nimport {}", "import", "2:1-2:7", "3:1-3:7"),
+        ("name = \"demo/other\"", "name", "1:1-1:5", "2:1-2:5"),
+        (
+            "options(name: \"demo/other\")",
+            "name",
+            "1:1-1:5",
+            "2:9-2:13",
+        ),
+        ("options(options: true)", "options", "2:1-2:8", "2:9-2:16"),
+        (
+            "options(\"warn-list\": \"-2\")\nwarnings = \"-2\"",
+            "warnings",
+            "2:9-2:20",
+            "3:1-3:9",
+        ),
+        (
+            "supported_targets = \"js\"\noptions(\"supported-targets\": \"js\")",
+            "supported_targets",
+            "2:1-2:18",
+            "3:9-3:28",
+        ),
+    ] {
+        std::fs::write(&path, format!("name = \"demo/app\"\n{declaration}\n")).unwrap();
+        let diag = assert_manifest_error(
+            moon_cmd(&dir).arg("check"),
+            &path,
+            second,
+            &format!("Duplicate key '{key}'"),
+        );
+        assert_eq!(diag["children"][0]["loc"], first);
+    }
+}
+
+#[test]
+fn module_configuration_types_are_checked_without_moonc() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (declaration, loc, message) in [
+        (
+            "options = {}",
+            "2:11-2:13",
+            "use `options(...)` instead of assigning to `options`",
+        ),
+        ("private = 42", "2:11-2:13", "`private` must be a boolean"),
+        (
+            "options(private: \"yes\")",
+            "2:18-2:23",
+            "`private` must be a boolean",
+        ),
+        (
+            "warnings = true",
+            "2:12-2:16",
+            "`warnings` must be a string",
+        ),
+        (
+            "preferred_target = 3",
+            "2:20-2:21",
+            "`preferred_target` must be a string",
+        ),
+        (
+            "supported_targets = [\"js\"]",
+            "2:21-2:27",
+            "`supported_targets` must be a string",
+        ),
+    ] {
+        std::fs::write(&path, format!("name = \"demo/app\"\n{declaration}\n")).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+}
+
+#[test]
+fn package_configuration_errors_stop_before_compilation() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/app\"\n").unwrap();
+    let path = dir.join("moon.pkg");
+    for (source, loc, message) in [
+        (
+            "options = {}",
+            "1:11-1:13",
+            "use `options(...)` instead of assigning to `options`",
+        ),
+        (
+            "options(options: true)",
+            "1:9-1:16",
+            "Duplicate key 'options'",
+        ),
+        (
+            "supported_targets = [\"js\"]",
+            "1:21-1:27",
+            "`supported_targets` must be a string",
+        ),
+        (
+            "pkgtype(kind: \"executable\")\noptions(is_main: true)",
+            "2:9-2:16",
+            "Duplicate key 'pkgtype'",
+        ),
+        (
+            "options(link: true)\npkgtype(kind: \"foreign_library\")",
+            "2:1-2:8",
+            "Duplicate key 'pkgtype'",
+        ),
+        (
+            "options(is_main: true, link: true)",
+            "1:24-1:28",
+            "Duplicate key 'pkgtype'",
+        ),
+    ] {
+        std::fs::write(&path, source).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+}
+
+#[test]
+fn deprecated_module_options_are_located_before_compiling() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    std::fs::write(dir.join("moon.pkg"), "").unwrap();
+    let source = r#"name = "demo/app"
+options(
+  private: true,
+  readme: "README.md",
+  repository: "https://example.com",
+  license: "MIT",
+  keywords: ["demo"],
+  description: "example",
+  source: ".",
+  "supported-targets": "all",
+  "preferred-target": "js",
+  "warn-list": "+27",
+  "import": [],
+)
+"#;
+    std::fs::write(&path, source).unwrap();
+    let report = moon_cmd(&dir)
+        .args(["check", "--json", "--deny-warn"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    assert_eq!(report["messages"], serde_json::json!([]));
+    assert_eq!(report["summary"]["diagnostic_errors"], 11);
+    assert!(report["summary"]["tasks_executed"].is_null());
+    for (index, diag) in report["diagnostics"].as_array().unwrap().iter().enumerate() {
+        let line = source.lines().nth(index + 2).unwrap();
+        let key = line.split_once(':').unwrap().0.trim().trim_matches('"');
+        assert_eq!(diag["error_code"], 27);
+        assert_eq!(diag["level"], "error");
+        assert!(diag["message"].as_str().unwrap().contains(key), "{diag}");
+        assert_eq!(
+            diag["loc"],
+            format!(
+                "{}:3-{}:{}",
+                index + 3,
+                index + 3,
+                line.find(':').unwrap() + 1
+            )
+        );
+        assert_eq!(
+            dunce::simplified(Path::new(diag["path"].as_str().unwrap())),
+            dunce::canonicalize(&path).unwrap()
+        );
+    }
+    std::fs::write(&path, source.replace("+27", "-27")).unwrap();
+    moon_cmd(&dir)
+        .args(["check", "--dry-run"])
+        .assert()
+        .success()
+        .stderr_eq("");
+}
+
+#[test]
+fn deprecated_package_options_highlight_keys_before_compiling() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.pkg");
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/app\"\n").unwrap();
+    std::fs::write(dir.join("x.mbt"), "pub fn x() -> Int { 1 }\n").unwrap();
+    let source = r#"options(
+  "warn-list": "-3",
+  "supported-targets": "all",
+  formatter: {},
+  "import": [],
+  "test-import": [],
+  "wbtest-import": [],
+)
+"#;
+    std::fs::write(&path, source).unwrap();
+    let report = moon_cmd(&dir)
+        .args(["check", "--json", "--deny-warn"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    assert_eq!(report["messages"], serde_json::json!([]));
+    assert!(report["summary"]["tasks_executed"].is_null());
+    assert_eq!(report["summary"]["diagnostic_errors"], 6);
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 6);
+    for (diag, (key, loc)) in diagnostics.iter().zip([
+        ("warn-list", "2:3-2:14"),
+        ("supported-targets", "3:3-3:22"),
+        ("formatter", "4:3-4:12"),
+        ("import", "5:3-5:11"),
+        ("test-import", "6:3-6:16"),
+        ("wbtest-import", "7:3-7:18"),
+    ]) {
+        assert_eq!(diag["loc"], loc);
+        assert_eq!(diag["error_code"], 27);
+        assert_eq!(diag["level"], "error");
+        assert!(diag["message"].as_str().unwrap().contains(key), "{diag}");
+        assert_eq!(
+            dunce::simplified(Path::new(diag["path"].as_str().unwrap())),
+            dunce::canonicalize(&path).unwrap()
+        );
+    }
+    std::fs::write(&path, source.replace("-3", "-27")).unwrap();
+    let report = moon_cmd(&dir).args(["check", "--json"]).assert().success();
+    let report: serde_json::Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+}
+
+#[test]
 fn duplicate_module_target_aliases_are_errors_even_when_quiet() {
     let dir = TestDir::new_empty();
     std::fs::write(
@@ -1313,13 +1599,19 @@ fn duplicate_module_target_aliases_are_errors_even_when_quiet() {
     moon_cmd(&dir)
         .args(["check", "--quiet"])
         .assert()
-        .failure()
+        .code(1)
+        .stdout_eq("")
         .stderr_eq(snapbox::str![[r#"
-Error: Failed to calculate build plan
-
-Caused by:
-    0: Failed to resolve the module dependency graph
-    1: Duplicate key 'preferred_target' found in moon.mod.
+[E4212] Error: Duplicate key 'preferred_target'
+   ╭─[ [..]/moon.mod:3:9 ]
+   │
+ 2 │ preferred_target = "wasm"
+   │ ────────┬───────[..]
+   │         ╰───────── `preferred_target` declared here
+ 3 │ options("preferred-target": 123)
+   │         ─────────┬────────[..]
+   │                  ╰────────── `preferred-target` declared here
+───╯
 
 "#]]);
 }

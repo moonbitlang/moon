@@ -42,7 +42,7 @@ fn fix_migrates_is_main_to_an_executable_package() {
         .stdout_eq("");
 
     // Fix still collects both proposals when manifest warnings are errors.
-    std::fs::write(&path, "options(is_main: true, link: true)\n").unwrap();
+    std::fs::write(&path, "options(is_main: true, link: false)\n").unwrap();
     moon_cmd(&dir)
         .args(["fix", ".", "--warn-list=@27"])
         .assert()
