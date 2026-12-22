@@ -154,6 +154,30 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
                 virtual_override.fqn()
             ),
         )),
+        PackageResolutionError::VirtualOverrideConflict {
+            virtual_pkg,
+            declarations: Some([first, second]),
+            ..
+        } => {
+            let earlier = &first.location;
+            let later = &second.location;
+            if earlier.file != later.file {
+                return None;
+            }
+            Some(ManifestFieldError {
+                error_code: INVALID_MOON_PKG_CONFIG,
+                message: format!(
+                    "Virtual package `{}` is overridden more than once",
+                    virtual_pkg.fqn()
+                ),
+                path: later.file.clone(),
+                source_text: later.source_text.clone(),
+                declarations: vec![
+                    (ManifestFieldLabel::ConflictingOverride, later.span.clone()?),
+                    (ManifestFieldLabel::FirstOverride, earlier.span.clone()?),
+                ],
+            })
+        }
         PackageResolutionError::CannotImportVirtualImplementation {
             dependency,
             location: Some(location),

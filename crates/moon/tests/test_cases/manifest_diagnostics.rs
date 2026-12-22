@@ -18,7 +18,12 @@
 
 use super::*;
 
-fn assert_import_error(command: snapbox::cmd::Command, path: &Path, loc: &str, message: &str) {
+fn assert_import_error(
+    command: snapbox::cmd::Command,
+    path: &Path,
+    loc: &str,
+    message: &str,
+) -> serde_json::Value {
     let output = command
         .args(["--quiet", "--json"])
         .assert()
@@ -39,6 +44,7 @@ fn assert_import_error(command: snapbox::cmd::Command, path: &Path, loc: &str, m
         dunce::simplified(Path::new(diagnostic["path"].as_str().unwrap())),
         dunce::canonicalize(path).unwrap()
     );
+    diagnostic.clone()
 }
 
 #[test]
@@ -98,29 +104,34 @@ fn virtual_implementation_error_points_to_the_import() {
     );
 }
 
-fn virtual_package_workspace() -> TestDir {
+fn virtual_package_workspace(app: &str) -> TestDir {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.work"), "members = [\"./app\", \"./lib\"]\n").unwrap();
+    let implementation = format!("virtual(implement: \"{app}/api\")\n");
     // The workspace makes lib visible without making it a dependency of app.
     for (package, manifest) in [
         ("lib/math", ""),
         ("app/regular", ""),
         ("app/api", "virtual(has_default: false)\n"),
-        ("app/first", "virtual(implement: \"demo/app/api\")\n"),
-        ("app/second", "virtual(implement: \"demo/app/api\")\n"),
+        ("app/first", &implementation),
+        ("app/second", &implementation),
     ] {
         std::fs::create_dir_all(dir.join(package)).unwrap();
         std::fs::write(dir.join(package).join("moon.pkg"), manifest).unwrap();
     }
     std::fs::write(dir.join("lib/moon.mod"), "name = \"demo/lib\"\n").unwrap();
-    std::fs::write(dir.join("app/moon.mod"), "name = \"demo/app\"\n").unwrap();
-    std::fs::write(dir.join("app/api/pkg.mbti"), "package \"demo/app/api\"\n").unwrap();
+    std::fs::write(dir.join("app/moon.mod"), format!("name = \"{app}\"\n")).unwrap();
+    std::fs::write(
+        dir.join("app/api/pkg.mbti"),
+        format!("package \"{app}/api\"\n"),
+    )
+    .unwrap();
     dir
 }
 
 #[test]
 fn virtual_implement_errors_point_to_the_target() {
-    let dir = virtual_package_workspace();
+    let dir = virtual_package_workspace("demo/app");
     let manifest = dir.join("app/moon.pkg");
     for (source, loc, message) in [
         (
@@ -146,7 +157,7 @@ fn virtual_implement_errors_point_to_the_target() {
 
 #[test]
 fn virtual_override_errors_point_to_the_invalid_entry() {
-    let dir = virtual_package_workspace();
+    let dir = virtual_package_workspace("demo/app");
     let manifest = dir.join("app/moon.pkg");
     // A valid first override must not be highlighted with the invalid second one.
     for (target, loc, message) in [
@@ -169,6 +180,29 @@ fn virtual_override_errors_point_to_the_invalid_entry() {
         let source = format!("options(overrides: [\n  \"demo/app/first\",\n  \"{target}\",\n])\n");
         std::fs::write(&manifest, source).unwrap();
         assert_import_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
+    }
+}
+
+#[test]
+fn virtual_override_conflict_points_to_both_entries() {
+    // The first implementation must also be found for modules without a username.
+    let dir = virtual_package_workspace("app");
+    let manifest = dir.join("app/moon.pkg");
+    // Repeating the same implementation still has two distinct source ranges.
+    for (second, loc) in [("second", "3:3-3:15"), ("first", "3:3-3:14")] {
+        let source = format!("options(overrides: [\n  \"app/first\",\n  \"app/{second}\",\n])\n");
+        std::fs::write(&manifest, source).unwrap();
+        let diagnostic = assert_import_error(
+            moon_cmd(&dir).arg("check"),
+            &manifest,
+            loc,
+            "Virtual package `app/api` is overridden more than once",
+        );
+        let [first] = diagnostic["children"].as_array().unwrap().as_slice() else {
+            panic!("expected one related location: {diagnostic}");
+        };
+        assert_eq!(first["loc"], "2:3-2:14");
+        assert_eq!(first["message"], "first override here");
     }
 }
 
