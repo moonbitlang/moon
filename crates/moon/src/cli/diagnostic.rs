@@ -133,6 +133,15 @@ fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<Manifes
                 ),
             ))
         }
+        PackageResolutionError::ImplementTargetNotVirtual {
+            implements,
+            location: Some(location),
+            ..
+        } => Some(import_diagnostic(
+            location,
+            implements.fqn(),
+            format!("Package `{}` is not a virtual package", implements.fqn()),
+        )),
         PackageResolutionError::CannotImportVirtualImplementation {
             dependency,
             location: Some(location),

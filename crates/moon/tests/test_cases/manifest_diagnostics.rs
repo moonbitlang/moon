@@ -98,6 +98,52 @@ fn virtual_implementation_error_points_to_the_import() {
     );
 }
 
+fn virtual_package_workspace() -> TestDir {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.work"), "members = [\"./app\", \"./lib\"]\n").unwrap();
+    // The workspace makes lib visible without making it a dependency of app.
+    for (package, manifest) in [
+        ("lib/math", ""),
+        ("app/regular", ""),
+        ("app/api", "virtual(has_default: false)\n"),
+        ("app/first", "virtual(implement: \"demo/app/api\")\n"),
+        ("app/second", "virtual(implement: \"demo/app/api\")\n"),
+    ] {
+        std::fs::create_dir_all(dir.join(package)).unwrap();
+        std::fs::write(dir.join(package).join("moon.pkg"), manifest).unwrap();
+    }
+    std::fs::write(dir.join("lib/moon.mod"), "name = \"demo/lib\"\n").unwrap();
+    std::fs::write(dir.join("app/moon.mod"), "name = \"demo/app\"\n").unwrap();
+    std::fs::write(dir.join("app/api/pkg.mbti"), "package \"demo/app/api\"\n").unwrap();
+    dir
+}
+
+#[test]
+fn virtual_implement_errors_point_to_the_target() {
+    let dir = virtual_package_workspace();
+    let manifest = dir.join("app/moon.pkg");
+    for (source, loc, message) in [
+        (
+            r#"virtual(implement: "demo/app/missing")"#,
+            "1:20-1:38",
+            "Cannot find package `demo/app/missing`",
+        ),
+        (
+            r#"options(implement: "demo/lib/math")"#,
+            "1:20-1:35",
+            "Module `demo/app` must declare a dependency on `demo/lib` to use package `demo/lib/math`",
+        ),
+        (
+            r#"virtual(implement: "demo/app/regular")"#,
+            "1:20-1:38",
+            "Package `demo/app/regular` is not a virtual package",
+        ),
+    ] {
+        std::fs::write(&manifest, source).unwrap();
+        assert_import_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
+    }
+}
+
 // Quiet JSON must still carry a diagnostic. A user log would disappear here.
 fn assert_package_deprecation(source: &str, loc: &str, message: &str) {
     let dir = TestDir::new_empty();
