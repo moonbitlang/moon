@@ -17,7 +17,8 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use moonutil::manifest::{
-    module_manifest_warnings, read_dependency_module_manifest, read_module_manifest,
+    ManifestFieldError, module_manifest_warnings, read_dependency_module_manifest,
+    read_module_manifest,
 };
 
 #[test]
@@ -45,8 +46,8 @@ fn module_target_aliases_reject_duplicate_declarations() {
                 std::fs::write(&path, format!("name = \"test/aliases\"\n{declaration}")).unwrap();
                 let error = read_module_manifest(dir.path(), false).unwrap_err();
                 assert_eq!(
-                    error.to_string(),
-                    format!("Duplicate key '{canonical}' found in moon.mod.")
+                    error.downcast_ref::<ManifestFieldError>().unwrap().message,
+                    format!("Duplicate key '{canonical}'")
                 );
             }
         }
@@ -188,8 +189,8 @@ fn module_warning_aliases_reject_duplicate_declarations() {
             .unwrap();
             let error = read_module_manifest(dir.path(), false).unwrap_err();
             assert_eq!(
-                error.to_string(),
-                "Duplicate key 'warnings' found in moon.mod."
+                error.downcast_ref::<ManifestFieldError>().unwrap().message,
+                "Duplicate key 'warnings'"
             );
         }
     }

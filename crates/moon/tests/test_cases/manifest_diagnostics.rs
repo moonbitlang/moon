@@ -18,7 +18,7 @@
 
 use super::*;
 
-fn assert_import_error(
+fn assert_manifest_error(
     command: snapbox::cmd::Command,
     path: &Path,
     loc: &str,
@@ -36,7 +36,14 @@ fn assert_import_error(
     let [diagnostic] = report["diagnostics"].as_array().unwrap().as_slice() else {
         panic!("expected one diagnostic: {report}");
     };
-    assert_eq!(diagnostic["error_code"], 4192);
+    assert_eq!(
+        diagnostic["error_code"],
+        if path.ends_with("moon.mod") {
+            4212
+        } else {
+            4192
+        }
+    );
     assert_eq!(diagnostic["level"], "error");
     assert_eq!(diagnostic["message"], message);
     assert_eq!(diagnostic["loc"], loc);
@@ -72,7 +79,7 @@ import { "demo/lib/math" @active }
 "#,
     )
     .unwrap();
-    assert_import_error(
+    assert_manifest_error(
         moon_cmd(&dir).args(["check", "--target", "native"]),
         &manifest,
         "4:10-4:25",
@@ -96,7 +103,7 @@ fn virtual_implementation_error_points_to_the_import() {
     // The implementation is valid. The importing package must name the virtual package.
     let manifest = dir.join("moon.pkg");
     std::fs::write(&manifest, "import {\n  \"demo/app/impl\" @app_impl,\n}\n").unwrap();
-    assert_import_error(
+    assert_manifest_error(
         moon_cmd(&dir).arg("check"),
         &manifest,
         "2:3-2:18",
@@ -151,7 +158,7 @@ fn virtual_implement_errors_point_to_the_target() {
         ),
     ] {
         std::fs::write(&manifest, source).unwrap();
-        assert_import_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
     }
 }
 
@@ -179,7 +186,7 @@ fn virtual_override_errors_point_to_the_invalid_entry() {
     ] {
         let source = format!("options(overrides: [\n  \"demo/app/first\",\n  \"{target}\",\n])\n");
         std::fs::write(&manifest, source).unwrap();
-        assert_import_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &manifest, loc, message);
     }
 }
 
@@ -192,7 +199,7 @@ fn virtual_override_conflict_points_to_both_entries() {
     for (second, loc) in [("second", "3:3-3:15"), ("first", "3:3-3:14")] {
         let source = format!("options(overrides: [\n  \"app/first\",\n  \"app/{second}\",\n])\n");
         std::fs::write(&manifest, source).unwrap();
-        let diagnostic = assert_import_error(
+        let diagnostic = assert_manifest_error(
             moon_cmd(&dir).arg("check"),
             &manifest,
             loc,
@@ -1302,6 +1309,89 @@ Error: `.` is not a main package
 }
 
 #[test]
+fn module_declarations_are_checked_before_resolving_imports() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (declaration, loc, message) in [
+        (
+            "source = \"猫/\\q\"",
+            "2:13-2:15",
+            "cannot decode string escape",
+        ),
+        ("import {\r\n", "3:1-3:1", "unexpected token <EOF>"),
+        (
+            "#cfg(true)\nimport {}",
+            "2:1-2:11",
+            "`#cfg` is not supported in moon.mod",
+        ),
+        (
+            "#cfg(target = \"js\")\nimport { \"unknown/dep@1.2.3\" }",
+            "2:1-2:20",
+            "`#cfg` is not supported in moon.mod",
+        ),
+        (
+            "import {} for \"test\"",
+            "2:15-2:21",
+            "test imports are not supported in moon.mod",
+        ),
+        (
+            "import {} for \"wbtest\"",
+            "2:15-2:23",
+            "test imports are not supported in moon.mod",
+        ),
+        ("unknown = 1", "2:1-2:8", "Unexpected key 'unknown'"),
+    ] {
+        std::fs::write(&path, format!("name = \"demo/app\"\r\n{declaration}")).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+    std::fs::write(&path, "private = true\n").unwrap();
+    assert_manifest_error(
+        moon_cmd(&dir).arg("check"),
+        &path,
+        "2:1-2:1",
+        "missing field `name` in moon.mod",
+    );
+}
+
+#[test]
+fn duplicate_module_settings_show_both_declarations() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (declaration, key, first, second) in [
+        ("import {}\nimport {}", "import", "2:1-2:7", "3:1-3:7"),
+        ("name = \"demo/other\"", "name", "1:1-1:5", "2:1-2:5"),
+        (
+            "options(name: \"demo/other\")",
+            "name",
+            "1:1-1:5",
+            "2:9-2:13",
+        ),
+        ("options(options: true)", "options", "2:1-2:8", "2:9-2:16"),
+        (
+            "options(\"warn-list\": \"-2\")\nwarnings = \"-2\"",
+            "warnings",
+            "2:9-2:20",
+            "3:1-3:9",
+        ),
+        (
+            "supported_targets = \"js\"\noptions(\"supported-targets\": \"js\")",
+            "supported_targets",
+            "2:1-2:18",
+            "3:9-3:28",
+        ),
+    ] {
+        std::fs::write(&path, format!("name = \"demo/app\"\n{declaration}\n")).unwrap();
+        let diag = assert_manifest_error(
+            moon_cmd(&dir).arg("check"),
+            &path,
+            second,
+            &format!("Duplicate key '{key}'"),
+        );
+        assert_eq!(diag["children"][0]["loc"], first);
+    }
+}
+
+#[test]
 fn duplicate_module_target_aliases_are_errors_even_when_quiet() {
     let dir = TestDir::new_empty();
     std::fs::write(
@@ -1313,13 +1403,19 @@ fn duplicate_module_target_aliases_are_errors_even_when_quiet() {
     moon_cmd(&dir)
         .args(["check", "--quiet"])
         .assert()
-        .failure()
+        .code(1)
+        .stdout_eq("")
         .stderr_eq(snapbox::str![[r#"
-Error: Failed to calculate build plan
-
-Caused by:
-    0: Failed to resolve the module dependency graph
-    1: Duplicate key 'preferred_target' found in moon.mod.
+[E4212] Error: Duplicate key 'preferred_target'
+   ╭─[ [..]/moon.mod:3:9 ]
+   │
+ 2 │ preferred_target = "wasm"
+   │ ────────┬───────[..]
+   │         ╰───────── `preferred_target` declared here
+ 3 │ options("preferred-target": 123)
+   │         ─────────┬────────[..]
+   │                  ╰────────── `preferred-target` declared here
+───╯
 
 "#]]);
 }

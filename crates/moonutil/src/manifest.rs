@@ -35,11 +35,11 @@ use crate::{
     constants::{MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON},
     dependency::SourceDependencyInfo,
     module::ModuleValidationError,
-    moon_pkg,
     source::SourceText,
     target::TargetBackend,
 };
 
+mod module;
 mod package;
 
 pub use package::{PackageManifestWarning, parse_package, parse_package_json};
@@ -319,78 +319,27 @@ pub(crate) fn decode_warnings(value: Value, source: &str) -> anyhow::Result<Opti
 fn read_module_dsl_file(path: &Path, display_path: &Path) -> anyhow::Result<MoonMod> {
     let context = || format!("failed to load `{}`", display_path.display());
     let contents = std::fs::read_to_string(path).with_context(context)?;
-    let dsl = moon_pkg::parse(&contents).with_context(context)?;
-    // Top-level DSL keys accepted in `moon.mod`; the boolean says whether
-    // repeated entries should be collected as a JSON array instead of rejected.
-    let toplevel_keys = std::collections::HashMap::from([
-        ("import", false),
-        ("options", false),
-        ("warnings", false),
-        ("name", false),
-        ("version", false),
-        ("private", false),
-        ("rule", true),
-        // metadata for mooncakes.io
-        ("readme", false),
-        ("repository", false),
-        ("license", false),
-        ("keywords", false),
-        ("description", false),
-        ("source", false),
-        ("supported_targets", false),
-        ("preferred_target", false),
-    ]);
-    let mut map = serde_json_lenient::Map::new();
-    for (key, value) in dsl.iter() {
-        let Some(&allow_duplicate) = toplevel_keys.get(key) else {
-            bail!("Unexpected key '{}' found in moon.mod.", key);
-        };
-        if allow_duplicate {
-            match map
-                .entry(key.to_string())
-                .or_insert_with(|| serde_json_lenient::Value::Array(Vec::new()))
-            {
-                serde_json_lenient::Value::Array(values) => values.push(value.clone()),
-                _ => unreachable!("duplicate key should be initialized as array"),
-            }
-            continue;
+    let source = SourceText::shared(contents);
+    let mut map = module::parse(display_path, &source).map_err(|error| {
+        // Dependency paths may be temporary. Keep the resolver's module/version
+        // context instead of presenting a bare moon.mod as the user's file.
+        if path != display_path {
+            let location = error.locations().next().unwrap().1.start;
+            anyhow::anyhow!(
+                "Parsing error: {} at line {}, column {}",
+                error.message,
+                location.line,
+                location.column
+            )
+            .context(context())
+        } else {
+            error.into()
         }
-        if map.insert(key.to_string(), value.clone()).is_some() {
-            bail!("Duplicate key '{}' found in moon.mod.", key);
-        }
-    }
-
-    if let Some(options) = map.remove("options") {
-        let options =
-            serde_json_lenient::Map::<String, serde_json_lenient::Value>::deserialize(options)
-                .context("`options` in moon.mod must be an object")?;
-        for (key, value) in options {
-            if map.contains_key(&key) {
-                bail!("Duplicate key '{}' found in moon.mod.", key);
-            }
-            map.insert(key, value);
-        }
-    }
-
-    if let Some(warnings) = map.remove("warnings") {
-        if map.contains_key("warn-list") {
-            bail!("Duplicate key 'warnings' found in moon.mod.");
-        }
-        if let Some(warnings) = decode_warnings(warnings, "moon.mod")? {
-            map.insert("warnings".into(), Value::String(warnings));
-        }
-    } else if let Some(legacy) = map.remove("warn-list") {
-        map.insert("warnings".into(), legacy);
-    }
-    for (canonical, legacy) in [
-        ("preferred_target", "preferred-target"),
-        ("supported_targets", "supported-targets"),
-    ] {
-        if let Some(value) = map.remove(legacy)
-            && map.insert(canonical.to_owned(), value).is_some()
-        {
-            bail!("Duplicate key '{canonical}' found in moon.mod.");
-        }
+    })?;
+    if let Some(value) = map.remove("warnings")
+        && let Some(warnings) = decode_warnings(value, "moon.mod")?
+    {
+        map.insert("warnings".into(), Value::String(warnings));
     }
 
     // Legacy options(deps: ...) and import blocks may contribute distinct
@@ -458,7 +407,7 @@ fn read_module_dsl_file(path: &Path, display_path: &Path) -> anyhow::Result<Moon
         description: options.read("description", None)?,
         compile_flags: options.read("compile-flags", None)?,
         link_flags: options.read("link-flags", None)?,
-        source: options.read("source", Some("root-dir"))?,
+        source: options.read("source", None)?,
         rule: options.read("rule", None)?,
         warn_list: options.read("warnings", None)?,
         scripts: options.read("scripts", None)?,

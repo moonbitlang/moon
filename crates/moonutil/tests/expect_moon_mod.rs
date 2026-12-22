@@ -313,8 +313,7 @@ options(
 
     let err = read_module_from_dsl(&path).unwrap_err();
     assert!(
-        err.to_string()
-            .contains("Duplicate key 'readme' found in moon.mod."),
+        err.to_string().contains("Duplicate key 'readme'"),
         "{err:?}"
     );
 }
