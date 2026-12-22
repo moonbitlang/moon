@@ -1392,6 +1392,43 @@ fn duplicate_module_settings_show_both_declarations() {
 }
 
 #[test]
+fn module_configuration_types_are_checked_without_moonc() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (declaration, loc, message) in [
+        (
+            "options = {}",
+            "2:11-2:13",
+            "use `options(...)` instead of assigning to `options`",
+        ),
+        ("private = 42", "2:11-2:13", "`private` must be a boolean"),
+        (
+            "options(private: \"yes\")",
+            "2:18-2:23",
+            "`private` must be a boolean",
+        ),
+        (
+            "warnings = true",
+            "2:12-2:16",
+            "`warnings` must be a string",
+        ),
+        (
+            "preferred_target = 3",
+            "2:20-2:21",
+            "`preferred_target` must be a string",
+        ),
+        (
+            "supported_targets = [\"js\"]",
+            "2:21-2:27",
+            "`supported_targets` must be a string",
+        ),
+    ] {
+        std::fs::write(&path, format!("name = \"demo/app\"\n{declaration}\n")).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+}
+
+#[test]
 fn duplicate_module_target_aliases_are_errors_even_when_quiet() {
     let dir = TestDir::new_empty();
     std::fs::write(

@@ -251,6 +251,17 @@ impl Serialize for MoonfmtModJsonInput<'_> {
         use serde::ser::{Error, SerializeMap};
 
         let mut map = legacy_module_json(self.0).map_err(Error::custom)?;
+        // moonfmt lifts this field to the DSL top level, which requires an expression.
+        if let Some(crate::package::SupportedTargetsConfig::LegacyArray(targets)) =
+            &self.0.supported_targets
+        {
+            let expression = if targets.is_empty() {
+                "all-all".to_owned()
+            } else {
+                targets.join("+")
+            };
+            map.insert("supported-targets".into(), Value::String(expression));
+        }
         let rules = map.remove("rule");
         let mut output = serializer.serialize_map(None)?;
         for (key, value) in map.iter() {

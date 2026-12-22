@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     diagnostic::INVALID_MOON_MOD_CONFIG,
-    moon_pkg::{self, Declaration, Expr},
+    moon_pkg::{self, Declaration},
     source::{SourceText, Span},
 };
 
@@ -75,8 +75,14 @@ pub(super) fn parse(
         }
         Ok(())
     };
+    let invalid_value = |name: &str, span: &Span, message: String| {
+        error(
+            message,
+            vec![(ManifestFieldLabel::Value(name.into()), span.clone())],
+        )
+    };
     for decl in &declarations {
-        let (key, fields) = match &decl.inner {
+        let key = match &decl.inner {
             Declaration::Import {
                 conditions,
                 keyword,
@@ -98,26 +104,28 @@ pub(super) fn parse(
                 record("import", keyword, false)?;
                 continue;
             }
-            Declaration::Assign { key, value } => (
-                key,
-                match &value.inner {
-                    Expr::Object(fields) => fields.as_slice(),
-                    _ => &[],
-                },
-            ),
-            Declaration::Call { key, args } => (key, args.as_slice()),
+            Declaration::Assign { key, value } if key.inner == "options" => {
+                return Err(invalid_value(
+                    "options",
+                    &value.span,
+                    "use `options(...)` instead of assigning to `options`".into(),
+                ));
+            }
+            Declaration::Call { key, args } if key.inner == "options" => {
+                record("options", &key.span, false)?;
+                for field in args {
+                    record(&field.key.inner, &field.key.span, false)?;
+                }
+                continue;
+            }
+            Declaration::Assign { key, .. } | Declaration::Call { key, .. } => key,
         };
         match key.inner.as_str() {
             "rule" => record("rule", &key.span, true)?,
-            "options" => {
-                record("options", &key.span, false)?;
-                for field in fields {
-                    record(&field.key.inner, &field.key.span, false)?;
-                }
-            }
-            "warnings" | "name" | "version" | "private" | "readme" | "repository" | "license"
-            | "keywords" | "description" | "source" | "supported_targets" | "preferred_target" => {
-                record(&key.inner, &key.span, false)?
+            "warnings" | "private" | "supported_targets" | "preferred_target" | "name"
+            | "version" | "readme" | "repository" | "license" | "keywords" | "description"
+            | "source" => {
+                record(&key.inner, &key.span, false)?;
             }
             name => {
                 return Err(error(
@@ -135,7 +143,26 @@ pub(super) fn parse(
         ));
     }
 
+    // Check duplicates before values so a malformed alias cannot hide a conflict.
     let dsl = moon_pkg::lower_declarations(input, declarations).map_err(parse_error)?;
+    let check_value = |name: &str, value: &Value, top_level: bool| {
+        let expected = match setting_name(name) {
+            "private" if !value.is_boolean() => "a boolean",
+            "warnings" | "preferred_target" if !value.is_string() => "a string",
+            "supported_targets" if top_level && !value.is_string() => "a string",
+            _ => return Ok(()),
+        };
+        let field = dsl
+            .field_locations
+            .iter()
+            .find(|field| field.name == name)
+            .unwrap();
+        Err(invalid_value(
+            name,
+            field.value.as_ref().unwrap_or(&field.key),
+            format!("`{name}` must be {expected}"),
+        ))
+    };
     let mut fields = Map::new();
     let mut rules = Vec::new();
     for (name, value) in dsl.iter() {
@@ -143,16 +170,12 @@ pub(super) fn parse(
             ("rule", _) => rules.push(value.clone()),
             ("options", Value::Object(options)) => {
                 for (name, value) in options {
+                    check_value(name, value, false)?;
                     fields.insert(setting_name(name).into(), value.clone());
                 }
             }
-            ("options", _) => {
-                return Err(error(
-                    "`options` in moon.mod must be an object".into(),
-                    vec![seen.remove("options").unwrap().0],
-                ));
-            }
             _ => {
+                check_value(name, value, true)?;
                 fields.insert(name.into(), value.clone());
             }
         }

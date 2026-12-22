@@ -652,8 +652,9 @@ fn write_module_dsl_uses_canonical_sections() {
 
         warnings = "+w1-w2"
 
-        supported_targets = [ "wasm-gc", "js" ]"#]]
+        supported_targets = "wasm-gc+js""#]]
     .assert_eq(&actual);
+    read_module_from_dsl(&dir.join("moon.mod")).unwrap();
 }
 
 #[test]
