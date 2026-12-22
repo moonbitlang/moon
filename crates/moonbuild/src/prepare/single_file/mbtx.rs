@@ -213,8 +213,9 @@ fn main {}
         )
         .err()
         .expect("conditional script imports must be rejected");
+        let diagnostic = moonutil::manifest::ManifestFieldError::in_chain(&error).unwrap();
         assert_eq!(
-            error.root_cause().to_string(),
+            diagnostic.message,
             "Conditional imports are only supported in moon.pkg."
         );
     }

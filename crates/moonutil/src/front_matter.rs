@@ -114,19 +114,50 @@ impl MbtxFrontMatter {
             let tokens = moon_pkg::tokenize(&content[region.clone()], region.start)
                 .map_err(|err| syntax(err.kind.to_string(), err.span))?;
             let declarations = moon_pkg::parse_tokens(content, tokens).map_err(parse_error)?;
+            // Lowering discards the modifier spans. Report the first unsupported
+            // import in declaration order, after the grammar has been validated.
+            let unsupported = declarations.iter().find_map(|decl| {
+                let moon_pkg::Declaration::Import {
+                    keyword,
+                    kind,
+                    conditions,
+                    items,
+                } = &decl.inner
+                else {
+                    return None;
+                };
+                if let Some(kind) = kind {
+                    return Some((
+                        keyword.clone(),
+                        kind.span.clone(),
+                        "`test-import` and `wbtest-import` are not supported in .mbtx front matter",
+                    ));
+                }
+                // An empty import has no targets to resolve.
+                if !items.is_empty()
+                    && let Some(cfg) = conditions.first()
+                {
+                    return Some((
+                        keyword.clone(),
+                        cfg.span.clone(),
+                        "Conditional imports are only supported in moon.pkg.",
+                    ));
+                }
+                None
+            });
             let parsed = moon_pkg::lower_declarations(&content[..region.end], declarations)
                 .map_err(parse_error)?;
             // Script declarations have one location each. Package-only groups
             // with nested settings are rejected at the group name.
             for ((key, value), field) in parsed.iter().zip(&parsed.field_locations) {
                 debug_assert_eq!(key, field.name);
+                if let Some((keyword, span, message)) = &unsupported
+                    && keyword == &field.key
+                {
+                    return Err(syntax((*message).into(), span.clone()).into());
+                }
                 let slot = match key {
                     "import" => {
-                        if value.as_array().is_some_and(|imports| {
-                            imports.iter().any(|import| import.get("targets").is_some())
-                        }) {
-                            anyhow::bail!("Conditional imports are only supported in moon.pkg.");
-                        }
                         let imports = serde_json_lenient::from_value::<Vec<Import>>(value.clone())?;
                         debug_assert_eq!(imports.len(), field.imports.len());
                         for (mut import, span) in imports.into_iter().zip(&field.imports) {
@@ -149,9 +180,6 @@ impl MbtxFrontMatter {
                     }
                     "warnings" if is_front_matter => &mut warnings,
                     "permission" => &mut permission,
-                    "test-import" | "wbtest-import" => anyhow::bail!(
-                        "`test-import` and `wbtest-import` are not supported in .mbtx front matter"
-                    ),
                     _ => {
                         return Err(error(
                             format!("Unexpected key `{key}` in .mbtx front matter."),

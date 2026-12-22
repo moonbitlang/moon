@@ -354,6 +354,34 @@ fn mbtx_header_field_errors_point_to_the_written_declarations() {
 }
 
 #[test]
+fn mbtx_header_unsupported_imports_point_to_the_modifier() {
+    for (header, loc, message) in [
+        (
+            r#"#cfg(target = "wasm") import { "a/b" }"#,
+            "2:1-2:22",
+            "Conditional imports are only supported in moon.pkg.",
+        ),
+        (
+            r#"import {} for "test""#,
+            "2:15-2:21",
+            "`test-import` and `wbtest-import` are not supported in .mbtx front matter",
+        ),
+        (
+            r#"import "wbtest" {}"#,
+            "2:8-2:16",
+            "`test-import` and `wbtest-import` are not supported in .mbtx front matter",
+        ),
+    ] {
+        assert_mbtx_error(
+            &format!("---\n{header}\n---\nfn main {{}}\n"),
+            loc,
+            message,
+            None,
+        );
+    }
+}
+
+#[test]
 fn mbtx_lexical_error_uses_the_original_script_position() {
     let dir = TestDir::new_empty();
     // The fragment starts after a shebang and a fence. The multibyte character
