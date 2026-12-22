@@ -23,8 +23,11 @@ use indexmap::IndexMap;
 
 use crate::{
     constants::DOT_MBT_DOT_MD,
+    diagnostic::INVALID_MOON_PKG_CONFIG,
+    manifest::{ManifestFieldError, ManifestFieldLabel},
+    moon_pkg,
     package::{Import, ImportSource},
-    source::{SourceLocation, SourceText},
+    source::{SourceLocation, SourceText, Span},
 };
 
 #[derive(Debug, serde::Deserialize)]
@@ -81,33 +84,83 @@ impl MbtxFrontMatter {
     /// Decode declarations with positions in the original source. The logical
     /// filename need not exist; this entry point does not read the filesystem.
     pub fn parse(content: &str, path: &Path) -> anyhow::Result<Self> {
+        use ManifestFieldLabel::{Key, Value};
+
         let source_text = SourceText::shared(content);
-        let (front_matter, body) = extract_mbtx_front_matter(content)?;
+        let error = |message, declarations| ManifestFieldError {
+            error_code: INVALID_MOON_PKG_CONFIG,
+            message,
+            path: path.to_owned(),
+            source_text: Some(Arc::clone(&source_text)),
+            declarations,
+        };
+        let syntax = |message, span| error(message, vec![(ManifestFieldLabel::Syntax, span)]);
+        let parse_error = |err: moon_pkg::ParseError| syntax(err.to_string(), err.span().clone());
+        let (front_matter, body) = extract_mbtx_front_matter(content).map_err(|opening| {
+            syntax(
+                "Unterminated .mbtx front matter: expected a closing `---` line.".into(),
+                opening,
+            )
+        })?;
         let mut header = Self::default();
         let mut warnings = None;
+        let mut permission = None;
         // TODO: Remove the legacy prelude parser when imports outside front matter
         // are retired. It also supports old imports following a permission header.
         let legacy_import = extract_mbtx_import_source(&content[body.clone()])
             .map(|range| body.start + range.start..body.start + range.end)
             .unwrap_or(body.start..body.start);
         for (region, is_front_matter) in [(front_matter, true), (legacy_import, false)] {
-            let parsed = crate::moon_pkg::parse_region(content, region)?;
-            let mut spans = parsed
-                .field_locations
-                .iter()
-                .filter(|field| field.name == "import")
-                .flat_map(|field| &field.imports);
-            for (key, value) in parsed.iter() {
-                match key {
+            let tokens = moon_pkg::tokenize(&content[region.clone()], region.start)
+                .map_err(|err| syntax(err.kind.to_string(), err.span))?;
+            let declarations = moon_pkg::parse_tokens(content, tokens).map_err(parse_error)?;
+            // Lowering discards the modifier spans. Report the first unsupported
+            // import in declaration order, after the grammar has been validated.
+            let unsupported = declarations.iter().find_map(|decl| {
+                let moon_pkg::Declaration::Import {
+                    keyword,
+                    kind,
+                    conditions,
+                    items,
+                } = &decl.inner
+                else {
+                    return None;
+                };
+                if let Some(kind) = kind {
+                    return Some((
+                        keyword.clone(),
+                        kind.span.clone(),
+                        "`test-import` and `wbtest-import` are not supported in .mbtx front matter",
+                    ));
+                }
+                // An empty import has no targets to resolve.
+                if !items.is_empty()
+                    && let Some(cfg) = conditions.first()
+                {
+                    return Some((
+                        keyword.clone(),
+                        cfg.span.clone(),
+                        "Conditional imports are only supported in moon.pkg.",
+                    ));
+                }
+                None
+            });
+            let parsed = moon_pkg::lower_declarations(&content[..region.end], declarations)
+                .map_err(parse_error)?;
+            // Script declarations have one location each. Package-only groups
+            // with nested settings are rejected at the group name.
+            for ((key, value), field) in parsed.iter().zip(&parsed.field_locations) {
+                debug_assert_eq!(key, field.name);
+                if let Some((keyword, span, message)) = &unsupported
+                    && keyword == &field.key
+                {
+                    return Err(syntax((*message).into(), span.clone()).into());
+                }
+                let slot = match key {
                     "import" => {
-                        if value.as_array().is_some_and(|imports| {
-                            imports.iter().any(|import| import.get("targets").is_some())
-                        }) {
-                            anyhow::bail!("Conditional imports are only supported in moon.pkg.");
-                        }
                         let imports = serde_json_lenient::from_value::<Vec<Import>>(value.clone())?;
-                        for mut import in imports {
-                            let span = spans.next().expect("each DSL import has a path token");
+                        debug_assert_eq!(imports.len(), field.imports.len());
+                        for (mut import, span) in imports.into_iter().zip(&field.imports) {
                             let (Import::Simple(import_path)
                             | Import::Alias {
                                 path: import_path, ..
@@ -123,30 +176,41 @@ impl MbtxFrontMatter {
                             }));
                             header.imports.push(import);
                         }
+                        continue;
                     }
-                    "warnings" if is_front_matter => {
-                        anyhow::ensure!(
-                            warnings.replace(value.clone()).is_none(),
-                            "Duplicate `warnings` declaration in .mbtx front matter."
-                        );
+                    "warnings" if is_front_matter => &mut warnings,
+                    "permission" => &mut permission,
+                    _ => {
+                        return Err(error(
+                            format!("Unexpected key `{key}` in .mbtx front matter."),
+                            vec![(Key(key.into()), field.key.clone())],
+                        )
+                        .into());
                     }
-                    "permission" => {
-                        anyhow::ensure!(
-                            header.permission.is_none(),
-                            "Duplicate `permission` declaration in .mbtx front matter."
-                        );
-                        header.permission = Some(value.clone());
-                    }
-                    "test-import" | "wbtest-import" => anyhow::bail!(
-                        "`test-import` and `wbtest-import` are not supported in .mbtx front matter"
-                    ),
-                    _ => anyhow::bail!("Unexpected key `{key}` in .mbtx front matter."),
+                };
+                if let Some((_, first, _)) =
+                    slot.replace((value.clone(), field.key.clone(), field.value.clone()))
+                {
+                    return Err(error(
+                        format!("Duplicate `{key}` declaration in .mbtx front matter."),
+                        vec![
+                            (Key(key.into()), field.key.clone()),
+                            (Key(key.into()), first),
+                        ],
+                    )
+                    .into());
                 }
             }
-            debug_assert!(spans.next().is_none());
         }
-        if let Some(warnings) = warnings {
-            header.warn_list = crate::manifest::decode_warnings(warnings, ".mbtx front matter")?;
+        header.permission = permission.map(|(value, _, _)| value);
+        if let Some((value, key, span)) = warnings {
+            header.warn_list = crate::manifest::decode_warnings(value, ".mbtx front matter")
+                .map_err(|err| {
+                    error(
+                        err.to_string(),
+                        vec![(Value("warnings".into()), span.unwrap_or(key))],
+                    )
+                })?;
         }
         Ok(header)
     }
@@ -154,7 +218,7 @@ impl MbtxFrontMatter {
 
 /// Compiler front matter fences contain at least three hyphens; the opening
 /// and closing lengths need not match. Ranges always address the original input.
-fn extract_mbtx_front_matter(source: &str) -> anyhow::Result<(Range<usize>, Range<usize>)> {
+fn extract_mbtx_front_matter(source: &str) -> Result<(Range<usize>, Range<usize>), Span> {
     let content = source.strip_prefix('\u{feff}').unwrap_or(source);
     // A shebang belongs on the first line. Strip it before looking for either
     // front matter or the legacy import prelude, without changing source files.
@@ -171,7 +235,8 @@ fn extract_mbtx_front_matter(source: &str) -> anyhow::Result<(Range<usize>, Rang
     }) else {
         return Ok((0..0, source.len() - content.len()..source.len()));
     };
-    let start = source.len() - trimmed.len() + first.len();
+    let opening = source.len() - trimmed.len();
+    let start = opening + first.len();
     let mut end = start;
     for line in lines {
         let delimiter = line.trim();
@@ -180,7 +245,9 @@ fn extract_mbtx_front_matter(source: &str) -> anyhow::Result<(Range<usize>, Rang
         }
         end += line.len();
     }
-    anyhow::bail!("Unterminated .mbtx front matter: expected a closing `---` line.")
+    Err(Span {
+        bytes: opening..opening + first.trim_end().len(),
+    })
 }
 
 fn extract_mbtx_import_source(content: &str) -> Option<Range<usize>> {

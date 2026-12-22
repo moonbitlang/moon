@@ -260,6 +260,169 @@ fn main {}
 "#]]);
 }
 
+fn assert_mbtx_error(source: &str, loc: &str, message: &str, related: Option<&str>) {
+    let dir = TestDir::new_empty();
+    let path = dir.join("bad.mbtx");
+    fs::write(&path, source).unwrap();
+    let output = moon_cmd(&dir)
+        .args(["check", "bad.mbtx", "--quiet", "--json"])
+        .assert()
+        .code(1)
+        .stderr_eq("");
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["messages"], serde_json::json!([]));
+    assert_eq!(report["summary"]["moon_errors"], 0);
+    assert_eq!(report["summary"]["diagnostic_errors"], 1);
+    let [error] = report["diagnostics"].as_array().unwrap().as_slice() else {
+        panic!("expected one diagnostic: {report}");
+    };
+    assert_eq!(error["error_code"], 4192);
+    assert_eq!(error["level"], "error");
+    assert_eq!(error["message"], message);
+    assert_eq!(error["loc"], loc);
+    assert_eq!(
+        dunce::simplified(Path::new(error["path"].as_str().unwrap())),
+        dunce::canonicalize(path).unwrap()
+    );
+    assert_eq!(error["children"][0]["loc"].as_str(), related);
+}
+
+#[test]
+fn mbtx_header_syntax_uses_original_script_ranges() {
+    // The parser's EOF is the start of the closing fence, before the script body.
+    for (source, loc, message) in [
+        (
+            "#!/usr/bin/env moonx\r\n---\r\nimport { \"猫/\\q\" }\r\n---\r\nfn main {}\n",
+            "3:13-3:15",
+            "cannot decode string escape",
+        ),
+        (
+            "#!/usr/bin/env moonx\n---\nimport {\n---\nfn main {}\n",
+            "4:1-4:1",
+            "unexpected token <EOF>",
+        ),
+        (
+            "#!/usr/bin/env moonx\n----\npermission()\n",
+            "2:1-2:5",
+            "Unterminated .mbtx front matter: expected a closing `---` line.",
+        ),
+        (
+            "---\npermission(x: 1, x: 2)\n---\n",
+            "2:18-2:19",
+            "duplicate key `x`",
+        ),
+    ] {
+        assert_mbtx_error(source, loc, message, None);
+    }
+}
+
+#[test]
+fn mbtx_header_field_errors_point_to_the_written_declarations() {
+    for (header, loc, message, related) in [
+        (
+            "warnings = 42",
+            "2:12-2:14",
+            "`warnings` in .mbtx front matter must be a string",
+            None,
+        ),
+        (
+            "options()",
+            "2:1-2:8",
+            "Unexpected key `options` in .mbtx front matter.",
+            None,
+        ),
+        (
+            "warnings = \"\"\nwarnings = \"-2\"",
+            "3:1-3:9",
+            "Duplicate `warnings` declaration in .mbtx front matter.",
+            Some("2:1-2:9"),
+        ),
+        (
+            "permission()\npermission()",
+            "3:1-3:11",
+            "Duplicate `permission` declaration in .mbtx front matter.",
+            Some("2:1-2:11"),
+        ),
+    ] {
+        assert_mbtx_error(
+            &format!("---\n{header}\n---\nfn main {{}}\n"),
+            loc,
+            message,
+            related,
+        );
+    }
+}
+
+#[test]
+fn mbtx_header_unsupported_imports_point_to_the_modifier() {
+    for (header, loc, message) in [
+        (
+            r#"#cfg(target = "wasm") import { "a/b" }"#,
+            "2:1-2:22",
+            "Conditional imports are only supported in moon.pkg.",
+        ),
+        (
+            r#"import {} for "test""#,
+            "2:15-2:21",
+            "`test-import` and `wbtest-import` are not supported in .mbtx front matter",
+        ),
+        (
+            r#"import "wbtest" {}"#,
+            "2:8-2:16",
+            "`test-import` and `wbtest-import` are not supported in .mbtx front matter",
+        ),
+    ] {
+        assert_mbtx_error(
+            &format!("---\n{header}\n---\nfn main {{}}\n"),
+            loc,
+            message,
+            None,
+        );
+    }
+}
+
+#[test]
+fn mbtx_header_import_errors_point_to_the_written_paths() {
+    for (path, loc, message) in [
+        (
+            "moonbitlang/core@0.1.0/json",
+            "2:10-2:39",
+            "moonbitlang/core imports must not specify a version",
+        ),
+        (
+            "demo/lib@/missing",
+            "2:10-2:29",
+            "import path 'demo/lib@/missing' must be in the form 'username/module@version[/package/path]': version must not be empty or contain path separators",
+        ),
+        (
+            "demo/lib@bad/a",
+            "2:10-2:26",
+            "invalid version 'bad' for module 'demo/lib': unexpected character 'b' while parsing major version number",
+        ),
+    ] {
+        assert_mbtx_error(
+            &format!("---\nimport {{ \"{path}\" }}\n---\nfn main {{}}\n"),
+            loc,
+            message,
+            None,
+        );
+    }
+
+    // The first reference is in the header and the conflicting one is a legacy import.
+    assert_mbtx_error(
+        r#"#!/usr/bin/env moonx
+---
+import { "demo/lib@1.0.0/a" }
+---
+import { "demo/lib@2.0.0/b" }
+fn main {}
+"#,
+        "5:10-5:28",
+        "multiple versions specified for module 'demo/lib': '1.0.0' and '2.0.0'",
+        Some("3:10-3:28"),
+    );
+}
+
 #[test]
 fn mbtx_lexical_error_uses_the_original_script_position() {
     let dir = TestDir::new_empty();
@@ -272,15 +435,22 @@ fn mbtx_lexical_error_uses_the_original_script_position() {
     .unwrap();
     moon_cmd(&dir)
         .args(["check", "bad.mbtx", "--quiet"])
+        .with_assert(
+            snapbox::Assert::new()
+                .action_env(snapbox::assert::DEFAULT_ACTION_ENV)
+                .normalize_paths(false),
+        )
         .assert()
-        .failure()
+        .code(1)
         .stdout_eq("")
         .stderr_eq(snapbox::str![[r#"
-Error: Failed to parse single file front matter configuration
-
-Caused by:
-    0: invalid .mbtx front matter in `[..]/bad.mbtx`
-    1: cannot decode string escape at line 3, column 13
+[E4192] Error: cannot decode string escape
+   ╭─[ [..]bad.mbtx:3:13 ]
+   │
+ 3 │ import { "猫/\q" }
+   │              ─┬[..]
+   │               ╰── here
+───╯
 
 "#]]);
 }
