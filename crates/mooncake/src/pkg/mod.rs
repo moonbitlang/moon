@@ -16,11 +16,11 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use std::{path::Path, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use moonutil::{
-    manifest::{MoonMod, read_module_desc_file_in_dir},
-    project::ProjectManifest,
+    manifest::{MissingModuleManifest, MoonMod, read_module_desc_file_in_dir},
+    project::{ProjectManifest, WorkspaceLayout},
     resolution::{ModuleSource, ResolvedModule, ResolvedRootModules},
 };
 
@@ -36,23 +36,51 @@ mod work;
 
 pub use work::{init_workspace, sync_workspace, use_workspace};
 
+fn workspace_roots(
+    workspace: &WorkspaceLayout,
+    load: impl Fn(&Path) -> anyhow::Result<Arc<MoonMod>>,
+) -> anyhow::Result<ResolvedRootModules> {
+    let mut roots = ResolvedRootModules::with_key();
+    let mut names = HashMap::new();
+    for dir in workspace.members() {
+        let module = match load(dir) {
+            Err(err) if err.is::<MissingModuleManifest>() => {
+                return Err(workspace
+                    .member_error("workspace member is missing `moon.mod`".into(), &[dir])
+                    .into());
+            }
+            result => result?,
+        };
+        let source = ModuleSource::from_local_module(&module, dir)?;
+        if let Some(first) = names.insert(source.name().clone(), dir) {
+            return Err(workspace
+                .member_error(
+                    format!(
+                        "multiple workspace members declare module `{}`",
+                        source.name()
+                    ),
+                    &[first, dir],
+                )
+                .into());
+        }
+        roots.insert(ResolvedModule::new(source, module));
+    }
+    Ok(roots)
+}
+
 pub(crate) fn roots_for_selected_module(
     module_dir: &Path,
     module: Arc<MoonMod>,
     project_manifest: &ProjectManifest,
 ) -> anyhow::Result<ResolvedRootModules> {
     if let ProjectManifest::Workspace(workspace) = project_manifest {
-        let mut roots = ResolvedRootModules::with_key();
-        for member_dir in workspace.members() {
-            let member = if member_dir == module_dir {
-                Arc::clone(&module)
+        return workspace_roots(workspace, |dir| {
+            if dir == module_dir {
+                Ok(Arc::clone(&module))
             } else {
-                Arc::new(read_module_desc_file_in_dir(member_dir)?)
-            };
-            let source = ModuleSource::from_local_module(&member, member_dir)?;
-            roots.insert(ResolvedModule::new(source, member));
-        }
-        return Ok(roots);
+                read_module_desc_file_in_dir(dir).map(Arc::new)
+            }
+        });
     }
 
     let source = ModuleSource::from_local_module(&module, module_dir)?;
