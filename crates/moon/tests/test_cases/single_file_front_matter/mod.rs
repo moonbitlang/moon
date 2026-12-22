@@ -382,6 +382,48 @@ fn mbtx_header_unsupported_imports_point_to_the_modifier() {
 }
 
 #[test]
+fn mbtx_header_import_errors_point_to_the_written_paths() {
+    for (path, loc, message) in [
+        (
+            "moonbitlang/core@0.1.0/json",
+            "2:10-2:39",
+            "moonbitlang/core imports must not specify a version",
+        ),
+        (
+            "demo/lib@/missing",
+            "2:10-2:29",
+            "import path 'demo/lib@/missing' must be in the form 'username/module@version[/package/path]': version must not be empty or contain path separators",
+        ),
+        (
+            "demo/lib@bad/a",
+            "2:10-2:26",
+            "invalid version 'bad' for module 'demo/lib': unexpected character 'b' while parsing major version number",
+        ),
+    ] {
+        assert_mbtx_error(
+            &format!("---\nimport {{ \"{path}\" }}\n---\nfn main {{}}\n"),
+            loc,
+            message,
+            None,
+        );
+    }
+
+    // The first reference is in the header and the conflicting one is a legacy import.
+    assert_mbtx_error(
+        r#"#!/usr/bin/env moonx
+---
+import { "demo/lib@1.0.0/a" }
+---
+import { "demo/lib@2.0.0/b" }
+fn main {}
+"#,
+        "5:10-5:28",
+        "multiple versions specified for module 'demo/lib': '1.0.0' and '2.0.0'",
+        Some("3:10-3:28"),
+    );
+}
+
+#[test]
 fn mbtx_lexical_error_uses_the_original_script_position() {
     let dir = TestDir::new_empty();
     // The fragment starts after a shebang and a fence. The multibyte character

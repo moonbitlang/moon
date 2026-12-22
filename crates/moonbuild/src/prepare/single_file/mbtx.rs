@@ -24,51 +24,96 @@ use anyhow::Context;
 use indexmap::IndexMap;
 use mooncake::registry::{Registry, RegistryClient, path as registry_path};
 use moonutil::{
-    constants::MOONBITLANG_CORE, dependency::SourceDependencyInfo, package::Import,
+    constants::MOONBITLANG_CORE,
+    dependency::SourceDependencyInfo,
+    diagnostic::INVALID_MOON_PKG_CONFIG,
+    front_matter::MbtxFrontMatter,
+    manifest::{ManifestFieldError, ManifestFieldLabel},
+    package::Import,
+    source::SourceLocation,
     user_log::UserLog,
 };
+
+fn import_error(location: &SourceLocation, name: &str, message: String) -> ManifestFieldError {
+    ManifestFieldError {
+        error_code: INVALID_MOON_PKG_CONFIG,
+        message,
+        path: location.file.clone(),
+        source_text: location.source_text.clone(),
+        declarations: vec![(
+            ManifestFieldLabel::ImportPath(name.into()),
+            location
+                .span
+                .clone()
+                .expect("script imports have a path span"),
+        )],
+    }
+}
 
 pub(super) fn read_mbtx_config(
     file: &Path,
     user_log: &UserLog,
 ) -> anyhow::Result<FrontMatterConfig> {
-    let content = std::fs::read_to_string(file)
-        .with_context(|| format!("failed to read .mbtx file `{}`", file.display()))?;
-    let header = moonutil::front_matter::MbtxFrontMatter::parse(&content, file)
-        .with_context(|| format!("invalid .mbtx front matter in `{}`", file.display()))?;
+    let header = MbtxFrontMatter::from_file(file)?;
     let registry = RegistryClient::configured(user_log);
 
     let mut deps = IndexMap::new();
-    let mut module_versions: IndexMap<String, String> = IndexMap::new();
-    let mut imports = Vec::with_capacity(header.imports.len());
+    let mut module_versions: IndexMap<String, (String, &SourceLocation)> = IndexMap::new();
+    let mut imports = header.imports;
 
-    for mut import in header.imports {
-        let (module, version, package) = split_mbtx_import_path(import.get_path(), &registry)?;
+    for import in &mut imports {
+        let (Import::Simple(path) | Import::Alias { path, .. }) = import;
+        let location = &path
+            .source
+            .as_ref()
+            .expect("script imports have a source")
+            .location;
+        let (module, version, package) =
+            split_mbtx_import_path(&path.text, &registry).map_err(|err| {
+                // Unversioned paths can fail because the local registry is unavailable.
+                if path.text.contains('@') {
+                    import_error(location, &path.text, format!("{err:#}")).into()
+                } else {
+                    err
+                }
+            })?;
 
         match module_versions.entry(module.clone()) {
-            indexmap::map::Entry::Occupied(existing) if existing.get() != &version => {
-                anyhow::bail!(
-                    "multiple versions specified for module '{module}': '{}' and '{version}'",
-                    existing.get()
+            indexmap::map::Entry::Occupied(existing) if existing.get().0 != version => {
+                let (first_version, first) = existing.get();
+                let mut error = import_error(
+                    location,
+                    &path.text,
+                    format!(
+                        "multiple versions specified for module '{module}': '{first_version}' and '{version}'"
+                    ),
                 );
+                error.declarations.push((
+                    ManifestFieldLabel::Key(module),
+                    first.span.clone().expect("script imports have a path span"),
+                ));
+                return Err(error.into());
             }
             indexmap::map::Entry::Vacant(entry) => {
-                entry.insert(version);
+                entry.insert((version, location));
             }
             _ => {}
         }
 
-        match &mut import {
-            Import::Simple(path) | Import::Alias { path, .. } => path.text = package,
-        }
-        imports.push(import);
+        path.text = package;
     }
 
-    for (module, version) in module_versions {
+    for (module, (version, location)) in module_versions {
         if module == MOONBITLANG_CORE {
             continue;
         }
-        let version = SourceDependencyInfo::from_str(&version)?;
+        let version = SourceDependencyInfo::from_str(&version).map_err(|err| {
+            import_error(
+                location,
+                &module,
+                format!("invalid version '{version}' for module '{module}': {err}"),
+            )
+        })?;
         deps.insert(module, version);
     }
 
@@ -189,16 +234,8 @@ fn main {}
         // The declaration retains the text that supplied its positions.
         std::fs::write(&path, "fn main {}\n").unwrap();
         std::fs::remove_file(&path).unwrap();
-        let error = moonutil::manifest::ManifestFieldError {
-            error_code: moonutil::diagnostic::INVALID_MOON_PKG_CONFIG,
-            message: "invalid import".into(),
-            path: origin.location.file.clone(),
-            source_text: origin.location.source_text.clone(),
-            declarations: vec![(
-                moonutil::manifest::ManifestFieldLabel::ImportPath(import.get_path().into()),
-                origin.location.span.clone().unwrap(),
-            )],
-        };
+        let error =
+            super::import_error(&origin.location, import.get_path(), "invalid import".into());
         let mut rendered = Vec::new();
         crate::execution::render_manifest_field_error(&error, false, &mut rendered).unwrap();
         let rendered = String::from_utf8(rendered).unwrap();
