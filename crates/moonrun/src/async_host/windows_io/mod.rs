@@ -20,14 +20,14 @@
 
 use super::buffers::WindowsWatcherBufferLease;
 use super::{
-    AsyncHost, AsyncHostError, AsyncHostResult, HandleKey, HandleKind, HostHandle, handle_from_key,
+    AsyncHost, AsyncHostError, AsyncHostResult, HandleKey, HostHandle, handle_from_key,
     key_from_handle,
 };
 use crate::guest_memory::GuestMemory;
 use crate::network::AcceptBuffer;
 use crate::poll::CompletionPort;
 use crate::resource::{Resource, ResourceClass, ResourceRef};
-use crate::runtime::{Handles, HostKeys};
+use crate::runtime::{Handles, HostKeys, HostResourceKind as HandleKind};
 use crate::upstream::ported_fns;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
