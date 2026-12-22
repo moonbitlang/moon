@@ -416,9 +416,11 @@ pub(super) fn install_from_github_archive(
 ) -> anyhow::Result<i32> {
     let user_log = output.user_log();
     user_log.info(format!("Downloading `{archive_url}`..."));
-    let archive = super::runtime::run_http(download_github_archive(archive_url))?;
     let temporary = tempfile::tempdir().context("Failed to create temporary directory")?;
-    let repository_dir = unpack_github_archive(archive, temporary.path())?;
+    let repository_dir = super::runtime::run_http(download_github_archive(
+        archive_url,
+        temporary.path().to_owned(),
+    ))?;
     install_from_repository(
         cli,
         &repository_dir,
@@ -430,16 +432,17 @@ pub(super) fn install_from_github_archive(
     .context("Failed to install from the GitHub source archive")
 }
 
-async fn download_github_archive(archive_url: &url::Url) -> anyhow::Result<std::fs::File> {
-    use std::io::{Seek, Write};
-
+async fn download_github_archive(
+    archive_url: &url::Url,
+    destination: PathBuf,
+) -> anyhow::Result<PathBuf> {
     let client = reqwest::Client::builder()
         .user_agent(format!("moon/{}", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(30))
         .timeout(std::time::Duration::from_secs(300))
         .build()
         .context("Failed to create GitHub archive HTTP client")?;
-    let mut response = client
+    let response = client
         .get(archive_url.clone())
         .send()
         .await
@@ -447,17 +450,23 @@ async fn download_github_archive(archive_url: &url::Url) -> anyhow::Result<std::
         .context(
             "Failed to download GitHub source archive; only public repositories are supported",
         )?;
-    // The tar reader is synchronous. Keep memory bounded for large repositories.
-    let mut archive = tempfile::tempfile().context("Failed to create GitHub archive file")?;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .context("Failed to download GitHub source archive")?
-    {
-        archive.write_all(&chunk)?;
-    }
-    archive.rewind()?;
-    Ok(archive)
+    unpack_github_response(response, destination).await
+}
+
+async fn unpack_github_response(
+    response: reqwest::Response,
+    destination: PathBuf,
+) -> anyhow::Result<PathBuf> {
+    use http_body_util::BodyExt;
+    use tokio_util::io::{StreamReader, SyncIoBridge};
+
+    // Let the synchronous tar reader pull data as needed. It must run off
+    // the runtime thread so Tokio can keep driving the HTTP connection.
+    let stream = reqwest::Body::from(response)
+        .map_err(std::io::Error::other)
+        .into_data_stream();
+    let archive = SyncIoBridge::new(StreamReader::new(stream));
+    tokio::task::spawn_blocking(move || unpack_github_archive(archive, &destination)).await?
 }
 
 fn unpack_github_archive(
@@ -995,6 +1004,68 @@ mod tests {
                 "https://{authority}/owner/repo/tree/0123456789abcdef0123456789abcdef01234567/cmd/tool"
             )).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn github_archive_extracts_before_the_response_finishes() {
+        use hyper::body::{Body, Bytes, Frame};
+        use std::{pin::Pin, task::Poll};
+
+        // Requesting the second frame must find the first file already on disk.
+        // This checks streaming without a server, sleeps or timing assumptions.
+        struct SplitArchive {
+            first: Option<Bytes>,
+            rest: Option<Bytes>,
+            first_file: PathBuf,
+        }
+
+        impl Body for SplitArchive {
+            type Data = Bytes;
+            type Error = std::io::Error;
+
+            fn poll_frame(
+                mut self: Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+                if let Some(first) = self.first.take() {
+                    return Poll::Ready(Some(Ok(Frame::data(first))));
+                }
+                Poll::Ready(self.rest.take().map(|rest| {
+                    assert_eq!(
+                        std::fs::read(&self.first_file)
+                            .expect("first file must already be unpacked"),
+                        b"first"
+                    );
+                    Ok(Frame::data(rest))
+                }))
+            }
+        }
+
+        // Split in the middle of a large, uncompressed second entry so the
+        // gzip decoder can read ahead without needing the rest of the body.
+        let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+        let mut archive = tar::Builder::new(gzip);
+        let second = vec![42; 128 * 1024];
+        for (path, data) in [
+            ("repo/first", b"first".as_slice()),
+            ("repo/second", &second),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            archive.append_data(&mut header, path, data).unwrap();
+        }
+        let mut bytes = Bytes::from(archive.into_inner().unwrap().finish().unwrap());
+        let destination = tempfile::tempdir().unwrap();
+        let response = http::Response::new(reqwest::Body::wrap(SplitArchive {
+            first: Some(bytes.split_to(bytes.len() / 2)),
+            rest: Some(bytes),
+            first_file: destination.path().join("repo/first"),
+        }));
+        let root = unpack_github_response(response.into(), destination.path().to_owned())
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(root.join("second")).unwrap(), second);
     }
 
     #[test]

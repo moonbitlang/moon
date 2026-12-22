@@ -70,11 +70,12 @@ tokio = { workspace = true, features = [
     "sync",
     "time",
 ] }
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["io-util"] }
 hyper.workspace = true
 hyper-util.workspace = true
 hyper-staticfile.workspace = true
 http.workspace = true
+http-body-util.workspace = true
 globset.workspace = true
 nucleo-matcher.workspace = true
 clap_complete.workspace = true
