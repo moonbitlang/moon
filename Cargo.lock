@@ -2191,6 +2191,7 @@ dependencies = [
  "globset",
  "home",
  "http",
+ "http-body-util",
  "hyper",
  "hyper-staticfile",
  "hyper-util",

@@ -419,8 +419,10 @@ pub(super) fn install_from_github_archive(
     let user_log = output.user_log();
     user_log.info(format!("Downloading `{archive_url}`..."));
     let temporary = tempfile::tempdir().context("Failed to create temporary directory")?;
-    let repository_dir =
-        super::runtime::run_http(download_github_archive(archive_url, &temporary))?;
+    let repository_dir = super::runtime::run_http(download_github_archive(
+        archive_url,
+        temporary.path().to_owned(),
+    ))?;
     install_from_repository(
         cli,
         &repository_dir,
@@ -434,7 +436,7 @@ pub(super) fn install_from_github_archive(
 
 async fn download_github_archive(
     archive_url: &url::Url,
-    destination: &tempfile::TempDir,
+    destination: PathBuf,
 ) -> anyhow::Result<PathBuf> {
     let client = reqwest::Client::builder()
         .user_agent(format!("moon/{}", env!("CARGO_PKG_VERSION")))
@@ -442,7 +444,7 @@ async fn download_github_archive(
         .timeout(std::time::Duration::from_secs(300))
         .build()
         .context("Failed to create GitHub archive HTTP client")?;
-    let mut response = client
+    let response = client
         .get(archive_url.clone())
         .send()
         .await
@@ -450,17 +452,25 @@ async fn download_github_archive(
         .context(
             "Failed to download GitHub source archive; only public repositories are supported",
         )?;
-    github_archive::extract(
-        async || {
-            response
-                .chunk()
-                .await
-                .context("Failed to download GitHub source archive")
-        },
-        destination,
-    )
-    .await
-    .context("Failed to extract GitHub source archive")
+    unpack_github_response(response, destination).await
+}
+
+async fn unpack_github_response(
+    response: reqwest::Response,
+    destination: PathBuf,
+) -> anyhow::Result<PathBuf> {
+    use http_body_util::BodyExt;
+    use tokio_util::io::{StreamReader, SyncIoBridge};
+
+    // Keep the runtime free to drive HTTP while the synchronous decoder
+    // pulls more input. The archive reader itself needs only BufRead.
+    let chunks = reqwest::Body::from(response)
+        .map_err(std::io::Error::other)
+        .into_data_stream();
+    let input = SyncIoBridge::new(StreamReader::new(chunks));
+    tokio::task::spawn_blocking(move || github_archive::extract(input, &destination))
+        .await?
+        .context("Failed to extract GitHub source archive")
 }
 
 fn install_from_repository(
