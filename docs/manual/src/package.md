@@ -93,12 +93,8 @@ spelling is `cc-link-flags`. Warnings do not stop the command and are suppressed
 by `--quiet`; unknown-key warnings in dependencies are suppressed by default.
 This applies to both module and package configuration.
 
-The removed module field `checksum` and package fields `bin-name` / `bin-target`
-follow this unknown-key policy. Module fields `include` and `exclude` are errors
-in the current project and workspace members, including empty values, because
-ignoring old file filters could package unintended files. Move those filters to
-`.gitignore` or `.moonignore`; `.moonignore` overrides `.gitignore` in the same
-directory. These obsolete filters are ignored in dependencies.
+Use `.gitignore` or `.moonignore` to filter published files. In the same
+directory, `.moonignore` takes precedence.
 
 The removed package field `name` follows this unknown-key policy, including
 `name: "main"`. Use `pkgtype(kind: "executable")` to declare an executable.

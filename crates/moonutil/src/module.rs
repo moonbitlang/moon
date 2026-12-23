@@ -255,10 +255,6 @@ pub enum ModuleValidationError {
     SupportedTargets(anyhow::Error),
     #[error("Duplicate rule name `{}` found in module manifest.", .0.name)]
     DuplicateRule(DuplicateRule),
-    #[error(
-        "`{0}` is no longer supported in module manifests; use `.gitignore` or `.moonignore` to control packaged files. `.moonignore` overrides `.gitignore` in the same directory."
-    )]
-    RemovedPackagingField(&'static str),
 }
 
 impl MoonMod {

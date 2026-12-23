@@ -297,16 +297,8 @@ of its registry and package-management interfaces.
 `moon check` enforces these shared manifest rules. Packaging and publishing
 use Mooncake's existing invocation of `moon check` for validation.
 
-Project manifest loading rejects the removed `include` and `exclude` keys in
-either format, including empty lists and JSON `null`. This applies to workspace
-members and formatting as well as local builds; `--quiet` does not suppress
-errors. Packaging filters belong in `.gitignore` or `.moonignore`. Dependency
-manifest loading requires `moon.mod` and accepts obsolete `include` and `exclude`
-fields so consumers can still use modules that contain them. This applies to
-registry dependencies, local dependencies, and the standard library.
-The removed module `checksum` and package `bin-name` / `bin-target` fields use
-ordinary unknown-key warnings. Registry-provided archive checksums remain part
-of dependency integrity verification.
+Packaging filters belong in `.gitignore` or `.moonignore`. Registry-provided
+archive checksums remain part of dependency integrity verification.
 
 Other name forms, such as `containers` or `rabbit/containers/new`, are legacy.
 Local manifests accept names without a username; registry CLI coordinates
