@@ -1380,6 +1380,32 @@ fn module_import_errors_point_to_the_invalid_item() {
 }
 
 #[test]
+fn duplicate_module_dependencies_show_both_declarations_in_source_order() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    let import = r#"import { "test/dep@1.0.0" }"#;
+    let deps = r#"options(deps: {"test/other": "1.0.0", "test/dep": "1.0.0"})"#;
+    for (source, first, second) in [
+        (
+            "import {\n  \"test/dep@1.0.0\",\n  \"test/dep@1.1.0\"\n}".to_owned(),
+            "3:3-3:19",
+            "4:3-4:19",
+        ),
+        (format!("{deps}\n{import}"), "2:39-2:49", "3:10-3:26"),
+        (format!("{import}\n{deps}"), "2:10-2:26", "3:39-3:49"),
+    ] {
+        std::fs::write(&path, format!("name = \"test/app\"\n{source}\n")).unwrap();
+        let diagnostic = assert_manifest_error(
+            moon_cmd(&dir).arg("check"),
+            &path,
+            second,
+            "Duplicate dependency `test/dep` found in moon.mod.",
+        );
+        assert_eq!(diagnostic["children"][0]["loc"], first);
+    }
+}
+
+#[test]
 fn duplicate_module_settings_show_both_declarations() {
     let dir = TestDir::new_empty();
     let path = dir.join("moon.mod");

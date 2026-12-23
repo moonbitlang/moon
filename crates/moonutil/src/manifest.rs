@@ -448,6 +448,16 @@ fn decode_module_dsl(
         .iter()
         .find(|field| field.name == "import" && field.value.is_none())
         .map_or(&[][..], |field| field.imports.as_slice());
+    // The dependency map contains options(deps: ...) first, regardless of source order.
+    let dependency_span = |index| {
+        dsl.field_locations
+            .iter()
+            .filter(|field| field.name == "deps")
+            .flat_map(|field| &field.imports)
+            .chain(import_spans)
+            .nth(index)
+            .map(|spans| &spans.path)
+    };
     if let Some(imports) = map.remove("import") {
         let items =
             Vec::<Value>::deserialize(imports).context("`import` in moon.mod must be an array")?;
@@ -477,11 +487,20 @@ fn decode_module_dsl(
             let version = version.parse().map_err(|_| invalid_import(format!(
                 "invalid version `{version}` for dependency `{name}`, expected a semantic version such as `1.2.3`"
             )))?;
-            if deps
-                .insert(name.to_owned(), SourceDependencyInfo::Simple(version))
-                .is_some()
-            {
-                bail!("Duplicate dependency `{name}` found in moon.mod.");
+            let (first, previous) =
+                deps.insert_full(name.to_owned(), SourceDependencyInfo::Simple(version));
+            if previous.is_some() {
+                let message = format!("Duplicate dependency `{name}` found in moon.mod.");
+                let (Some(current), Some(previous)) =
+                    (import_spans.get(index), dependency_span(first))
+                else {
+                    bail!(message);
+                };
+                let mut spans = [&current.path, previous];
+                spans.sort_by_key(|span| std::cmp::Reverse(span.bytes.start));
+                let declarations =
+                    spans.map(|span| (ManifestFieldLabel::Key(name.into()), span.clone()));
+                return Err(located(message, declarations.into()).into());
             }
         }
     }

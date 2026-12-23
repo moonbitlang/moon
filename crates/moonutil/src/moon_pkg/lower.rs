@@ -82,8 +82,18 @@ fn object(fields: Vec<Field>) -> Result<Value, ParseError> {
     Ok(Value::Object(result))
 }
 
-// Compatibility import options accept a path-to-alias map or a list of strings and objects.
 fn option_import_spans(field: &Field) -> Vec<ImportSpans> {
+    // In moon.mod the keys of options(deps: ...) can collide with an import block.
+    if let ("deps", Expr::Object(entries)) = (field.key.inner.as_str(), &field.value.inner) {
+        return entries
+            .iter()
+            .map(|entry| ImportSpans {
+                path: entry.key.span.clone(),
+                alias: None,
+            })
+            .collect();
+    }
+    // Package import options accept a path-to-alias map or a list of strings and objects.
     if !matches!(
         field.key.inner.as_str(),
         "import" | "test-import" | "test_import" | "wbtest-import" | "wbtest_import" | "overrides"
