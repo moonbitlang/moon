@@ -256,10 +256,7 @@ fn linker_for_module(
         linker: &mut linker,
         data: StoreData::runtime,
     };
-    crate::async_api::register(&mut registry)?;
-    crate::sqlite::wasm::register(&mut registry)?;
-    crate::core_api::register(&mut registry)?;
-    crate::unstable_api::register(&mut registry, module_name, args)?;
+    crate::wasm_imports::register_runtime_imports(&mut registry, module_name, args)?;
     let mut defined = HashSet::new();
 
     for import in module.imports() {
