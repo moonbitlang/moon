@@ -430,6 +430,8 @@ fn decode_module_dsl(
         declaration_at(fields, index).expect("validated module setting has a declaration")
     };
     let invalid = |name: &str, message: String| located(message, vec![declaration(name, 0)]);
+    let expected_strings =
+        |name: &str| invalid(name, format!("`{name}` must be an array of strings"));
     if let Some(value) = map.remove("warnings")
         && let Some(warnings) = decode_warnings(value, "moon.mod")?
     {
@@ -533,16 +535,25 @@ fn decode_module_dsl(
         license: options.read("license", None)?,
         keywords: options
             .read("keywords", None)
-            .map_err(|_| invalid("keywords", "`keywords` must be an array of strings".into()))?,
+            .map_err(|_| expected_strings("keywords"))?,
         description: options.read("description", None)?,
-        compile_flags: options.read("compile-flags", None)?,
-        link_flags: options.read("link-flags", None)?,
+        compile_flags: options
+            .read("compile-flags", None)
+            .map_err(|_| expected_strings("compile-flags"))?,
+        link_flags: options
+            .read("link-flags", None)
+            .map_err(|_| expected_strings("link-flags"))?,
         source: options.read("source", None)?,
         rule: options
             .read_list("rule", "an array in `options(...)`")
             .map_err(|(index, message)| located(message, vec![declaration("rule", index)]))?,
         warn_list: options.read("warnings", None)?,
-        scripts: options.read("scripts", None)?,
+        scripts: options.read("scripts", None).map_err(|_| {
+            invalid(
+                "scripts",
+                "`scripts` must be an object mapping script names to strings".into(),
+            )
+        })?,
         preferred_target: preferred_target
             .as_deref()
             .map(TargetBackend::str_to_backend)

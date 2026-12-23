@@ -1730,6 +1730,41 @@ fn module_metadata_errors_preserve_the_written_key() {
             "`keywords` must be an array of strings",
         ),
         (
+            r#"options("compile-flags": 42)"#,
+            "2:26-2:28",
+            "`compile-flags` must be an array of strings",
+        ),
+        (
+            r#"options("compile-flags": ["-g", false])"#,
+            "2:26-2:39",
+            "`compile-flags` must be an array of strings",
+        ),
+        (
+            r#"options("link-flags": "-g")"#,
+            "2:23-2:27",
+            "`link-flags` must be an array of strings",
+        ),
+        (
+            r#"options("link-flags": ["-g", 1])"#,
+            "2:23-2:32",
+            "`link-flags` must be an array of strings",
+        ),
+        (
+            "options(scripts: [])",
+            "2:18-2:20",
+            "`scripts` must be an object mapping script names to strings",
+        ),
+        (
+            r#"options(scripts: {"postadd": false})"#,
+            "2:18-2:36",
+            "`scripts` must be an object mapping script names to strings",
+        ),
+        (
+            r#"options("--moonbit-unstable-prebuild": 42)"#,
+            "2:40-2:42",
+            "`--moonbit-unstable-prebuild` must be a string",
+        ),
+        (
             "source = \"bad?\"",
             "2:10-2:16",
             "`source` should not contain invalid chars `['?']`",
