@@ -1406,6 +1406,44 @@ fn duplicate_module_dependencies_show_both_declarations_in_source_order() {
 }
 
 #[test]
+fn module_dependency_version_errors_point_to_the_import() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (spec, loc, message) in [
+        (
+            "test/dep/v1@1.0.0",
+            "4:3-4:22",
+            "module `test/dep/v1` major-version suffix must be /v2 or higher",
+        ),
+        (
+            "test/dep@2.0.0",
+            "4:3-4:19",
+            "module `test/dep` with version 2.0.0 requires a /v2 suffix",
+        ),
+        (
+            "test/dep/v2@1.0.0",
+            "4:3-4:22",
+            "module `test/dep/v2` requires major version 2, but got 1.0.0",
+        ),
+    ] {
+        std::fs::write(
+            &path,
+            format!(
+                r#"name = "test/app"
+import {{
+  "test/first@1.0.0",
+  "{spec}"
+}}
+options(deps: {{"test/other": "1.0.0"}})
+"#
+            ),
+        )
+        .unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+}
+
+#[test]
 fn duplicate_module_settings_show_both_declarations() {
     let dir = TestDir::new_empty();
     let path = dir.join("moon.mod");

@@ -564,6 +564,16 @@ fn decode_module_dsl(
                 ModuleVersionError::InvalidSuffix { .. } | ModuleVersionError::MissingSuffix { .. },
             ) => "name",
             ModuleValidationError::ModuleVersion(ModuleVersionError::Mismatch { .. }) => "version",
+            ModuleValidationError::DependencyVersion { index, .. } => {
+                let Some(span) = dependency_span(*index) else {
+                    return error.into();
+                };
+                return located(
+                    error.to_string(),
+                    vec![(ManifestFieldLabel::Syntax, span.clone())],
+                )
+                .into();
+            }
             ModuleValidationError::InvalidSourceChars(_)
             | ModuleValidationError::SourceNotSubdirectory => "source",
             ModuleValidationError::SupportedTargets(cause) => {
