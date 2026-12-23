@@ -535,7 +535,12 @@ fn decode_module_dsl(
             .read("keywords", None)
             .map_err(|_| invalid("keywords", "`keywords` must be an array of strings".into()))?,
         description: options.read("description", None)?,
-        compile_flags: options.read("compile-flags", None)?,
+        compile_flags: options.read("compile-flags", None).map_err(|_| {
+            invalid(
+                "compile-flags",
+                "`compile-flags` must be an array of strings".into(),
+            )
+        })?,
         link_flags: options.read("link-flags", None)?,
         source: options.read("source", None)?,
         rule: options

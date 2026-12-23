@@ -1730,6 +1730,16 @@ fn module_metadata_errors_preserve_the_written_key() {
             "`keywords` must be an array of strings",
         ),
         (
+            r#"options("compile-flags": 42)"#,
+            "2:26-2:28",
+            "`compile-flags` must be an array of strings",
+        ),
+        (
+            r#"options("compile-flags": ["-g", false])"#,
+            "2:26-2:39",
+            "`compile-flags` must be an array of strings",
+        ),
+        (
             "source = \"bad?\"",
             "2:10-2:16",
             "`source` should not contain invalid chars `['?']`",
