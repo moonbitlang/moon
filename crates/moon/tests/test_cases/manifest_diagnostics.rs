@@ -1740,6 +1740,16 @@ fn module_metadata_errors_preserve_the_written_key() {
             "`compile-flags` must be an array of strings",
         ),
         (
+            r#"options("link-flags": "-g")"#,
+            "2:23-2:27",
+            "`link-flags` must be an array of strings",
+        ),
+        (
+            r#"options("link-flags": ["-g", 1])"#,
+            "2:23-2:32",
+            "`link-flags` must be an array of strings",
+        ),
+        (
             "source = \"bad?\"",
             "2:10-2:16",
             "`source` should not contain invalid chars `['?']`",
