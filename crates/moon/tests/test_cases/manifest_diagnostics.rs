@@ -1652,6 +1652,37 @@ fn module_metadata_errors_preserve_the_written_key() {
 }
 
 #[test]
+fn module_target_errors_explain_the_invalid_value() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (declaration, loc, message) in [
+        (
+            "preferred_target = \"jss\"",
+            "2:20-2:25",
+            "invalid backend: jss, only support wasm, wasm-gc, js, native, llvm",
+        ),
+        (
+            "supported_targets = \"js+bad\"",
+            "2:21-2:29",
+            "invalid `supported_targets` expression `js+bad`: unknown token `bad`. Valid examples: `js` or `all-js+wasm-gc`.",
+        ),
+        (
+            "options(\"supported-targets\": 42)",
+            "2:30-2:32",
+            "expected a target expression or an array of target names",
+        ),
+        (
+            "options(\"supported-targets\": [\"jss\"])",
+            "2:30-2:37",
+            "invalid backend: jss, only support wasm, wasm-gc, js, native, llvm",
+        ),
+    ] {
+        std::fs::write(&path, format!("name = \"a/b\"\n{declaration}")).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+}
+
+#[test]
 fn duplicate_module_target_aliases_are_errors_even_when_quiet() {
     let dir = TestDir::new_empty();
     std::fs::write(

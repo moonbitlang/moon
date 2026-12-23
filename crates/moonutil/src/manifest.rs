@@ -461,8 +461,13 @@ fn decode_module_dsl(
             .as_deref()
             .map(TargetBackend::str_to_backend)
             .transpose()
-            .map_err(ModuleValidationError::PreferredTarget)?,
-        supported_targets: options.read("supported_targets", None)?,
+            .map_err(|error| invalid("preferred_target", error.to_string()))?,
+        supported_targets: options.read("supported_targets", None).map_err(|_| {
+            invalid(
+                "supported_targets",
+                "expected a target expression or an array of target names".into(),
+            )
+        })?,
         __moonbit_unstable_prebuild: options.read("--moonbit-unstable-prebuild", None)?,
         ext: Value::Object(options.fields),
     };
@@ -475,6 +480,9 @@ fn decode_module_dsl(
             ModuleValidationError::ModuleVersion(ModuleVersionError::Mismatch { .. }) => "version",
             ModuleValidationError::InvalidSourceChars(_)
             | ModuleValidationError::SourceNotSubdirectory => "source",
+            ModuleValidationError::SupportedTargets(cause) => {
+                return invalid("supported_targets", cause.to_string()).into();
+            }
             _ => return error.into(),
         };
         invalid(name, error.to_string()).into()
