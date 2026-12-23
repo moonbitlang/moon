@@ -1613,6 +1613,45 @@ fn module_identity_errors_point_to_the_declared_value() {
 }
 
 #[test]
+fn module_metadata_errors_preserve_the_written_key() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (declaration, loc, message) in [
+        ("readme = 123", "2:10-2:13", "`readme` must be a string"),
+        ("license = 123", "2:11-2:14", "`license` must be a string"),
+        (
+            "repository = 123",
+            "2:14-2:17",
+            "`repository` must be a string",
+        ),
+        (
+            "description = 123",
+            "2:15-2:18",
+            "`description` must be a string",
+        ),
+        ("source = 123", "2:10-2:13", "`source` must be a string"),
+        (
+            "keywords = [\"ok\", 42]",
+            "2:12-2:22",
+            "`keywords` must be an array of strings",
+        ),
+        (
+            "source = \"bad?\"",
+            "2:10-2:16",
+            "`source` should not contain invalid chars `['?']`",
+        ),
+        (
+            "options(\"root-dir\": \"/abs\")",
+            "2:21-2:27",
+            "`source` not a subdirectory of the parent directory",
+        ),
+    ] {
+        std::fs::write(&path, format!("name = \"a/b\"\n{declaration}")).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+}
+
+#[test]
 fn duplicate_module_target_aliases_are_errors_even_when_quiet() {
     let dir = TestDir::new_empty();
     std::fs::write(

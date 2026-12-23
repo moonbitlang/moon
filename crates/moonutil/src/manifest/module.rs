@@ -160,7 +160,10 @@ pub(super) fn parse(
     let check_value = |name: &str, value: &Value, top_level: bool| {
         let expected = match setting_name(name) {
             "private" if !value.is_boolean() => "a boolean",
-            "name" | "version" | "warnings" | "preferred_target" if !value.is_string() => {
+            "name" | "version" | "warnings" | "preferred_target" | "source" | "readme"
+            | "repository" | "license" | "description"
+                if !value.is_string() =>
+            {
                 "a string"
             }
             "supported_targets" if top_level && !value.is_string() => "a string",

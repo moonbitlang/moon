@@ -447,7 +447,9 @@ fn decode_module_dsl(
         readme: options.read("readme", None)?,
         repository: options.read("repository", None)?,
         license: options.read("license", None)?,
-        keywords: options.read("keywords", None)?,
+        keywords: options
+            .read("keywords", None)
+            .map_err(|_| invalid("keywords", "`keywords` must be an array of strings".into()))?,
         description: options.read("description", None)?,
         compile_flags: options.read("compile-flags", None)?,
         link_flags: options.read("link-flags", None)?,
@@ -471,6 +473,8 @@ fn decode_module_dsl(
                 ModuleVersionError::InvalidSuffix { .. } | ModuleVersionError::MissingSuffix { .. },
             ) => "name",
             ModuleValidationError::ModuleVersion(ModuleVersionError::Mismatch { .. }) => "version",
+            ModuleValidationError::InvalidSourceChars(_)
+            | ModuleValidationError::SourceNotSubdirectory => "source",
             _ => return error.into(),
         };
         invalid(name, error.to_string()).into()
