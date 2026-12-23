@@ -1683,6 +1683,42 @@ fn module_target_errors_explain_the_invalid_value() {
 }
 
 #[test]
+fn module_rule_errors_point_to_the_failing_declaration() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (declaration, loc, message) in [
+        (
+            "options(rule: 42)",
+            "2:15-2:17",
+            "`rule` must be an array in `options(...)`",
+        ),
+        (
+            "rule(name: \"ok\", command: \"build\")\nrule(name: \"bad\")",
+            "3:1-3:5",
+            "invalid `rule`: missing field `command`",
+        ),
+    ] {
+        std::fs::write(&path, format!("name = \"a/b\"\n{declaration}")).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+
+    std::fs::write(
+        &path,
+        r#"name = "a/b"
+rule(name: "copy", command: "first")
+rule(name: "copy", command: "second")"#,
+    )
+    .unwrap();
+    let diagnostic = assert_manifest_error(
+        moon_cmd(&dir).arg("check"),
+        &path,
+        "3:12-3:18",
+        "Duplicate rule name `copy` found in module manifest.",
+    );
+    assert_eq!(diagnostic["children"][0]["loc"], "2:12-2:18");
+}
+
+#[test]
 fn duplicate_module_target_aliases_are_errors_even_when_quiet() {
     let dir = TestDir::new_empty();
     std::fs::write(

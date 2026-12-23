@@ -116,6 +116,38 @@ impl fmt::Display for ManifestFieldLabel {
     }
 }
 
+// Repeated declarations have a span per item. An option array has one for the whole value.
+fn declaration_at<'a>(
+    fields: impl Iterator<Item = &'a crate::moon_pkg::FieldLocation>,
+    index: usize,
+) -> Option<(ManifestFieldLabel, crate::source::Span)> {
+    let field = fields.take(index + 1).last()?;
+    Some(match &field.value {
+        Some(span) => (ManifestFieldLabel::Value(field.name.clone()), span.clone()),
+        None => (
+            ManifestFieldLabel::Key(field.name.clone()),
+            field.key.clone(),
+        ),
+    })
+}
+
+impl crate::module::DuplicateRule {
+    fn declarations(
+        &self,
+        dsl: &crate::moon_pkg::Dsl,
+    ) -> Vec<(ManifestFieldLabel, crate::source::Span)> {
+        // A decoded rule always has a written name, in declaration order.
+        [self.duplicate, self.first]
+            .map(|index| {
+                (
+                    ManifestFieldLabel::Value("name".into()),
+                    dsl.rule_names[index].clone(),
+                )
+            })
+            .into()
+    }
+}
+
 impl ManifestFieldError {
     /// Discovery and planning add context before a command receives the error.
     pub fn in_chain(error: &anyhow::Error) -> Option<&Self> {
@@ -175,6 +207,26 @@ struct ManifestOptions {
 }
 
 impl ManifestOptions {
+    fn read_list<T: DeserializeOwned>(
+        &mut self,
+        name: &str,
+        expected: &str,
+    ) -> Result<Option<Vec<T>>, (usize, String)> {
+        let values = match self.fields.remove(name) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::Array(values)) => values,
+            Some(_) => return Err((0, format!("`{name}` must be {expected}"))),
+        };
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| {
+                T::deserialize(value).map_err(|error| (index, format!("invalid `{name}`: {error}")))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+
     fn read<T: DeserializeOwned>(
         &mut self,
         name: &str,
@@ -363,23 +415,21 @@ fn decode_module_dsl(
     use crate::module_name::ModuleVersionError;
 
     let (mut map, dsl) = module::parse(path, source, warnings)?;
-    let invalid = |name: &str, message: String| {
-        let field = dsl
+    let located = |message, declarations| ManifestFieldError {
+        error_code: crate::diagnostic::INVALID_MOON_MOD_CONFIG,
+        message,
+        path: path.into(),
+        source_text: Some(Arc::clone(source)),
+        declarations,
+    };
+    let declaration = |name: &str, index: usize| {
+        let fields = dsl
             .field_locations
             .iter()
-            .find(|field| module::setting_name(&field.name) == name)
-            .expect("validated module setting has a declaration");
-        ManifestFieldError {
-            error_code: crate::diagnostic::INVALID_MOON_MOD_CONFIG,
-            message,
-            path: path.into(),
-            source_text: Some(Arc::clone(source)),
-            declarations: vec![(
-                ManifestFieldLabel::Value(field.name.clone()),
-                field.value.as_ref().unwrap_or(&field.key).clone(),
-            )],
-        }
+            .filter(|field| module::setting_name(&field.name) == name);
+        declaration_at(fields, index).expect("validated module setting has a declaration")
     };
+    let invalid = |name: &str, message: String| located(message, vec![declaration(name, 0)]);
     if let Some(value) = map.remove("warnings")
         && let Some(warnings) = decode_warnings(value, "moon.mod")?
     {
@@ -454,7 +504,9 @@ fn decode_module_dsl(
         compile_flags: options.read("compile-flags", None)?,
         link_flags: options.read("link-flags", None)?,
         source: options.read("source", None)?,
-        rule: options.read("rule", None)?,
+        rule: options
+            .read_list("rule", "an array in `options(...)`")
+            .map_err(|(index, message)| located(message, vec![declaration("rule", index)]))?,
         warn_list: options.read("warnings", None)?,
         scripts: options.read("scripts", None)?,
         preferred_target: preferred_target
@@ -482,6 +534,9 @@ fn decode_module_dsl(
             | ModuleValidationError::SourceNotSubdirectory => "source",
             ModuleValidationError::SupportedTargets(cause) => {
                 return invalid("supported_targets", cause.to_string()).into();
+            }
+            ModuleValidationError::DuplicateRule(rule) => {
+                return located(error.to_string(), rule.declarations(&dsl)).into();
             }
             _ => return error.into(),
         };
