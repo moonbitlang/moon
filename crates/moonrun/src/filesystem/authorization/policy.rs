@@ -22,7 +22,9 @@ use super::grant::GrantSource;
 use super::path::{canonicalize_entry_path, canonicalize_existing_prefix, directory_path};
 #[cfg(unix)]
 use super::system_reads;
-use super::{FileGrant, FsAuthorizer, FsOperation, FsPath, FsTarget};
+use super::{
+    Authorization, FileGrant, FsAuthorizer, FsOperation, FsPath, FsTarget, ResolvedTargets,
+};
 use crate::filesystem::{CreateMode, FsError, OpenAccess};
 use crate::policy::{AccessRights, FsPolicy};
 use crate::runtime::WorkingDirectory;
@@ -33,6 +35,15 @@ pub(crate) struct PolicyAuthorizer {
     policy: Option<FsPolicy>,
     working_directory: Arc<WorkingDirectory>,
     additional: Option<Box<dyn FsAuthorizer>>,
+}
+
+impl Authorization {
+    fn without_path(rights: AccessRights) -> Self {
+        Self {
+            rights,
+            targets: ResolvedTargets::None,
+        }
+    }
 }
 
 impl PolicyAuthorizer {
@@ -50,7 +61,7 @@ impl PolicyAuthorizer {
 
     // Internal checks for the two rename entries use only the built-in rules.
     // The additional authorizer receives the original request once.
-    fn policy_access(&self, operation: FsOperation<'_>) -> Result<AccessRights, FsError> {
+    fn policy_access(&self, operation: FsOperation<'_>) -> Result<Authorization, FsError> {
         let acquired = match operation {
             FsOperation::ReadResource(file)
             | FsOperation::WriteResource(file)
@@ -64,13 +75,13 @@ impl PolicyAuthorizer {
         };
         if let Some(FileGrant(GrantSource::Acquired(access))) = acquired {
             return if access.contains(operation.requirements().0) {
-                Ok(*access)
+                Ok(Authorization::without_path(*access))
             } else {
                 Err(FsError::Denied)
             };
         }
         let Some(policy) = &self.policy else {
-            return Ok(AccessRights::READ_WRITE);
+            return Ok(Authorization::without_path(AccessRights::READ_WRITE));
         };
         // Operation interpretation stays here; the policy layer only matches
         // resolved targets against read/write rules, in policy-group order.
@@ -82,15 +93,26 @@ impl PolicyAuthorizer {
             FsOperation::ReadResource(_file)
             | FsOperation::WriteResource(_file)
             | FsOperation::ListDirectory(FsTarget::File(_file))
-            | FsOperation::Flush(_file) => return Ok(AccessRights::READ_WRITE),
+            | FsOperation::Flush(_file) => {
+                return Ok(Authorization::without_path(AccessRights::READ_WRITE));
+            }
             // The built-in policy requires both entries to be writable for all rename options.
             FsOperation::Rename {
                 source,
                 destination,
                 options: _options,
             } => {
-                self.target_access(policy, operation, FsTarget::Path(source), entry)?;
-                (FsTarget::Path(destination), entry)
+                let (_, source) =
+                    self.target_access(policy, operation, FsTarget::Path(source), entry)?;
+                let (rights, destination) =
+                    self.target_access(policy, operation, FsTarget::Path(destination), entry)?;
+                return Ok(Authorization {
+                    rights,
+                    targets: ResolvedTargets::Rename {
+                        source: source.ok_or(FsError::Denied)?,
+                        destination: destination.ok_or(FsError::Denied)?,
+                    },
+                });
             }
             // These creation options are visible to other authorizers. Built-in
             // write admission applies to the new entry in either case.
@@ -111,7 +133,9 @@ impl PolicyAuthorizer {
             | FsOperation::Chmod(path)
             | FsOperation::WriteFile(path)
             | FsOperation::CreateDirectories(path) => (FsTarget::Path(path), object),
-            FsOperation::Kind(FsTarget::File(_)) => return Ok(AccessRights::READ_WRITE),
+            FsOperation::Kind(FsTarget::File(_)) => {
+                return Ok(Authorization::without_path(AccessRights::READ_WRITE));
+            }
             FsOperation::ListDirectory(target)
             | FsOperation::Kind(target)
             | FsOperation::Metadata(target) => (target, object),
@@ -120,7 +144,7 @@ impl PolicyAuthorizer {
             }
             FsOperation::Lock {
                 exclusive: false, ..
-            } => return Ok(AccessRights::READ_WRITE),
+            } => return Ok(Authorization::without_path(AccessRights::READ_WRITE)),
             FsOperation::Lock {
                 file,
                 exclusive: true,
@@ -128,10 +152,16 @@ impl PolicyAuthorizer {
             // Windows handle watching retains its existing admission. Linux
             // inotify supplies a pathname; macOS kqueue supplies a file grant.
             #[cfg(windows)]
-            FsOperation::Watch(FsTarget::File(_)) => return Ok(AccessRights::READ_WRITE),
+            FsOperation::Watch(FsTarget::File(_)) => {
+                return Ok(Authorization::without_path(AccessRights::READ_WRITE));
+            }
             FsOperation::Watch(target) => (target, object),
         };
-        self.target_access(policy, operation, target, resolve)
+        let (rights, resolved) = self.target_access(policy, operation, target, resolve)?;
+        Ok(Authorization {
+            rights,
+            targets: resolved.map_or(ResolvedTargets::None, ResolvedTargets::One),
+        })
     }
 
     fn target_access(
@@ -140,7 +170,7 @@ impl PolicyAuthorizer {
         operation: FsOperation<'_>,
         target: FsTarget<'_>,
         resolve: fn(&Path) -> Result<PathBuf, FsError>,
-    ) -> Result<AccessRights, FsError> {
+    ) -> Result<(AccessRights, Option<PathBuf>), FsError> {
         let (required, read_metadata) = operation.requirements();
         let (path, diagnostic) = match target {
             FsTarget::Path(FsPath::Cwd(path)) => (
@@ -160,7 +190,7 @@ impl PolicyAuthorizer {
                 )
             }
             FsTarget::File(file) => match &file.0 {
-                GrantSource::Stdio => return Ok(AccessRights::READ_WRITE),
+                GrantSource::Stdio => return Ok((AccessRights::READ_WRITE, None)),
                 GrantSource::Acquired(_) => unreachable!("acquired grant was checked above"),
                 GrantSource::Untracked => (None, "\"<untracked resource>\"".to_owned()),
             },
@@ -176,12 +206,13 @@ impl PolicyAuthorizer {
                 }
                 _ => path.as_deref(),
             };
-            if let (Some(requested), Some(resolved)) = (requested, resolved.as_deref())
-                && system_reads::allows(&operation, requested, resolved)
+            if let (Some(requested), Some(observed)) = (requested, resolved.as_deref())
+                && system_reads::allows(&operation, requested, observed)
             {
-                return Ok(policy
-                    .granted_access(Some(resolved))
-                    .union(AccessRights::READ));
+                let rights = policy
+                    .granted_access(Some(observed))
+                    .union(AccessRights::READ);
+                return Ok((rights, resolved));
             }
         }
         policy
@@ -194,20 +225,26 @@ impl PolicyAuthorizer {
                 .authorize(resolved.as_deref(), AccessRights::READ, &diagnostic)
                 .map_err(|_| FsError::Denied)?;
         }
-        Ok(policy.granted_access(resolved.as_deref()))
+        Ok((policy.granted_access(resolved.as_deref()), resolved))
+    }
+
+    pub(in crate::filesystem) fn authorize_with_targets(
+        &self,
+        operation: FsOperation<'_>,
+    ) -> Result<Authorization, FsError> {
+        let mut authorization = self.policy_access(operation)?;
+        if let Some(authorizer) = &self.additional {
+            let allowed = authorizer.authorize(operation)?;
+            authorization.rights = authorization.rights.intersection(allowed);
+            operation.check_grant(authorization.rights)?;
+        }
+        Ok(authorization)
     }
 }
 
 impl FsAuthorizer for PolicyAuthorizer {
     fn authorize(&self, operation: FsOperation<'_>) -> Result<AccessRights, FsError> {
-        let ceiling = self.policy_access(operation)?;
-        let Some(authorizer) = &self.additional else {
-            return Ok(ceiling);
-        };
-        let allowed = authorizer.authorize(operation)?;
-        let granted = ceiling.intersection(allowed);
-        operation.check_grant(granted)?;
-        Ok(granted)
+        Ok(self.authorize_with_targets(operation)?.rights)
     }
 }
 
@@ -280,5 +317,100 @@ impl FsOperation<'_> {
             | Self::AccessCheck { .. } => AccessRights::READ,
         };
         (access, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filesystem::os::{CrossDevice, RenameOptions};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn resolved_targets_follow_policy_checks_and_preserve_rename_order() {
+        struct RestrictRename(Arc<AtomicUsize>);
+
+        impl FsAuthorizer for RestrictRename {
+            fn authorize(&self, operation: FsOperation<'_>) -> Result<AccessRights, FsError> {
+                assert!(matches!(operation, FsOperation::Rename { .. }));
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(AccessRights::WRITE)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let config = root.join("policy.toml");
+        std::fs::write(&config, "[fs]\nread = ['*']\nwrite = ['allowed']").unwrap();
+        let allowed = root.join("allowed");
+        std::fs::create_dir(&allowed).unwrap();
+        let (policy, _) = crate::policy::load_file(&config).unwrap();
+        let cwd = Arc::new(WorkingDirectory::Fixed(root));
+        let authorizer = PolicyAuthorizer::new(Some(policy.filesystem()), cwd.clone(), None);
+        let read = FsOperation::Read(FsPath::Cwd("allowed/missing/file".as_ref()));
+        let result = authorizer.authorize_with_targets(read).unwrap();
+        assert_eq!(
+            result,
+            Authorization {
+                rights: AccessRights::READ_WRITE,
+                targets: ResolvedTargets::One(allowed.join("missing").join("file")),
+            }
+        );
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let authorizer = PolicyAuthorizer::new(
+            Some(policy.filesystem()),
+            cwd,
+            Some(Box::new(RestrictRename(calls.clone()))),
+        );
+        let rename = |source: &'static str, destination: &'static str| FsOperation::Rename {
+            source: FsPath::Cwd(source.as_ref()),
+            destination: FsPath::Cwd(destination.as_ref()),
+            options: RenameOptions {
+                replace: true,
+                cross_device: CrossDevice::Reject,
+            },
+        };
+        for operation in [
+            rename("outside", "allowed/to"),
+            rename("allowed/from", "outside"),
+        ] {
+            assert!(matches!(
+                authorizer.authorize_with_targets(operation),
+                Err(FsError::Denied)
+            ));
+        }
+        let result = authorizer
+            .authorize_with_targets(rename("allowed/from", "allowed/to"))
+            .unwrap();
+        assert_eq!(
+            result,
+            Authorization {
+                rights: AccessRights::WRITE,
+                targets: ResolvedTargets::Rename {
+                    source: allowed.join("from"),
+                    destination: allowed.join("to"),
+                },
+            }
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn unrestricted_paths_and_acquired_grants_need_no_resolution() {
+        let cwd = Arc::new(WorkingDirectory::Ambient);
+        let unrestricted = PolicyAuthorizer::new(None, cwd.clone(), None);
+        let read = FsOperation::Read(FsPath::Cwd("file".as_ref()));
+        assert_eq!(
+            unrestricted.authorize_with_targets(read).unwrap().targets,
+            ResolvedTargets::None
+        );
+
+        let restricted = PolicyAuthorizer::new(Some(FsPolicy::default()), cwd, None);
+        let grant = FileGrant::acquired(AccessRights::READ);
+        let result = restricted
+            .authorize_with_targets(FsOperation::ReadResource(&grant))
+            .unwrap();
+        assert_eq!(result, Authorization::without_path(AccessRights::READ));
     }
 }

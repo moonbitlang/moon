@@ -30,6 +30,7 @@ mod system_reads;
 pub(crate) use grant::FileGrant;
 
 use std::ffi::OsStr;
+use std::path::PathBuf;
 
 use super::os::RawFile;
 use super::{CreateMode, FsError, OpenAccess};
@@ -52,6 +53,24 @@ pub(crate) enum FsPath<'a> {
 pub(crate) enum FsTarget<'a> {
     Path(FsPath<'a>),
     File(&'a FileGrant),
+}
+
+/// Names observed during admission, not stable file identities. Native *at
+/// calls still use the original directory handle and unmodified child name.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ResolvedTargets {
+    None,
+    One(PathBuf),
+    Rename {
+        source: PathBuf,
+        destination: PathBuf,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Authorization {
+    pub(super) rights: AccessRights,
+    pub(super) targets: ResolvedTargets,
 }
 
 /// Bound to a Run at construction. An error denies the operation. Async file
