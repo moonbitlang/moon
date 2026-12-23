@@ -254,7 +254,7 @@ fn host_authorizer_caps_the_open_grant_and_checks_extra_metadata_before_truncati
         false,
         0,
         0o600,
-        stat::STAT_FILE_SIZE,
+        stat_layout::STAT_FILE_SIZE,
         32,
     )
     .unwrap();
