@@ -16,195 +16,15 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! Generic-stat request validation, Job authorization, and guest result encoding.
+//! Authorization and execution of generic metadata Jobs.
 
-use std::ffi::OsString;
-
+use super::stat_layout::{PackedStat, STAT_FILE_KIND, StatRequest};
 use crate::async_host::{AsyncHostError, AsyncHostResult};
-use crate::filesystem::metadata::{file_kind_code, query_resource_stat};
-use crate::filesystem::os::stat::{self, StatValues};
-#[cfg(test)]
-use crate::filesystem::os::stat::{FileKind, StatTimestamp};
+use crate::filesystem::metadata::query_resource_stat;
+use crate::filesystem::os::stat;
 use crate::filesystem::{FsOperation, FsTarget, HostFs, raw_file_handle};
 use crate::resource::ResourceRef;
-
-pub(super) const STAT_FILE_KIND: u32 = 0x0001;
-pub(super) const STAT_FILE_SIZE: u32 = 0x0002;
-pub(super) const STAT_DEVICE_ID: u32 = 0x0004;
-pub(super) const STAT_FILE_ID: u32 = 0x0008;
-pub(super) const STAT_ACCESS_TIME: u32 = 0x0010;
-pub(super) const STAT_MODIFY_TIME: u32 = 0x0020;
-pub(super) const STAT_CHANGE_TIME: u32 = 0x0040;
-pub(super) const STAT_CREATE_TIME: u32 = 0x0080;
-
-pub(crate) const STAT_OPEN_IDENTITY: u32 = STAT_FILE_KIND | STAT_DEVICE_ID | STAT_FILE_ID;
-
-const STAT_SUPPORTED_PROPERTY_MASK: u32 = 0x00ff;
-const STAT_HEADER_LEN: usize = 8;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct StatRequest {
-    mask: u32,
-    encoded_len: usize,
-}
-
-impl StatRequest {
-    pub(super) const fn open_identity() -> Self {
-        // Each identity property occupies one 64-bit word after the header.
-        Self {
-            mask: STAT_OPEN_IDENTITY,
-            encoded_len: STAT_HEADER_LEN
-                + STAT_OPEN_IDENTITY.count_ones() as usize * std::mem::size_of::<u64>(),
-        }
-    }
-
-    pub(super) fn new(mask: u32, capacity: u32) -> AsyncHostResult<Self> {
-        let header_len = u32::try_from(STAT_HEADER_LEN).map_err(|_| AsyncHostError::Fault)?;
-        if mask & !STAT_SUPPORTED_PROPERTY_MASK != 0
-            || capacity < header_len
-            || capacity > i32::MAX as u32
-        {
-            return Err(AsyncHostError::Inval);
-        }
-        let property_words = (0..8)
-            .filter(|bit| mask & (1 << bit) != 0)
-            .map(|bit| if bit < 4 { 1 } else { 2 })
-            .sum::<usize>();
-        let encoded_len = STAT_HEADER_LEN + property_words * 8;
-        if encoded_len > capacity as usize {
-            return Err(AsyncHostError::Inval);
-        }
-        Ok(Self { mask, encoded_len })
-    }
-
-    pub(super) fn mask(self) -> u32 {
-        self.mask
-    }
-
-    pub(super) fn fields(self) -> u32 {
-        [
-            (STAT_FILE_KIND, stat::KIND),
-            (STAT_FILE_SIZE, stat::SIZE),
-            (STAT_DEVICE_ID, stat::DEVICE_ID),
-            (STAT_FILE_ID, stat::FILE_ID),
-            (STAT_ACCESS_TIME, stat::ACCESS_TIME),
-            (STAT_MODIFY_TIME, stat::MODIFY_TIME),
-            (STAT_CHANGE_TIME, stat::CHANGE_TIME),
-            (STAT_CREATE_TIME, stat::CREATE_TIME),
-        ]
-        .into_iter()
-        .filter(|(abi, _)| self.mask & abi != 0)
-        .fold(0, |fields, (_, field)| fields | field)
-    }
-
-    pub(super) fn encoded_len(self) -> usize {
-        self.encoded_len
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct PackedStat {
-    request: StatRequest,
-    bytes: Box<[u8]>,
-}
-
-impl PackedStat {
-    pub(super) fn new(request: StatRequest, values: StatValues) -> Self {
-        let mut bytes = vec![0; request.encoded_len()];
-        let mut returned_mask = 0_u32;
-        let mut offset = STAT_HEADER_LEN;
-
-        for bit in 0..8 {
-            let property = 1_u32 << bit;
-            if request.mask() & property == 0 {
-                continue;
-            }
-            let mut write_word = |value: [u8; 8]| {
-                bytes[offset..offset + 8].copy_from_slice(&value);
-                offset += 8;
-            };
-            match property {
-                STAT_FILE_KIND => {
-                    if let Some(value) = values.kind {
-                        returned_mask |= property;
-                        write_word(u64::from(file_kind_code(value) as u32).to_le_bytes());
-                    } else {
-                        offset += 8;
-                    }
-                }
-                STAT_FILE_SIZE => {
-                    if let Some(value) = values.size {
-                        returned_mask |= property;
-                        write_word(value.to_le_bytes());
-                    } else {
-                        offset += 8;
-                    }
-                }
-                STAT_DEVICE_ID => {
-                    if let Some(value) = values.device_id {
-                        returned_mask |= property;
-                        write_word(value.to_le_bytes());
-                    } else {
-                        offset += 8;
-                    }
-                }
-                STAT_FILE_ID => {
-                    if let Some(value) = values.file_id {
-                        returned_mask |= property;
-                        write_word(value.to_le_bytes());
-                    } else {
-                        offset += 8;
-                    }
-                }
-                STAT_ACCESS_TIME | STAT_MODIFY_TIME | STAT_CHANGE_TIME | STAT_CREATE_TIME => {
-                    let value = match property {
-                        STAT_ACCESS_TIME => values.access_time,
-                        STAT_MODIFY_TIME => values.modify_time,
-                        STAT_CHANGE_TIME => values.change_time,
-                        STAT_CREATE_TIME => values.create_time,
-                        _ => unreachable!(),
-                    };
-                    if let Some(value) = value {
-                        returned_mask |= property;
-                        write_word(value.seconds.to_le_bytes());
-                        write_word(value.nanoseconds.to_le_bytes());
-                    } else {
-                        offset += 16;
-                    }
-                }
-                _ => unreachable!(),
-            }
-        }
-
-        bytes[0..4].copy_from_slice(&(request.encoded_len() as u32).to_le_bytes());
-        bytes[4..8].copy_from_slice(&returned_mask.to_le_bytes());
-        Self {
-            request,
-            bytes: bytes.into_boxed_slice(),
-        }
-    }
-
-    pub(super) fn as_bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    pub(super) fn scalar(&self, property: u32) -> Option<u64> {
-        if property.count_ones() != 1 || self.request.mask() & property == 0 {
-            return None;
-        }
-        // Read the fixed slot, not the returned-property mask: legacy open
-        // getters exposed an unavailable identity value as zero.
-        let property_index = property.trailing_zeros();
-        let preceding_words = (0..property_index)
-            .filter(|bit| self.request.mask() & (1 << bit) != 0)
-            .map(|bit| if bit < 4 { 1 } else { 2 })
-            .sum::<usize>();
-        self.bytes
-            .get(STAT_HEADER_LEN + preceding_words * 8..STAT_HEADER_LEN + (preceding_words + 1) * 8)
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u64::from_le_bytes)
-    }
-}
+use std::ffi::OsString;
 
 pub(super) fn run_fstatx_job(
     filesystem: &HostFs,
@@ -259,35 +79,9 @@ pub(super) fn run_statx_job(
 
 #[cfg(test)]
 mod tests {
+    use super::super::stat_layout::*;
     use super::*;
     use crate::resource::Resource;
-
-    #[test]
-    fn request_layout_is_stable_for_every_supported_mask() {
-        for mask in 0..=STAT_SUPPORTED_PROPERTY_MASK {
-            let expected_words = (0..8)
-                .filter(|bit| mask & (1 << bit) != 0)
-                .map(|bit| if bit < 4 { 1 } else { 2 })
-                .sum::<usize>();
-            let expected_len = STAT_HEADER_LEN + expected_words * 8;
-
-            let request = StatRequest::new(mask, u32::try_from(expected_len).unwrap()).unwrap();
-
-            assert_eq!(request.mask(), mask);
-            assert_eq!(request.encoded_len(), expected_len);
-        }
-    }
-
-    #[test]
-    fn request_rejects_unknown_properties_and_short_buffers() {
-        assert_eq!(StatRequest::new(0x0100, 8), Err(AsyncHostError::Inval));
-        assert_eq!(StatRequest::new(0, 7), Err(AsyncHostError::Inval));
-        assert_eq!(StatRequest::new(0, u32::MAX), Err(AsyncHostError::Inval));
-        assert_eq!(
-            StatRequest::new(STAT_CREATE_TIME, 23),
-            Err(AsyncHostError::Inval)
-        );
-    }
 
     #[test]
     fn individual_queries_preserve_native_properties_and_abi_slots() {
@@ -334,40 +128,6 @@ mod tests {
                 assert_eq!(&bytes[8..], &full[slot]);
             }
         }
-    }
-
-    #[test]
-    fn packed_result_uses_fixed_little_endian_slots_and_returned_mask() {
-        let mask = STAT_FILE_KIND | STAT_FILE_SIZE | STAT_MODIFY_TIME | STAT_CREATE_TIME;
-        let request = StatRequest::new(mask, 56).unwrap();
-        let packed = PackedStat::new(
-            request,
-            StatValues {
-                kind: Some(FileKind::Directory),
-                size: None,
-                modify_time: Some(StatTimestamp {
-                    seconds: -2,
-                    nanoseconds: 123,
-                }),
-                create_time: None,
-                ..StatValues::default()
-            },
-        );
-
-        assert_eq!(packed.as_bytes().len(), 56);
-        assert_eq!(&packed.as_bytes()[0..4], &56_u32.to_le_bytes());
-        assert_eq!(
-            &packed.as_bytes()[4..8],
-            &(STAT_FILE_KIND | STAT_MODIFY_TIME).to_le_bytes()
-        );
-        assert_eq!(&packed.as_bytes()[8..16], &2_u64.to_le_bytes());
-        assert_eq!(&packed.as_bytes()[16..24], &[0; 8]);
-        assert_eq!(&packed.as_bytes()[24..32], &(-2_i64).to_le_bytes());
-        assert_eq!(&packed.as_bytes()[32..40], &123_i64.to_le_bytes());
-        assert_eq!(&packed.as_bytes()[40..56], &[0; 16]);
-        assert_eq!(packed.scalar(STAT_FILE_KIND), Some(2));
-        assert_eq!(packed.scalar(STAT_FILE_SIZE), Some(0));
-        assert_eq!(packed.scalar(STAT_DEVICE_ID), None);
     }
 
     #[cfg(unix)]

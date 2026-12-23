@@ -28,7 +28,7 @@ use crate::async_host::{AsyncHostError, AsyncHostResult};
 use crate::resource::{Resource, ResourcePublication, ResourceRef};
 use crate::upstream::ported_fns;
 
-use super::stat::{PackedStat, StatRequest};
+use super::stat_layout::{PackedStat, StatRequest};
 use super::{FileTimeResult, OpenJobResult, RealpathJobResult, job_path, take_execution_path};
 use crate::filesystem::metadata::query_resource_stat;
 use crate::filesystem::os::stat::StatValues;

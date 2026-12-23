@@ -21,6 +21,7 @@
 mod console;
 mod runner;
 mod stat;
+mod stat_layout;
 
 use super::metadata::legacy::FileTimeResult;
 
@@ -32,7 +33,7 @@ use crate::filesystem::{FsPath, HostFs, raw_file_handle};
 use crate::guest_memory::GuestMemory;
 use crate::resource::{Resource, ResourcePublication, ResourceRef};
 
-use stat::{PackedStat, STAT_DEVICE_ID, STAT_FILE_ID, STAT_FILE_KIND, StatRequest};
+use stat_layout::{PackedStat, STAT_DEVICE_ID, STAT_FILE_ID, STAT_FILE_KIND, StatRequest};
 
 struct CancellableIo;
 
@@ -45,7 +46,7 @@ impl super::os::BlockingIo for CancellableIo {
     }
 }
 
-pub(crate) const STAT_OPEN_IDENTITY: u32 = stat::STAT_OPEN_IDENTITY;
+pub(crate) const STAT_OPEN_IDENTITY: u32 = stat_layout::STAT_OPEN_IDENTITY;
 
 #[derive(Debug)]
 pub(crate) struct OpenJobResult {
