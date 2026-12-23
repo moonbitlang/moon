@@ -335,10 +335,12 @@ fn read_module_dsl_file(
     let context = || format!("failed to load `{}`", display_path.display());
     let contents = std::fs::read_to_string(path).with_context(context)?;
     let source = SourceText::shared(contents);
-    let mut map = module::parse(display_path, &source, warnings).map_err(|error| {
+    decode_module_dsl(display_path, &source, warnings).map_err(|error| {
         // Dependency paths may be temporary. Keep the resolver's module/version
         // context instead of presenting a bare moon.mod as the user's file.
-        if path != display_path {
+        if path != display_path
+            && let Some(error) = ManifestFieldError::in_chain(&error)
+        {
             let location = error.locations().next().unwrap().1.start;
             anyhow::anyhow!(
                 "Parsing error: {} at line {}, column {}",
@@ -348,9 +350,36 @@ fn read_module_dsl_file(
             )
             .context(context())
         } else {
-            error.into()
+            error
         }
-    })?;
+    })
+}
+
+fn decode_module_dsl(
+    path: &Path,
+    source: &Arc<SourceText>,
+    warnings: &mut Vec<ModuleManifestWarning>,
+) -> anyhow::Result<MoonMod> {
+    use crate::module_name::ModuleVersionError;
+
+    let (mut map, dsl) = module::parse(path, source, warnings)?;
+    let invalid = |name: &str, message: String| {
+        let field = dsl
+            .field_locations
+            .iter()
+            .find(|field| module::setting_name(&field.name) == name)
+            .expect("validated module setting has a declaration");
+        ManifestFieldError {
+            error_code: crate::diagnostic::INVALID_MOON_MOD_CONFIG,
+            message,
+            path: path.into(),
+            source_text: Some(Arc::clone(source)),
+            declarations: vec![(
+                ManifestFieldLabel::Value(field.name.clone()),
+                field.value.as_ref().unwrap_or(&field.key).clone(),
+            )],
+        }
+    };
     if let Some(value) = map.remove("warnings")
         && let Some(warnings) = decode_warnings(value, "moon.mod")?
     {
@@ -407,7 +436,7 @@ fn read_module_dsl_file(
             .as_deref()
             .map(semver::Version::parse)
             .transpose()
-            .map_err(ModuleValidationError::Version)?,
+            .map_err(|err| invalid("version", ModuleValidationError::Version(err).to_string()))?,
         // Absence is allowed, but an explicit null is not a visibility choice.
         private: options
             .fields
@@ -435,7 +464,17 @@ fn read_module_dsl_file(
         __moonbit_unstable_prebuild: options.read("--moonbit-unstable-prebuild", None)?,
         ext: Value::Object(options.fields),
     };
-    module.validated().map_err(anyhow::Error::new)
+    module.validated().map_err(|error| {
+        let name = match &error {
+            ModuleValidationError::EmptyName
+            | ModuleValidationError::ModuleVersion(
+                ModuleVersionError::InvalidSuffix { .. } | ModuleVersionError::MissingSuffix { .. },
+            ) => "name",
+            ModuleValidationError::ModuleVersion(ModuleVersionError::Mismatch { .. }) => "version",
+            _ => return error.into(),
+        };
+        invalid(name, error.to_string()).into()
+    })
 }
 
 pub fn read_module_from_json(path: &Path) -> Result<MoonMod, MoonModJSONFormatError> {

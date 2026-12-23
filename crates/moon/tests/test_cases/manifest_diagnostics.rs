@@ -1575,6 +1575,44 @@ fn deprecated_package_options_highlight_keys_before_compiling() {
 }
 
 #[test]
+fn module_identity_errors_point_to_the_declared_value() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (source, loc, message) in [
+        ("name = 1", "1:8-1:9", "`name` must be a string"),
+        ("name = \"\"", "1:8-1:10", "`name` should not be empty"),
+        (
+            "name = \"a/b\"\nversion = false",
+            "2:11-2:16",
+            "`version` must be a string",
+        ),
+        (
+            "name = \"a/b\"\nversion = \"1.x\"",
+            "2:11-2:16",
+            "`version` bad format",
+        ),
+        (
+            "name = \"a/b/v1\"",
+            "1:8-1:16",
+            "module `a/b/v1` major-version suffix must be /v2 or higher",
+        ),
+        (
+            "name = \"a/b\"\nversion = \"2.0.0\"",
+            "1:8-1:13",
+            "module `a/b` with version 2.0.0 requires a /v2 suffix",
+        ),
+        (
+            "name = \"a/b/v2\"\nversion = \"1.0.0\"",
+            "2:11-2:18",
+            "module `a/b/v2` requires major version 2, but got 1.0.0",
+        ),
+    ] {
+        std::fs::write(&path, source).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+}
+
+#[test]
 fn duplicate_module_target_aliases_are_errors_even_when_quiet() {
     let dir = TestDir::new_empty();
     std::fs::write(
