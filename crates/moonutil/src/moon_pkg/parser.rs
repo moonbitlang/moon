@@ -115,8 +115,7 @@ fn import_body<'a>() -> impl Rule<'a, ImportBody> {
     let item = string()
         .spanned()
         .then(alias.or_not())
-        .then(just(T::Star).to_span().or_not())
-        .map(|((path, alias), star)| ImportItem { path, alias, star })
+        .map(|(path, alias)| ImportItem { path, alias })
         .spanned();
     let items = list(T::LBrace, item, T::RBrace);
     let kind = select! { T::String(s) if matches!(s.as_str(), "test" | "wbtest") => s }.spanned();
@@ -349,7 +348,7 @@ fn syntax_keeps_nested_value_spans_in_the_original_text() {
 
 #[test]
 fn syntax_keeps_cfg_and_import_item_locations_before_target_selection() {
-    let source = "#cfg(not(target = \"native\"))\r\nimport { \"猫\" @cat * } for \"test\";";
+    let source = "#cfg(not(target = \"native\"))\r\nimport { \"猫\" @cat } for \"test\";";
     let [declaration] = parse_syntax(source).unwrap().try_into().unwrap();
     let Declaration::Import {
         conditions,
@@ -370,10 +369,9 @@ fn syntax_keeps_cfg_and_import_item_locations_before_target_selection() {
     assert_eq!(spelling(&args[0].span), "target = \"native\"");
     assert_eq!(spelling(&keyword), "import");
     let item = &items[0];
-    assert_eq!(spelling(&item.span), "\"猫\" @cat *");
+    assert_eq!(spelling(&item.span), "\"猫\" @cat");
     assert_eq!(spelling(&item.path.span), "\"猫\"");
     assert_eq!(spelling(&item.alias.as_ref().unwrap().span), "@cat");
-    assert_eq!(spelling(item.star.as_ref().unwrap()), "*");
     assert_eq!(spelling(&kind.unwrap().span), "\"test\"");
 }
 
@@ -391,7 +389,6 @@ import {{ "example/common" }}
 import {{
   "example/default",
   "example/renamed" @renamed,
-  "example/all" *,
 }} {suffix}
 import {{ "example/after" }}
 "#,
@@ -406,7 +403,6 @@ import {{ "example/after" }}
                     json!([
                         {"path": "example/default", "targets": ["Native", "LLVM"]},
                         {"path": "example/renamed", "alias": "renamed", "targets": ["Native", "LLVM"]},
-                        {"path": "example/all", "import-all": true, "targets": ["Native", "LLVM"]},
                     ]),
                 ),
                 ("import".to_owned(), json!(["example/after"])),
@@ -691,53 +687,6 @@ import {
             {
                 "path": "path/to/pkg",
                 "alias": "pkg-A"
-            }
-        ])
-    );
-}
-
-#[test]
-fn parse_import_all_alias() {
-    let source = r#"
-import {
-  "path/to/pkg" *,
-}
-    "#;
-
-    let ast = parse(source).unwrap();
-
-    assert_eq!(ast.entries.len(), 1);
-    assert_eq!(ast.entries[0].0, "import");
-    assert_eq!(
-        ast.entries[0].1,
-        json!([
-            {
-                "path": "path/to/pkg",
-                "import-all": true
-            }
-        ])
-    );
-}
-
-#[test]
-fn parse_import_all_with_named_alias() {
-    let source = r#"
-import {
-  "path/to/pkg" @pkg *,
-}
-    "#;
-
-    let ast = parse(source).unwrap();
-
-    assert_eq!(ast.entries.len(), 1);
-    assert_eq!(ast.entries[0].0, "import");
-    assert_eq!(
-        ast.entries[0].1,
-        json!([
-            {
-                "path": "path/to/pkg",
-                "alias": "pkg",
-                "import-all": true
             }
         ])
     );

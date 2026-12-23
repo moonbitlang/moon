@@ -839,7 +839,6 @@ mod tests {
             dependency_target,
             DepEdge {
                 alias: Some("dependency".into()),
-                import_all: false,
                 declaration: None,
                 kind: TargetKind::Source,
             },

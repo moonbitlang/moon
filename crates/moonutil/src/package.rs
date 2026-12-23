@@ -68,11 +68,6 @@ pub enum PkgJSONImportItem {
         #[serde(skip_serializing_if = "Option::is_none")]
         alias: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[serde(alias = "import-all")]
-        #[serde(rename(serialize = "import-all"))]
-        #[schemars(rename = "import-all")]
-        import_all: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         value: Option<Vec<String>>,
         #[serde(flatten, skip_serializing)]
         #[schemars(skip)]
@@ -667,7 +662,6 @@ pub struct MoonPkg {
 pub struct ImportSource {
     pub location: crate::source::SourceLocation,
     pub alias: Option<crate::source::Span>,
-    pub import_all: Option<crate::source::Span>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -697,8 +691,6 @@ pub enum Import {
         alias: Option<String>,
         #[serde(default)]
         sub_package: bool,
-        #[serde(default, alias = "import-all")]
-        import_all: bool,
         /// Backends selected by an import block's `#cfg`; absent means unconditional.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         targets: Option<IndexSet<TargetBackend>>,
@@ -726,40 +718,36 @@ impl Import {
         }
     }
 
-    /// Legacy JSON treats an empty alias as omitted for ordinary imports.
-    fn from_json(path: String, alias: Option<String>, import_all: bool) -> Self {
-        let alias = alias.filter(|alias| import_all || !alias.is_empty());
-        if alias.is_none() && !import_all {
-            Self::Simple(path.into())
-        } else {
-            Self::Alias {
-                path: path.into(),
-                alias,
-                sub_package: false,
-                import_all,
-                targets: None,
-            }
-        }
+    fn from_json(path: String, alias: Option<String>) -> anyhow::Result<Self> {
+        let Some(alias) = alias.filter(|alias| !alias.is_empty()) else {
+            return Ok(Self::Simple(path.into()));
+        };
+        // The compiler interprets a leading '*' in an interface alias as a wildcard.
+        anyhow::ensure!(
+            !alias.starts_with('*'),
+            "invalid import alias `{alias}` for `{path}`"
+        );
+        Ok(Self::Alias {
+            path: path.into(),
+            alias: Some(alias),
+            sub_package: false,
+            targets: None,
+        })
     }
 }
 
-pub fn pkg_json_imports_to_imports(source: Option<PkgJSONImport>) -> Vec<Import> {
+pub fn pkg_json_imports_to_imports(source: Option<PkgJSONImport>) -> anyhow::Result<Vec<Import>> {
     match source {
-        None => Vec::new(),
+        None => Ok(Vec::new()),
         Some(PkgJSONImport::Map(map)) => map
             .into_iter()
-            .map(|(path, alias)| Import::from_json(path, alias, false))
+            .map(|(path, alias)| Import::from_json(path, alias))
             .collect(),
         Some(PkgJSONImport::List(list)) => list
             .into_iter()
             .map(|item| match item {
-                PkgJSONImportItem::String(path) => Import::Simple(path.into()),
-                PkgJSONImportItem::Object {
-                    path,
-                    alias,
-                    import_all,
-                    ..
-                } => Import::from_json(path, alias, import_all.unwrap_or(false)),
+                PkgJSONImportItem::String(path) => Ok(Import::Simple(path.into())),
+                PkgJSONImportItem::Object { path, alias, .. } => Import::from_json(path, alias),
             })
             .collect(),
     }

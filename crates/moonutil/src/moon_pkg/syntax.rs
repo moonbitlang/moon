@@ -116,7 +116,6 @@ pub enum CfgOp {
 pub struct ImportItem {
     pub path: Located<String>,
     pub alias: Option<Located<String>>,
-    pub star: Option<Span>,
 }
 
 /// Source ranges of the names written in one import item.
@@ -124,7 +123,6 @@ pub struct ImportItem {
 pub(crate) struct ImportSpans {
     pub path: Span,
     pub alias: Option<Span>,
-    pub import_all: Option<Span>,
 }
 
 /// Source ranges for a declaration or a member decoded as a package setting.

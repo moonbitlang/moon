@@ -42,9 +42,7 @@ import 配置。空块和空的选项列表也算显式声明。普通、黑盒�
 prelude 是隐式导入的包。显式写出 `"moonbitlang/core/prelude" @_` 时，
 跟踪该隐式导入的编译器仍可能报 `unused_package`。
 
-`import { "user/module/math" * }` 和 `import { "user/module/math" @m * }`
-末尾的 `*` 在 `.mbtx` 脚本中已弃用，普通包使用该语法会收到编译器错误 `E4228`。
-移除 `*` 后，可用包名或别名引用符号（例如 `@m.sum`），
+不支持通配符导入。可用包名或别名引用符号（例如 `@m.sum`），
 也可以在源码中通过 `using @m {sum}` 显式引入需要的名字。
 
 每条 `dev_build` 或旧 `pre-build` 必须在 `command` 和 `rule` 中选择一项，

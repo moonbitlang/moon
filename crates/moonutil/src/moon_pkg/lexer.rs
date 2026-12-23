@@ -59,8 +59,6 @@ pub enum TokenKind {
     RParen,
     #[token(";")]
     Semi,
-    #[token("*")]
-    Star,
     #[token("true")]
     True,
     #[token("false")]
@@ -248,12 +246,6 @@ fn tokenize_package_name_with_dash() {
         &tokens[3].kind,
         TokenKind::PackageName(alias) if alias == "pkg-A"
     ));
-}
-
-#[test]
-fn tokenize_import_all_alias() {
-    let tokens = tokenize(r#"import { "path/to/pkg" * }"#, 0).unwrap();
-    assert!(matches!(&tokens[3].kind, TokenKind::Star));
 }
 
 #[test]

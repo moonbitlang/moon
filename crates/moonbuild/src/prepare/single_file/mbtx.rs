@@ -186,7 +186,7 @@ mod tests {
         let parsed = parse_imports_from_header(
             r#"import { "example/lib@1.2.3/first" @first }
 permission(env: { "set": { "MODE": "embedded" } })
-import { "example/lib@1.2.3/second" @second * }"#,
+import { "example/lib@1.2.3/second" @second }"#,
         )
         .expect("front matter imports should resolve");
         assert_eq!(parsed.imports.len(), 2);
@@ -196,7 +196,7 @@ import { "example/lib@1.2.3/second" @second * }"#,
         );
         assert_eq!(parsed.imports[1].get_path(), "example/lib/second");
         assert!(
-            matches!(&parsed.imports[1], Import::Alias { alias: Some(alias), import_all: true, .. } if alias == "second")
+            matches!(&parsed.imports[1], Import::Alias { alias: Some(alias), .. } if alias == "second")
         );
         assert_eq!(parsed.deps.len(), 1);
         assert!(parsed.deps.contains_key("example/lib"));
@@ -315,44 +315,6 @@ import { "example/lib@1.2.3/second" @second * }"#,
             &imports.imports[0],
             Import::Alias {
                 alias: Some(alias),
-                ..
-            } if alias == "xstack"
-        ));
-    }
-
-    #[test]
-    fn parse_mbtx_imports_supports_import_all_alias() {
-        let input = r#"import {
-  "moonbitlang/x@0.4.38/stack" *,
-}"#;
-        let imports = parse_imports_from_header(input).expect("import should decode");
-        assert_eq!(imports.imports.len(), 1);
-        assert_eq!(imports.imports[0].get_path(), "moonbitlang/x/stack");
-        assert!(imports.deps.contains_key("moonbitlang/x"));
-        assert!(matches!(
-            &imports.imports[0],
-            Import::Alias {
-                alias: None,
-                import_all: true,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn parse_mbtx_imports_supports_import_all_with_named_alias() {
-        let input = r#"import {
-  "moonbitlang/x@0.4.38/stack" @xstack *,
-}"#;
-        let imports = parse_imports_from_header(input).expect("import should decode");
-        assert_eq!(imports.imports.len(), 1);
-        assert_eq!(imports.imports[0].get_path(), "moonbitlang/x/stack");
-        assert!(imports.deps.contains_key("moonbitlang/x"));
-        assert!(matches!(
-            &imports.imports[0],
-            Import::Alias {
-                alias: Some(alias),
-                import_all: true,
                 ..
             } if alias == "xstack"
         ));

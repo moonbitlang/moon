@@ -158,7 +158,6 @@ pub(super) fn parse_package_json_with_supported_targets_decl(
                 source_text: None,
             },
             alias: None,
-            import_all: None,
         }));
     }
     unknown.extend(package.0.unknown_fields());
@@ -376,38 +375,6 @@ impl MoonPkg {
     }
 }
 
-impl Import {
-    // TODO: Remove import-all support after the deprecation window.
-    pub fn deprecated_import_all_warning(&self) -> Option<(String, Option<Span>)> {
-        if let Self::Alias {
-            path,
-            alias,
-            import_all,
-            ..
-        } = self
-            && (*import_all || alias.as_deref() == Some("*"))
-        {
-            // Compatibility options can spell import-all as the alias "*".
-            let span = path.source.as_ref().and_then(|source| {
-                source
-                    .import_all
-                    .as_ref()
-                    .or(source.alias.as_ref())
-                    .cloned()
-            });
-            Some((
-                format!(
-                    "Importing all symbols from `{}` with `*` is deprecated. Use qualified names or explicit `using` declarations.",
-                    path.text
-                ),
-                span,
-            ))
-        } else {
-            None
-        }
-    }
-}
-
 /// Imports collected in source order before duplicate-item warnings are emitted.
 #[derive(Default)]
 struct PackageImports {
@@ -417,14 +384,10 @@ struct PackageImports {
 }
 
 impl PackageImports {
-    fn collect_warnings(
-        &self,
-        warn_list: Option<&str>,
-        warnings: &mut Vec<PackageManifestWarning>,
-    ) {
-        collect_import_warnings(&self.regular, "import", warn_list, warnings);
-        collect_import_warnings(&self.whitebox, "wbtest-import", warn_list, warnings);
-        collect_import_warnings(&self.blackbox, "test-import", warn_list, warnings);
+    fn collect_warnings(&self, warnings: &mut Vec<PackageManifestWarning>) {
+        collect_import_warnings(&self.regular, "import", warnings);
+        collect_import_warnings(&self.whitebox, "wbtest-import", warnings);
+        collect_import_warnings(&self.blackbox, "test-import", warnings);
     }
 
     fn get_mut(&mut self, key: &str) -> Option<&mut Vec<Import>> {
@@ -440,15 +403,11 @@ impl PackageImports {
 fn collect_import_warnings(
     imports: &[Import],
     kind: &'static str,
-    warn_list: Option<&str>,
     warnings: &mut Vec<PackageManifestWarning>,
 ) {
     let mut seen = HashSet::new();
     let mut warned = HashSet::new();
     for import in imports {
-        if let Some((message, span)) = import.deprecated_import_all_warning() {
-            warnings.push(PackageManifestWarning::deprecated(message, span, warn_list));
-        }
         let path = import.get_path();
         for &backend in TargetBackend::all() {
             if import.supports_backend(backend)
@@ -532,7 +491,9 @@ fn normalize_pkg_dsl(
                 if let Some(value) = &value {
                     collect_unknown_fields(value.unknown_fields(&k), path, warnings);
                 }
-                *imports = pkg_json_imports_to_imports(value);
+                *imports = pkg_json_imports_to_imports(value).map_err(|err| {
+                    ManifestFieldError::at_package_field(path, dsl, &k, err.to_string())
+                })?;
             } else {
                 map.insert(k, v);
             }
@@ -566,7 +527,6 @@ fn normalize_pkg_dsl(
                     source_text: Some(Arc::clone(source)),
                 },
                 alias: spans.alias.clone(),
-                import_all: spans.import_all.clone(),
             }));
         }
         debug_assert!(spans.next().is_none());
@@ -837,7 +797,6 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
                 source_text: Some(Arc::clone(source)),
             },
             alias: None,
-            import_all: None,
         })
     };
     for field in &dsl.field_locations {
@@ -885,7 +844,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         unknown.extend(unknown_field_paths(&pkgtype.extra, "pkgtype"));
     }
     collect_unknown_fields(unknown, path, warnings);
-    imports.collect_warnings(warn_list.as_deref(), warnings);
+    imports.collect_warnings(warnings);
     let (is_main, force_link) = resolve_package_kind(
         pkgtype.as_ref(),
         is_main,
@@ -961,11 +920,11 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
     warnings: &mut Vec<PackageManifestWarning>,
 ) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
     let imports = PackageImports {
-        regular: pkg_json_imports_to_imports(j.import),
-        whitebox: pkg_json_imports_to_imports(j.wbtest_import),
-        blackbox: pkg_json_imports_to_imports(j.test_import),
+        regular: pkg_json_imports_to_imports(j.import)?,
+        whitebox: pkg_json_imports_to_imports(j.wbtest_import)?,
+        blackbox: pkg_json_imports_to_imports(j.test_import)?,
     };
-    imports.collect_warnings(j.warn_list.as_deref(), warnings);
+    imports.collect_warnings(warnings);
 
     let (is_main, force_link) = resolve_package_kind(
         j.pkgtype.as_ref(),

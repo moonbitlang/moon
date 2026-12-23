@@ -29,7 +29,7 @@ use mooncake::{pkg::sync::sync_roots, registry::path as registry_path};
 use moonutil::{
     constants::{MOONBITLANG_CORE, SINGLE_FILE_TEST_MODULE},
     dependency::SourceDependencyInfo,
-    diagnostic::{DEPRECATED_SYNTAX, DiagnosticReporter, ManifestWarning},
+    diagnostic::DiagnosticReporter,
     front_matter::{MbtMdHeader, parse_front_matter_config},
     manifest::MoonMod,
     package::{Import, PkgJSONImport, pkg_json_imports_to_imports},
@@ -87,32 +87,10 @@ pub fn discover_single_file_project(
                     span: None,
                 },
                 alias: None,
-                import_all: None,
             }));
         }
         (header, config)
     };
-
-    for import in &front_matter_config.imports {
-        if let Some((message, span)) = import.deprecated_import_all_warning() {
-            let source = import
-                .path()
-                .source
-                .as_ref()
-                .expect("script imports have a source");
-            reporter
-                .report(ManifestWarning {
-                    code: DEPRECATED_SYNTAX,
-                    path: source.location.file.clone(),
-                    span,
-                    source_text: source.location.source_text.clone(),
-                    message,
-                    warn_list: front_matter_config.warn_list.clone().unwrap_or_default(),
-                    fix: None,
-                })
-                .map_err(ProjectPreparationError::DiagnosticOutput)?;
-        }
-    }
 
     let backend = header
         .as_ref()
@@ -189,7 +167,7 @@ fn extract_front_matter_config(header: Option<&MbtMdHeader>) -> anyhow::Result<F
 }
 
 fn parse_front_matter_imports(imports: Option<PkgJSONImport>) -> anyhow::Result<FrontMatterConfig> {
-    let imports = pkg_json_imports_to_imports(imports);
+    let imports = pkg_json_imports_to_imports(imports)?;
     let mut deps = IndexMap::new();
     let mut module_versions: IndexMap<String, Option<String>> = IndexMap::new();
     let mut normalized_imports = Vec::with_capacity(imports.len());

@@ -76,18 +76,11 @@ pub(super) struct MiDependency<'a> {
     /// An optional alias for the package, to be used when referencing symbols
     /// declared in this package. Also see: [`PackageFQN::short_alias`].
     pub alias: Option<Cow<'a, str>>,
-    /// Whether this dependency imports all names unqualified.
-    pub import_all: bool,
 }
 
 impl<'a> MiDependency<'a> {
     pub(super) fn to_alias_arg(&self) -> String {
         if let Some(alias) = &self.alias {
-            let alias = if self.import_all {
-                format!("*{alias}")
-            } else {
-                alias.to_string()
-            };
             format!("{}:{}", dunce::simplified(&self.path).display(), alias)
         } else {
             format!(
@@ -98,15 +91,10 @@ impl<'a> MiDependency<'a> {
         }
     }
 
-    pub(super) fn new(
-        path: impl Into<Cow<'a, Path>>,
-        alias: impl Into<Cow<'a, str>>,
-        import_all: bool,
-    ) -> Self {
+    pub(super) fn new(path: impl Into<Cow<'a, Path>>, alias: impl Into<Cow<'a, str>>) -> Self {
         Self {
             path: path.into(),
             alias: Some(alias.into()),
-            import_all,
         }
     }
 
@@ -115,7 +103,6 @@ impl<'a> MiDependency<'a> {
         Self {
             path: path.into(),
             alias: None,
-            import_all: false,
         }
     }
 }
