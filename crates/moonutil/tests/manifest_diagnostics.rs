@@ -132,10 +132,12 @@ fn module_imports_reject_repeated_dependencies() {
             )
             .unwrap();
             let error = read_module_manifest(dir.path(), false).unwrap_err();
+            let field = error.downcast_ref::<ManifestFieldError>().unwrap();
             assert_eq!(
-                error.to_string(),
+                field.message,
                 "Duplicate dependency `test/dep` found in moon.mod."
             );
+            assert_eq!(field.declarations.len(), 2);
         }
     }
 }

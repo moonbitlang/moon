@@ -443,30 +443,64 @@ fn decode_module_dsl(
         .map(IndexMap::<String, SourceDependencyInfo>::deserialize)
         .transpose()?
         .unwrap_or_default();
+    let import_spans = dsl
+        .field_locations
+        .iter()
+        .find(|field| field.name == "import" && field.value.is_none())
+        .map_or(&[][..], |field| field.imports.as_slice());
+    // The dependency map contains options(deps: ...) first, regardless of source order.
+    let dependency_span = |index| {
+        dsl.field_locations
+            .iter()
+            .filter(|field| field.name == "deps")
+            .flat_map(|field| &field.imports)
+            .chain(import_spans)
+            .nth(index)
+            .map(|spans| &spans.path)
+    };
     if let Some(imports) = map.remove("import") {
-        for item in
-            Vec::<Value>::deserialize(imports).context("`import` in moon.mod must be an array")?
-        {
+        let items =
+            Vec::<Value>::deserialize(imports).context("`import` in moon.mod must be an array")?;
+        for (index, item) in items.into_iter().enumerate() {
+            let invalid_import = |message: String| -> anyhow::Error {
+                let Some(spans) = import_spans.get(index) else {
+                    // Legacy options("import": ...) has no corresponding import block.
+                    return anyhow::anyhow!(message);
+                };
+                let span = spans.alias.as_ref().unwrap_or(&spans.path);
+                located(message, vec![(ManifestFieldLabel::Syntax, span.clone())]).into()
+            };
             let spec = match item {
                 Value::String(spec) => spec,
-                Value::Object(_) => bail!("\"xxx\"@pkg is not supported in moon.mod"),
+                Value::Object(_) => {
+                    return Err(invalid_import(
+                        "import aliases are not supported in moon.mod".into(),
+                    ));
+                }
                 _ => bail!("module imports must be versioned dependency strings"),
             };
             let (name, version) = spec.rsplit_once('@')
                 .filter(|(name, version)| !name.is_empty() && !version.is_empty())
-                .with_context(|| format!(
+                .ok_or_else(|| invalid_import(format!(
                     "moon.mod only supports versioned registry dependencies in `import`, found `{spec}`"
-                ))?;
-            if deps
-                .insert(
-                    name.to_owned(),
-                    SourceDependencyInfo::Simple(
-                        version.parse().map_err(ModuleValidationError::Version)?,
-                    ),
-                )
-                .is_some()
-            {
-                bail!("Duplicate dependency `{name}` found in moon.mod.");
+                )))?;
+            let version = version.parse().map_err(|_| invalid_import(format!(
+                "invalid version `{version}` for dependency `{name}`, expected a semantic version such as `1.2.3`"
+            )))?;
+            let (first, previous) =
+                deps.insert_full(name.to_owned(), SourceDependencyInfo::Simple(version));
+            if previous.is_some() {
+                let message = format!("Duplicate dependency `{name}` found in moon.mod.");
+                let (Some(current), Some(previous)) =
+                    (import_spans.get(index), dependency_span(first))
+                else {
+                    bail!(message);
+                };
+                let mut spans = [&current.path, previous];
+                spans.sort_by_key(|span| std::cmp::Reverse(span.bytes.start));
+                let declarations =
+                    spans.map(|span| (ManifestFieldLabel::Key(name.into()), span.clone()));
+                return Err(located(message, declarations.into()).into());
             }
         }
     }
@@ -530,6 +564,16 @@ fn decode_module_dsl(
                 ModuleVersionError::InvalidSuffix { .. } | ModuleVersionError::MissingSuffix { .. },
             ) => "name",
             ModuleValidationError::ModuleVersion(ModuleVersionError::Mismatch { .. }) => "version",
+            ModuleValidationError::DependencyVersion { index, .. } => {
+                let Some(span) = dependency_span(*index) else {
+                    return error.into();
+                };
+                return located(
+                    error.to_string(),
+                    vec![(ManifestFieldLabel::Syntax, span.clone())],
+                )
+                .into();
+            }
             ModuleValidationError::InvalidSourceChars(_)
             | ModuleValidationError::SourceNotSubdirectory => "source",
             ModuleValidationError::SupportedTargets(cause) => {

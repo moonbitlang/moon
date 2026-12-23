@@ -247,8 +247,11 @@ pub enum ModuleValidationError {
     Version(#[from] semver::Error),
     #[error(transparent)]
     ModuleVersion(#[from] crate::module_name::ModuleVersionError),
-    #[error(transparent)]
-    DependencyVersion(crate::module_name::ModuleVersionError),
+    #[error("{error}")]
+    DependencyVersion {
+        index: usize,
+        error: crate::module_name::ModuleVersionError,
+    },
     #[error("`preferred_target` is not a valid backend")]
     PreferredTarget(anyhow::Error),
     #[error("`supported_targets` bad format")]
@@ -264,10 +267,10 @@ impl MoonMod {
             return Err(ModuleValidationError::EmptyName);
         }
         ModuleName::from(self.name.as_str()).validate_version(self.version.as_ref())?;
-        for (name, dep) in &self.deps {
+        for (index, (name, dep)) in self.deps.iter().enumerate() {
             ModuleName::from(name.as_str())
                 .validate_version(dep.version())
-                .map_err(ModuleValidationError::DependencyVersion)?;
+                .map_err(|error| ModuleValidationError::DependencyVersion { index, error })?;
         }
         if let Some(source) = &self.source {
             let invalid: Vec<_> = source
