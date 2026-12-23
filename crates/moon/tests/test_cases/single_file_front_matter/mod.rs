@@ -1049,83 +1049,18 @@ fn test_single_file_mbtx_builds_original_source() {
 }
 
 #[test]
-fn mbtx_import_all_obeys_header_and_command_warning_settings() {
-    let dir = TestDir::new_empty();
-    fs::write(
-        dir.join("script.mbtx"),
-        r#"----
-warnings = "-27"
-import {
-  "moonbitlang/core/math" *
-}
-----
-fn main { println(pow(2.0, 3.0)) }
-"#,
-    )
-    .unwrap();
-    moon_cmd(&dir)
-        .args(["check", "script.mbtx", "--quiet", "--output-json"])
-        .assert()
-        .success()
-        .stdout_eq("")
-        .stderr_eq("");
-    let output = moon_cmd(&dir)
-        .args([
-            "check",
-            "script.mbtx",
-            "--quiet",
-            "--output-json",
-            "--warn-list=+27@27",
-        ])
-        .assert()
-        .code(1)
-        .stderr_eq("");
-    let diagnostic: serde_json::Value =
-        serde_json::from_slice(&output.get_output().stdout).unwrap();
-    assert_eq!(diagnostic["error_code"], 27);
-    assert_eq!(diagnostic["level"], "error");
-    assert_eq!(diagnostic["loc"], "4:27-4:28");
-    assert!(std::path::Path::new(diagnostic["path"].as_str().unwrap()).ends_with("script.mbtx"));
-}
-
-#[test]
-fn test_single_file_mbtx_run_multiple_import_all_aliases() {
-    let dir = TestDir::new("moon_test_single_file.in");
-    moon_cmd(&dir)
-        .args(["run", "import_all_alias.mbtx"])
-        .assert()
-        .success()
-        .stdout_eq("8\nhello\n")
-        .stderr_eq(snapbox::str![[r#"
-Warning: [0027]
-   ╭─[ [..]/import_all_alias.mbtx:3:27 ]
-   │
- 3 │   "moonbitlang/core/math" *,
-   │                           ┬[..]
-   │                           ╰── Importing all symbols from `moonbitlang/core/math` with `*` is deprecated. Use qualified names or explicit `using` declarations.
-───╯
-Warning: [0027]
-   ╭─[ [..]/import_all_alias.mbtx:4:36 ]
-   │
- 4 │   "moonbitlang/core/encoding/utf8" *,
-   │                                    ┬[..]
-   │                                    ╰── Importing all symbols from `moonbitlang/core/encoding/utf8` with `*` is deprecated. Use qualified names or explicit `using` declarations.
-───╯
-
-"#]]);
-}
-
-#[test]
-fn test_single_file_mbtx_dry_run_preserves_import_all_alias() {
-    let dir = TestDir::new("moon_test_single_file.in");
-    let stdout = get_stdout(&dir, ["run", "import_all_alias.mbtx", "--dry-run"]);
-    let command = stdout
-        .lines()
-        .find(|line| line.contains("-pkg moon/test/single "))
-        .expect("dry-run should contain the synthetic package build");
-
-    assert!(command.contains("math/math.mi:*math"), "command: {command}");
-    assert!(command.contains("utf8/utf8.mi:*utf8"), "command: {command}");
+fn mbtx_rejects_wildcard_imports_at_the_star() {
+    for (declaration, loc) in [
+        (r#"import { "moonbitlang/core/math" * }"#, "3:34-3:35"),
+        (r#"import { "moonbitlang/core/math" @lib * }"#, "3:39-3:40"),
+    ] {
+        assert_mbtx_error(
+            &format!("----\nwarnings = \"-27\"\n{declaration}\n----\nfn main {{}}\n"),
+            loc,
+            "unrecognized token",
+            None,
+        );
+    }
 }
 
 #[test]

@@ -285,7 +285,6 @@ fn insert_black_box_dep(
         pid.build_target(TargetKind::Source),
         DepEdge {
             alias: Some(short_alias),
-            import_all: false,
             kind: TargetKind::BlackboxTest,
             declaration: None,
         },
@@ -298,7 +297,6 @@ struct ResolvedImport<'a> {
     package_id: PackageId,
     target_is_subpackage: bool,
     alias: Option<&'a str>,
-    import_all: bool,
 }
 
 /// Resolve one import item for a given package.
@@ -325,24 +323,21 @@ fn resolve_import<'a>(
         });
     }
 
-    let (declared_alias, import_all, target_is_subpackage) = match import {
-        moonutil::package::Import::Simple(_) => (None, false, false),
+    let (declared_alias, target_is_subpackage) = match import {
+        moonutil::package::Import::Simple(_) => (None, false),
         moonutil::package::Import::Alias {
-            alias,
-            import_all,
-            sub_package,
-            ..
-        } => (alias.as_deref(), *import_all, *sub_package),
+            alias, sub_package, ..
+        } => (alias.as_deref(), *sub_package),
     };
     let alias = match declared_alias {
-        Some("_") if !import_all => None,
+        Some("_") => None,
         Some(name) => Some(name),
         None => Some(imported.fqn.short_alias()),
     };
 
     trace!(
-        "Import alias determined as {:?}, import_all={}, is_subpackage={}",
-        alias, import_all, target_is_subpackage
+        "Import alias determined as {:?}, is_subpackage={}",
+        alias, target_is_subpackage
     );
 
     Ok(ResolvedImport {
@@ -350,7 +345,6 @@ fn resolve_import<'a>(
         package_id: import_pid,
         target_is_subpackage,
         alias,
-        import_all,
     })
 }
 
@@ -436,8 +430,8 @@ fn add_dep_edges_for_import(
         let package = pid.build_target(*package_target);
 
         trace!(
-            "Adding edge: {:?} -> {:?} (alias: {:?}, import_all={})",
-            package, dependency, import.alias, import.import_all
+            "Adding edge: {:?} -> {:?} (alias: {:?})",
+            package, dependency, import.alias
         );
 
         builder.relations.dep_graph.add_edge(
@@ -445,7 +439,6 @@ fn add_dep_edges_for_import(
             dependency,
             DepEdge {
                 alias: import.alias.map(Into::into),
-                import_all: import.import_all,
                 kind: import_source_kind,
                 declaration: import.path.source.clone().map(|source| ImportDeclaration {
                     source,
@@ -557,7 +550,6 @@ fn inject_coverage_usage(builder: &mut PackageGraphBuilder<'_>, pid: PackageId) 
             cov_pid.build_target(TargetKind::Source),
             DepEdge {
                 alias: Some("coverage".into()),
-                import_all: false,
                 kind,
                 declaration: None,
             },
@@ -623,7 +615,6 @@ fn inject_implicit_stdlib_usage(builder: &mut PackageGraphBuilder<'_>, pid: Pack
                 to,
                 DepEdge {
                     alias: Some(alias.into()),
-                    import_all: false,
                     kind,
                     declaration: None,
                 },

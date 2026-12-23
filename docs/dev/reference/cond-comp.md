@@ -53,7 +53,7 @@ prefix forms). Unannotated blocks remain unconditional. Aliases, including
 
 Within each import kind, repeating a package warns if the declarations are
 active for any common backend. All declarations are retained in source order,
-including their aliases and import-all settings. Disjoint conditions do not
+including their aliases. Disjoint conditions do not
 produce a duplicate warning. Legacy import options override the corresponding
 DSL blocks before these warnings; both `test_import`/`test-import` and
 `wbtest_import`/`wbtest-import` retain that behavior.

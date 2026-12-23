@@ -170,7 +170,6 @@ impl MbtxFrontMatter {
                                 span: Some(span.path.clone()),
                             },
                             alias: span.alias.clone(),
-                            import_all: span.import_all.clone(),
                         }));
                         header.imports.push(import);
                     }

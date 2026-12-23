@@ -100,7 +100,6 @@ fn option_import_spans(field: &Field) -> Vec<ImportSpans> {
             .map(|entry| ImportSpans {
                 path: entry.key.span.clone(),
                 alias: alias_span(&entry.value),
-                import_all: None,
             })
             .collect(),
         Expr::Array(entries) => entries
@@ -109,7 +108,6 @@ fn option_import_spans(field: &Field) -> Vec<ImportSpans> {
                 Expr::String(_) => Some(ImportSpans {
                     path: entry.span.clone(),
                     alias: None,
-                    import_all: None,
                 }),
                 Expr::Object(fields) => Some(ImportSpans {
                     path: fields
@@ -122,13 +120,6 @@ fn option_import_spans(field: &Field) -> Vec<ImportSpans> {
                         .iter()
                         .find(|field| field.key.inner == "alias")
                         .and_then(|field| alias_span(&field.value)),
-                    import_all: fields
-                        .iter()
-                        .find(|field| {
-                            matches!(field.key.inner.as_str(), "import-all" | "import_all")
-                                && matches!(field.value.inner, Expr::Bool(true))
-                        })
-                        .map(|field| field.key.span.clone()),
                 }),
                 _ => None,
             })
@@ -258,18 +249,14 @@ pub(crate) fn lower_declarations(
                         imports.push(ImportSpans {
                             path: item.path.span,
                             alias: item.alias.as_ref().map(|alias| alias.span.clone()),
-                            import_all: item.star.clone(),
                         });
-                        if item.alias.is_none() && item.star.is_none() && allowed.is_none() {
+                        if item.alias.is_none() && allowed.is_none() {
                             return Value::String(item.path.inner);
                         }
                         let mut object = Map::new();
                         object.insert("path".into(), Value::String(item.path.inner));
                         if let Some(alias) = item.alias {
                             object.insert("alias".into(), Value::String(alias.inner));
-                        }
-                        if item.star.is_some() {
-                            object.insert("import-all".into(), Value::Bool(true));
                         }
                         if let Some(targets) = &allowed {
                             object.insert("targets".into(), json!(targets));

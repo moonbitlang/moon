@@ -31,9 +31,6 @@ use crate::{
 pub struct DepEdge {
     /// The resolved alias. An explicit `@_` side-effect import has no binding.
     pub alias: Option<arcstr::Substr>,
-    /// Whether this dependency imports all names unqualified in addition to
-    /// exposing the package through its alias.
-    pub import_all: bool,
     /// The kind of the import, whether it's a imported for source, test, or others.
     pub kind: TargetKind,
     /// The written import, including when blackbox resolution replaces its alias.

@@ -212,7 +212,7 @@ Importing the same package more than once is allowed. It
 emits one warning per package and import kind when the repeated declarations are
 active for a common backend; unconditional declarations always overlap, and
 declarations with disjoint [import conditions](cond-comp.md) do not warn.
-Duplicate items, aliases, and import-all flags are retained in source order,
+Duplicate items and aliases are retained in source order,
 preserving existing dependency ordering and alias precedence. Different import
 kinds do not produce duplicate warnings.
 These warnings are suppressed for dependency manifests.
@@ -241,19 +241,13 @@ the interfaces needed by the language and generated test drivers. Compilers
 that track an explicit `@_` for the implicit prelude can still issue
 `unused_package` when the source uses no prelude symbols.
 
-A trailing `*` imports all symbols unqualified, with or without a named alias.
-Moon reports warning 27 at the `*` in project manifests and standalone scripts.
-Moon still passes the declaration to the compiler, which accepts it in
-`.mbtx` scripts and reports `E4228` in ordinary packages.
-
 An import without an explicit alias uses the package's last path component.
 For a module's root package, a major-version suffix is omitted: `a/b/v2`
 defaults to `@b`, while `a/b/v2/c` defaults to `@c`. Importing both `a/b` and
 `a/b/v2` therefore requires an explicit alias for at least one, such as
 `import { "a/b" @b1, "a/b/v2" }`. Moon passes the resolved alias to `moonc`
 using `-i <interface.mi>:<alias>`; the full package identity retains `/v2`.
-For legacy JSON imports without `import-all` enabled, an empty alias is treated
-as an omitted alias.
+An empty alias in a legacy JSON import is treated as omitted.
 
 A package can be **internal** to restrict importing,
 see the [Internal Packages](#internal-packages) section for details.

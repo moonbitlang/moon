@@ -57,8 +57,7 @@ fn in_memory_package_warnings_retain_source_locations() {
 
 #[test]
 fn failed_dsl_decode_retains_earlier_warnings_and_fixes() {
-    let source = r#"import { "example/lib" * }
-options(link: false)
+    let source = r#"options(link: false)
 warnings = "+27"
 rule(name: "duplicate", command: "first")
 rule(name: "duplicate", command: "second")"#;
@@ -67,13 +66,6 @@ rule(name: "duplicate", command: "second")"#;
     let field = moonutil::manifest::ManifestFieldError::in_chain(&error).unwrap();
     assert_eq!(field.message, "Duplicate rule name `duplicate`");
     let [
-        PackageManifestWarning::DeprecatedSyntax {
-            span: Some(star),
-            source_text: Some(import_text),
-            fix: None,
-            message,
-            ..
-        },
         PackageManifestWarning::DeprecatedSyntax {
             span: Some(span),
             source_text: Some(text),
@@ -85,9 +77,6 @@ rule(name: "duplicate", command: "second")"#;
     else {
         panic!("warnings before the error must survive: {warnings:?}")
     };
-    assert_eq!(&source[star.bytes.clone()], "*");
-    assert!(message.contains("`example/lib`"));
-    assert!(std::sync::Arc::ptr_eq(import_text, text));
     assert_eq!(text.as_str(), source);
     assert!(std::sync::Arc::ptr_eq(
         text,
@@ -103,7 +92,6 @@ rule(name: "duplicate", command: "second")"#;
 #[test]
 fn failed_json_decode_retains_earlier_warnings() {
     let source = r#"{
-        "import": [{"path": "example/lib", "import-all": true}],
         "link": false,
         "rule": [
             {"name": "duplicate", "command": "first"},
@@ -120,12 +108,6 @@ fn failed_json_decode_retains_earlier_warnings() {
     let [
         PackageManifestWarning::DeprecatedSyntax {
             span: None,
-            message: import,
-            fix: None,
-            ..
-        },
-        PackageManifestWarning::DeprecatedSyntax {
-            span: None,
             message: link,
             fix: None,
             ..
@@ -134,7 +116,6 @@ fn failed_json_decode_retains_earlier_warnings() {
     else {
         panic!("warnings before the error must survive: {warnings:?}")
     };
-    assert!(import.contains("`example/lib`"));
     assert!(link.contains("`link: false`"));
 }
 
@@ -145,7 +126,6 @@ fn expect_import() {
       import {
         "path/to/pkg1",
         "path/to/another1" @another1,
-        "path/to/all1" @all1 *,
       }
 
       import {
@@ -173,14 +153,7 @@ fn expect_import() {
             {
               "path": "path/to/another1",
               "alias": "another1",
-              "sub_package": false,
-              "import_all": false
-            },
-            {
-              "path": "path/to/all1",
-              "alias": "all1",
-              "sub_package": false,
-              "import_all": true
+              "sub_package": false
             }
           ],
           "wbtest-import": [
@@ -188,8 +161,7 @@ fn expect_import() {
             {
               "path": "path/to/another3",
               "alias": "another3",
-              "sub_package": false,
-              "import_all": false
+              "sub_package": false
             }
           ],
           "test-import": [
@@ -197,8 +169,7 @@ fn expect_import() {
             {
               "path": "path/to/another2",
               "alias": "another2",
-              "sub_package": false,
-              "import_all": false
+              "sub_package": false
             }
           ]
         }"#]]

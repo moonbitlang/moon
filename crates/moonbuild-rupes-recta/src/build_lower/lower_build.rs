@@ -1486,7 +1486,7 @@ impl<'a> LoweringContext<'a> {
                         )
                     })
                 };
-                Some(MiDependency::new(in_file, alias, w.import_all))
+                Some(MiDependency::new(in_file, alias))
             })
             .collect::<Vec<_>>();
         deps.sort_by(|x, y| x.alias.cmp(&y.alias));

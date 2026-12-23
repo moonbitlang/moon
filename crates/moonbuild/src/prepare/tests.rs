@@ -78,14 +78,14 @@ fn package_warnings_are_reported_before_a_later_validation_error() {
     for (filename, source) in [
         (
             "moon.pkg",
-            r#"import { "example/lib" *, "example/lib" }
+            r#"import { "example/lib", "example/lib" }
 options(link: false)
 rule(name: "duplicate", command: "first")
 rule(name: "duplicate", command: "second")"#,
         ),
         (
             "moon.pkg.json",
-            r#"{"import": [{"path": "example/lib", "import-all": true}, "example/lib"],
+            r#"{"import": ["example/lib", "example/lib"],
                 "link": false, "rule": [
                 {"name": "duplicate", "command": "first"},
                 {"name": "duplicate", "command": "second"}
@@ -120,7 +120,6 @@ rule(name: "duplicate", command: "second")"#,
                 warnings,
                 if is_project_owned {
                     vec![
-                        "Importing all symbols from `example/lib` with `*` is deprecated. Use qualified names or explicit `using` declarations.",
                         "Duplicate import of package `example/lib` in `import`.",
                         "`link: false` is deprecated; remove it.",
                     ]

@@ -151,8 +151,7 @@ accepts a leading UTF-8 BOM and blank lines after the shebang. Without a
 shebang, front matter starts at the beginning of the file, optionally after a
 BOM and whitespace. The closing delimiter is required; its hyphen count need
 not match the opening delimiter. Imports support versioned paths, named aliases, and `@_` for initialization.
-The `*` import-all syntax is deprecated. Multiple import blocks are
-combined in source order. Conditional and test-only imports remain unsupported.
+Multiple import blocks are combined in source order. Conditional and test-only imports remain unsupported.
 As in `moon.pkg`, `warnings` takes a string. An empty string uses the defaults.
 Unknown declarations and repeated `warnings` or `permission` declarations are errors.
 Embedded policies use `permission(...)` in front matter. The former

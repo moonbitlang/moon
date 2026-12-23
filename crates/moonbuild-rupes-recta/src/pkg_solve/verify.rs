@@ -189,8 +189,8 @@ fn verify_no_duplicated_alias(
             .dep_graph
             .edges_directed(node, petgraph::Direction::Outgoing)
         {
-            // Side-effect imports have no binding; the legacy "*" imports names unqualified.
-            let Some(alias) = edge.alias.as_ref().filter(|name| name.as_str() != "*") else {
+            // Side-effect imports have no binding.
+            let Some(alias) = &edge.alias else {
                 continue;
             };
             let mut binding = (to, edge);

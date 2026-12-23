@@ -494,7 +494,8 @@ fn convert_pkg_imports_normalize_aliases() {
         r#"[{"path": "example/lib", "alias": "", "sub-package": false}]"#,
     ] {
         let imports =
-            pkg_json_imports_to_imports(Some(serde_json_lenient::from_str(source).unwrap()));
+            pkg_json_imports_to_imports(Some(serde_json_lenient::from_str(source).unwrap()))
+                .unwrap();
         assert!(matches!(&imports[..], [Import::Simple(path)] if path.text == "example/lib"));
     }
 }
@@ -516,76 +517,20 @@ fn convert_pkg_imports_preserve_aliases() {
     }
 }
 
-const IMPORT_ALL_WARNING: &str = "Importing all symbols from `example/lib` with `*` is deprecated. Use qualified names or explicit `using` declarations.";
-
 #[test]
-fn deprecated_import_all_highlights_the_written_marker() {
-    for (setting, marker) in [
-        (r#"{"example/lib": "*"}"#, r#""*""#),
-        (r#"[{"path": "example/lib", "alias": "*"}]"#, r#""*""#),
-        (
-            r#"[{"path": "example/lib", "alias": "lib", "import-all": true}]"#,
-            r#""import-all""#,
-        ),
-    ] {
-        let source = format!(r#"options("import": {setting})"#);
-        let mut warnings = Vec::new();
-        parse_package(&source, Path::new("moon.pkg"), &mut warnings).unwrap();
-        let [
-            PackageManifestWarning::DeprecatedSyntax {
-                span: Some(option), ..
-            },
-            PackageManifestWarning::DeprecatedSyntax {
-                span: Some(span), ..
-            },
-        ] = warnings.as_slice()
-        else {
-            panic!("expected deprecations for both the option and the marker: {warnings:?}");
-        };
-        assert_eq!(&source[option.bytes.clone()], r#""import""#);
-        assert_eq!(&source[span.bytes.clone()], marker);
-    }
-}
-
-#[test]
-fn convert_pkg_imports_preserve_import_all() {
-    for (alias_syntax, alias) in [("", None), ("@named", Some("named"))] {
-        let source = format!(r#"import {{ "example/lib" {alias_syntax} * }}"#);
-        let (dsl_pkg, _) = convert_test_pkg_dsl(&source).unwrap();
-        assert!(matches!(
-            &dsl_pkg.imports[..],
-            [Import::Alias { alias: actual_alias, import_all: true, .. }]
-                if actual_alias.as_deref() == alias
-        ));
-        let json = serde_json_lenient::from_value(serde_json_lenient::json!({
-            "import": [{"path": "example/lib", "alias": alias, "import-all": true}],
-        }))
-        .unwrap();
-        let (json_pkg, _) = convert_test_pkg_json(json).unwrap();
-        assert_eq!(
-            serde_json_lenient::to_value(json_pkg.imports).unwrap(),
-            serde_json_lenient::to_value(dsl_pkg.imports).unwrap(),
-        );
-    }
-
-    for source in [
+fn legacy_import_aliases_cannot_pass_wildcards_to_the_compiler() {
+    for imports in [
         r#"{"example/lib": "*"}"#,
-        r#"[{"path": "example/lib", "alias": "*"}]"#,
+        r#"[{"path": "example/lib", "alias": "*named"}]"#,
     ] {
-        let json = serde_json_lenient::from_str(&format!(r#"{{"import": {source}}}"#)).unwrap();
-        let mut warnings = Vec::new();
-        let (pkg, _) = convert_pkg_json_to_package_with_supported_targets_decl(
-            json,
-            Path::new("moon.pkg.json"),
-            &mut warnings,
-        )
-        .unwrap();
-        assert!(matches!(
-            &pkg.imports[..],
-            [Import::Alias { alias: Some(alias), import_all: false, .. }] if alias == "*"
-        ));
-        let messages: Vec<_> = warnings.iter().map(ToString::to_string).collect();
-        assert_eq!(messages, [IMPORT_ALL_WARNING]);
+        let dsl = format!(r#"options("import": {imports})"#);
+        let error = convert_test_pkg_dsl(&dsl).unwrap_err();
+        let field = ManifestFieldError::in_chain(&error).unwrap();
+        assert!(field.message.contains("invalid import alias"));
+        let json = format!(r#"{{"import": {imports}}}"#);
+        let error =
+            parse_package_json(&json, Path::new("moon.pkg.json"), &mut Vec::new()).unwrap_err();
+        assert!(error.to_string().contains("invalid import alias"));
     }
 }
 
@@ -774,11 +719,8 @@ import { "example/lib/wbtest" } for "wbtest"
 }
 
 // Both declarations in these scenarios import example/lib with the same spelling.
-fn repeated_import_warnings(kind: &str, deprecated: bool, duplicate: bool) -> Vec<String> {
+fn repeated_import_warnings(kind: &str, duplicate: bool) -> Vec<String> {
     let mut expected = Vec::new();
-    if deprecated {
-        expected.extend([IMPORT_ALL_WARNING.to_owned(), IMPORT_ALL_WARNING.to_owned()]);
-    }
     if duplicate {
         expected.push(format!(
             "Duplicate import of package `example/lib` in `{kind}`."
@@ -790,7 +732,7 @@ fn repeated_import_warnings(kind: &str, deprecated: bool, duplicate: bool) -> Ve
 #[test]
 fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
     for key in ["import", "test-import", "wbtest-import"] {
-        for alias in ["", "@named", "*", "@named *"] {
+        for alias in ["", "@named"] {
             let source = format!(
                 "import {{ \"example/lib\" {alias}, \"example/lib\" {alias} }} {}",
                 match key {
@@ -813,10 +755,7 @@ fn convert_pkg_imports_warns_and_preserves_duplicate_items() {
             };
             assert_eq!(imports.len(), 2);
             let messages: Vec<_> = warnings.iter().map(ToString::to_string).collect();
-            assert_eq!(
-                messages,
-                repeated_import_warnings(key, alias.ends_with('*'), true),
-            );
+            assert_eq!(messages, repeated_import_warnings(key, true),);
         }
         let json = serde_json_lenient::from_value(serde_json_lenient::json!({
             key: ["example/lib", {"path": "example/lib", "alias": ""}, {"path": "example/lib", "alias": "other"}],
@@ -895,7 +834,7 @@ fn convert_pkg_dsl_duplicate_warnings_respect_import_conditions() {
             ),
             (r#"target = "native""#, r#"target = "native""#, true),
         ] {
-            for alias in ["", "@named", "*", "@named *"] {
+            for alias in ["", "@named"] {
                 let source = format!(
                     r#"
 #cfg({first})
@@ -920,7 +859,7 @@ import {{ "example/lib" {alias} }} {suffix}
                 let messages: Vec<_> = warnings.iter().map(ToString::to_string).collect();
                 assert_eq!(
                     messages,
-                    repeated_import_warnings(key, alias.ends_with('*'), overlaps),
+                    repeated_import_warnings(key, overlaps),
                     "{first}, {second}, {alias}, {key}",
                 );
             }
@@ -939,7 +878,7 @@ import { "example/lib/none" }
 import { "example/lib/false" }
 #cfg(any(target = "native", target = "js"))
 #cfg(not(target = "js"))
-import { "example/lib/native" * } for "test"
+import { "example/lib/native" @native } for "test"
 import { "example/lib/unconditional" }
 "#;
     let (pkg, _) = convert_test_pkg_dsl(source).unwrap();
@@ -955,10 +894,7 @@ import { "example/lib/unconditional" }
     }
     assert!(matches!(
         &pkg.test_imports[0],
-        Import::Alias {
-            import_all: true,
-            ..
-        }
+        Import::Alias { alias: Some(alias), .. } if alias == "native"
     ));
 }
 
