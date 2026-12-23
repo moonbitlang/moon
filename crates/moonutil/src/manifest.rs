@@ -633,8 +633,6 @@ pub fn module_manifest_warnings(
         .as_object()
         .into_iter()
         .flat_map(|fields| fields.keys())
-        // The resolver still diagnoses removed binary dependencies.
-        .filter(|key| key.as_str() != "bin-deps")
         .cloned()
         .collect();
     unknown.extend(

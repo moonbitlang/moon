@@ -666,9 +666,7 @@ mod test {
     use crate::registry::mock::{MockRegistry, create_mock_module};
     use crate::registry::{Registry, RegistryVersionInfo};
     use crate::resolver::context::ModuleResolutionContext;
-    use crate::resolver::{
-        ModuleResolutionConfig, ModuleResolutionErrors, prepare_roots, resolve_modules,
-    };
+    use crate::resolver::{ModuleResolutionConfig, ModuleResolutionErrors, resolve_modules};
 
     fn create_mock_registry() -> MockRegistry {
         let mut registry = MockRegistry::new();
@@ -1421,7 +1419,7 @@ mod test {
         let (user_log, capture) = UserLog::captured(log::LevelFilter::Warn);
         let graph = resolve_modules(
             &config,
-            prepare_roots(create_mock_root(root)).unwrap(),
+            ModuleDependencyGraph::from_root_modules(create_mock_root(root)),
             &user_log,
         )
         .unwrap();

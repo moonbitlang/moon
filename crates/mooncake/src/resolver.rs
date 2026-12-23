@@ -21,9 +21,7 @@ use std::collections::{HashMap, VecDeque};
 use moonutil::user_log::UserLog;
 use moonutil::{
     module_name::ModuleName,
-    resolution::{
-        ModuleDependencyGraph, ModuleId, ModuleSource, ModuleSourceKind, ResolvedRootModules,
-    },
+    resolution::{ModuleDependencyGraph, ModuleId, ModuleSource, ModuleSourceKind},
 };
 use semver::Version;
 use thiserror::Error;
@@ -40,10 +38,6 @@ use self::context::ModuleResolutionContext;
 /// A failure to select module sources, versions, or dependency relationships.
 #[derive(Debug, Error)]
 pub(crate) enum ModuleResolutionError {
-    #[error(
-        "`bin-deps` is no longer supported in module `{module}`; remove it and run portable Wasm tools with `moonx` instead"
-    )]
-    RemovedBinaryDependencies { module: String },
     #[error(
         "Failed to resolve registry dependency `{dependency}` for module `{dependant}`: module was not found in the registry"
     )]
@@ -268,33 +262,6 @@ pub(crate) struct ModuleResolutionConfig<'a, R: Registry> {
     pub(crate) warn_deprecated: bool,
 }
 
-/// Validate root declarations before project preparation performs external IO.
-/// The graph retains the input root IDs; callers may add an already prepared
-/// standard library before asking the resolver to expand dependencies.
-pub(crate) fn prepare_roots(
-    root: ResolvedRootModules,
-) -> Result<ModuleDependencyGraph, ModuleResolutionErrors> {
-    // Historical dependency manifests may still contain bin-deps. Only roots
-    // used to execute them; reject those before any resolution or acquisition.
-    let removed_bin_deps = root
-        .iter()
-        .map(|(_, root)| root.module_info())
-        .filter(|module| {
-            module.ext.get("bin-deps").is_some_and(|value| {
-                !value.is_null() && !value.as_object().is_some_and(|deps| deps.is_empty())
-            })
-        })
-        .map(|module| ModuleResolutionError::RemovedBinaryDependencies {
-            module: module.name.clone(),
-        })
-        .collect::<Vec<_>>();
-    if !removed_bin_deps.is_empty() {
-        return Err(ModuleResolutionErrors(removed_bin_deps));
-    }
-
-    Ok(ModuleDependencyGraph::from_root_modules(root))
-}
-
 pub(crate) async fn resolve_modules_with_solver<R: Registry>(
     config: &ModuleResolutionConfig<'_, R>,
     resolver: &mut impl ModuleResolver<R>,
@@ -404,7 +371,7 @@ mod tests {
         let source =
             ModuleSource::from_version("app/main".into(), "0.1.0".parse().unwrap()).unwrap();
         let (roots, root_id) = ResolvedModule::only_one_module(source, root);
-        let mut graph = prepare_roots(roots).unwrap();
+        let mut graph = ModuleDependencyGraph::from_root_modules(roots);
 
         // There is no core manifest on disk. The supplied module is authoritative;
         // resolution must neither reread it nor replace it with the installed core.

@@ -22,7 +22,9 @@ use anyhow::{Context, bail};
 use moonutil::{
     manifest::read_module_desc_file_in_dir,
     project::ProjectManifest,
-    resolution::{ModuleSource, ModuleSourceKind, ResolvedModule, ResolvedRootModules},
+    resolution::{
+        ModuleDependencyGraph, ModuleSource, ModuleSourceKind, ResolvedModule, ResolvedRootModules,
+    },
     user_log::UserLog,
 };
 use semver::Version;
@@ -31,7 +33,7 @@ use tracing::Instrument;
 
 use crate::{
     registry::{HttpVersionReader, RegistryClient, RegistryVersionInfo},
-    resolver::{ModuleResolutionConfig, MvsSolver, prepare_roots, resolve_modules_with_solver},
+    resolver::{ModuleResolutionConfig, MvsSolver, resolve_modules_with_solver},
 };
 
 /// Independent refresh outcomes for one selected dependency. Keeping failures
@@ -73,9 +75,13 @@ pub async fn update(
         registry,
         warn_deprecated: false,
     };
-    let graph =
-        resolve_modules_with_solver(&config, &mut MvsSolver, prepare_roots(roots)?, user_log)
-            .await?;
+    let graph = resolve_modules_with_solver(
+        &config,
+        &mut MvsSolver,
+        ModuleDependencyGraph::from_root_modules(roots),
+        user_log,
+    )
+    .await?;
     let selected = graph
         .all_modules_and_id()
         .map(|(_, module)| module)

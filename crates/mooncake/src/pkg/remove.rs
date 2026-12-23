@@ -26,6 +26,7 @@ use moonutil::{
     },
     module_name::ModuleName,
     project::ProjectManifest,
+    resolution::ModuleDependencyGraph,
     user_log::UserLog,
 };
 
@@ -35,7 +36,7 @@ use crate::{
         roots_for_selected_module,
     },
     registry,
-    resolver::{ModuleResolutionConfig, prepare_roots, resolve_modules},
+    resolver::{ModuleResolutionConfig, resolve_modules},
 };
 
 /// Remove a dependency
@@ -66,7 +67,11 @@ pub fn remove(
         registry: &registry,
         warn_deprecated: true,
     };
-    resolve_modules(&module_resolution_config, prepare_roots(roots)?, user_log)?;
+    resolve_modules(
+        &module_resolution_config,
+        ModuleDependencyGraph::from_root_modules(roots),
+        user_log,
+    )?;
 
     if module_dir.join(MOON_MOD).exists() {
         patch_module_dsl_to_file(
