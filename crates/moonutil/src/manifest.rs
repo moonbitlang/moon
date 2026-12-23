@@ -116,6 +116,38 @@ impl fmt::Display for ManifestFieldLabel {
     }
 }
 
+// Repeated declarations have a span per item. An option array has one for the whole value.
+fn declaration_at<'a>(
+    fields: impl Iterator<Item = &'a crate::moon_pkg::FieldLocation>,
+    index: usize,
+) -> Option<(ManifestFieldLabel, crate::source::Span)> {
+    let field = fields.take(index + 1).last()?;
+    Some(match &field.value {
+        Some(span) => (ManifestFieldLabel::Value(field.name.clone()), span.clone()),
+        None => (
+            ManifestFieldLabel::Key(field.name.clone()),
+            field.key.clone(),
+        ),
+    })
+}
+
+impl crate::module::DuplicateRule {
+    fn declarations(
+        &self,
+        dsl: &crate::moon_pkg::Dsl,
+    ) -> Vec<(ManifestFieldLabel, crate::source::Span)> {
+        // A decoded rule always has a written name, in declaration order.
+        [self.duplicate, self.first]
+            .map(|index| {
+                (
+                    ManifestFieldLabel::Value("name".into()),
+                    dsl.rule_names[index].clone(),
+                )
+            })
+            .into()
+    }
+}
+
 impl ManifestFieldError {
     /// Discovery and planning add context before a command receives the error.
     pub fn in_chain(error: &anyhow::Error) -> Option<&Self> {
@@ -175,6 +207,26 @@ struct ManifestOptions {
 }
 
 impl ManifestOptions {
+    fn read_list<T: DeserializeOwned>(
+        &mut self,
+        name: &str,
+        expected: &str,
+    ) -> Result<Option<Vec<T>>, (usize, String)> {
+        let values = match self.fields.remove(name) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::Array(values)) => values,
+            Some(_) => return Err((0, format!("`{name}` must be {expected}"))),
+        };
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| {
+                T::deserialize(value).map_err(|error| (index, format!("invalid `{name}`: {error}")))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+
     fn read<T: DeserializeOwned>(
         &mut self,
         name: &str,
@@ -335,10 +387,12 @@ fn read_module_dsl_file(
     let context = || format!("failed to load `{}`", display_path.display());
     let contents = std::fs::read_to_string(path).with_context(context)?;
     let source = SourceText::shared(contents);
-    let mut map = module::parse(display_path, &source, warnings).map_err(|error| {
+    decode_module_dsl(display_path, &source, warnings).map_err(|error| {
         // Dependency paths may be temporary. Keep the resolver's module/version
         // context instead of presenting a bare moon.mod as the user's file.
-        if path != display_path {
+        if path != display_path
+            && let Some(error) = ManifestFieldError::in_chain(&error)
+        {
             let location = error.locations().next().unwrap().1.start;
             anyhow::anyhow!(
                 "Parsing error: {} at line {}, column {}",
@@ -348,9 +402,34 @@ fn read_module_dsl_file(
             )
             .context(context())
         } else {
-            error.into()
+            error
         }
-    })?;
+    })
+}
+
+fn decode_module_dsl(
+    path: &Path,
+    source: &Arc<SourceText>,
+    warnings: &mut Vec<ModuleManifestWarning>,
+) -> anyhow::Result<MoonMod> {
+    use crate::module_name::ModuleVersionError;
+
+    let (mut map, dsl) = module::parse(path, source, warnings)?;
+    let located = |message, declarations| ManifestFieldError {
+        error_code: crate::diagnostic::INVALID_MOON_MOD_CONFIG,
+        message,
+        path: path.into(),
+        source_text: Some(Arc::clone(source)),
+        declarations,
+    };
+    let declaration = |name: &str, index: usize| {
+        let fields = dsl
+            .field_locations
+            .iter()
+            .filter(|field| module::setting_name(&field.name) == name);
+        declaration_at(fields, index).expect("validated module setting has a declaration")
+    };
+    let invalid = |name: &str, message: String| located(message, vec![declaration(name, 0)]);
     if let Some(value) = map.remove("warnings")
         && let Some(warnings) = decode_warnings(value, "moon.mod")?
     {
@@ -407,7 +486,7 @@ fn read_module_dsl_file(
             .as_deref()
             .map(semver::Version::parse)
             .transpose()
-            .map_err(ModuleValidationError::Version)?,
+            .map_err(|err| invalid("version", ModuleValidationError::Version(err).to_string()))?,
         // Absence is allowed, but an explicit null is not a visibility choice.
         private: options
             .fields
@@ -418,24 +497,51 @@ fn read_module_dsl_file(
         readme: options.read("readme", None)?,
         repository: options.read("repository", None)?,
         license: options.read("license", None)?,
-        keywords: options.read("keywords", None)?,
+        keywords: options
+            .read("keywords", None)
+            .map_err(|_| invalid("keywords", "`keywords` must be an array of strings".into()))?,
         description: options.read("description", None)?,
         compile_flags: options.read("compile-flags", None)?,
         link_flags: options.read("link-flags", None)?,
         source: options.read("source", None)?,
-        rule: options.read("rule", None)?,
+        rule: options
+            .read_list("rule", "an array in `options(...)`")
+            .map_err(|(index, message)| located(message, vec![declaration("rule", index)]))?,
         warn_list: options.read("warnings", None)?,
         scripts: options.read("scripts", None)?,
         preferred_target: preferred_target
             .as_deref()
             .map(TargetBackend::str_to_backend)
             .transpose()
-            .map_err(ModuleValidationError::PreferredTarget)?,
-        supported_targets: options.read("supported_targets", None)?,
+            .map_err(|error| invalid("preferred_target", error.to_string()))?,
+        supported_targets: options.read("supported_targets", None).map_err(|_| {
+            invalid(
+                "supported_targets",
+                "expected a target expression or an array of target names".into(),
+            )
+        })?,
         __moonbit_unstable_prebuild: options.read("--moonbit-unstable-prebuild", None)?,
         ext: Value::Object(options.fields),
     };
-    module.validated().map_err(anyhow::Error::new)
+    module.validated().map_err(|error| {
+        let name = match &error {
+            ModuleValidationError::EmptyName
+            | ModuleValidationError::ModuleVersion(
+                ModuleVersionError::InvalidSuffix { .. } | ModuleVersionError::MissingSuffix { .. },
+            ) => "name",
+            ModuleValidationError::ModuleVersion(ModuleVersionError::Mismatch { .. }) => "version",
+            ModuleValidationError::InvalidSourceChars(_)
+            | ModuleValidationError::SourceNotSubdirectory => "source",
+            ModuleValidationError::SupportedTargets(cause) => {
+                return invalid("supported_targets", cause.to_string()).into();
+            }
+            ModuleValidationError::DuplicateRule(rule) => {
+                return located(error.to_string(), rule.declarations(&dsl)).into();
+            }
+            _ => return error.into(),
+        };
+        invalid(name, error.to_string()).into()
+    })
 }
 
 pub fn read_module_from_json(path: &Path) -> Result<MoonMod, MoonModJSONFormatError> {

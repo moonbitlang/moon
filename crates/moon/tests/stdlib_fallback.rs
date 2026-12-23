@@ -323,7 +323,7 @@ fn unusable_core_manifests_keep_the_underlying_error() {
         (None, "    3: Missing dependency manifest `moon.mod`.\n"),
         (
             Some("name = 42\n"),
-            "    3: invalid `name` in moon.mod\n    4: invalid type: integer `42`, expected a string\n",
+            "    3: failed to load `moon.mod`\n    4: Parsing error: `name` must be a string at line 1, column 8\n",
         ),
     ] {
         let project = tempfile::tempdir().unwrap();

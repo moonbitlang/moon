@@ -24,7 +24,7 @@ use indexmap::map::IndexMap;
 use schemars::JsonSchema;
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fmt::Debug};
+use std::{collections::HashMap, fmt::Debug};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MoonMod {
@@ -69,6 +69,27 @@ pub struct MoonModRule {
     #[serde(flatten)]
     #[schemars(skip)]
     pub extra: serde_json_lenient::Map<String, serde_json_lenient::Value>,
+}
+
+#[derive(Debug)]
+pub struct DuplicateRule {
+    pub(crate) name: String,
+    pub(crate) first: usize,
+    pub(crate) duplicate: usize,
+}
+
+pub(crate) fn duplicate_rule(rules: &[MoonModRule]) -> Option<DuplicateRule> {
+    let mut names = HashMap::new();
+    for (index, rule) in rules.iter().enumerate() {
+        if let Some(first) = names.insert(rule.name.as_str(), index) {
+            return Some(DuplicateRule {
+                name: rule.name.clone(),
+                first,
+                duplicate: index,
+            });
+        }
+    }
+    None
 }
 
 // TODO: Remove the single-object input when legacy module JSON support is retired.
@@ -226,12 +247,14 @@ pub enum ModuleValidationError {
     Version(#[from] semver::Error),
     #[error(transparent)]
     ModuleVersion(#[from] crate::module_name::ModuleVersionError),
+    #[error(transparent)]
+    DependencyVersion(crate::module_name::ModuleVersionError),
     #[error("`preferred_target` is not a valid backend")]
     PreferredTarget(anyhow::Error),
     #[error("`supported_targets` bad format")]
     SupportedTargets(anyhow::Error),
-    #[error("Duplicate rule name `{0}` found in module manifest.")]
-    DuplicateRule(String),
+    #[error("Duplicate rule name `{}` found in module manifest.", .0.name)]
+    DuplicateRule(DuplicateRule),
     #[error(
         "`{0}` is no longer supported in module manifests; use `.gitignore` or `.moonignore` to control packaged files. `.moonignore` overrides `.gitignore` in the same directory."
     )]
@@ -246,7 +269,9 @@ impl MoonMod {
         }
         ModuleName::from(self.name.as_str()).validate_version(self.version.as_ref())?;
         for (name, dep) in &self.deps {
-            ModuleName::from(name.as_str()).validate_version(dep.version())?;
+            ModuleName::from(name.as_str())
+                .validate_version(dep.version())
+                .map_err(ModuleValidationError::DependencyVersion)?;
         }
         if let Some(source) = &self.source {
             let invalid: Vec<_> = source
@@ -262,11 +287,8 @@ impl MoonMod {
         }
         resolve_supported_targets(self.supported_targets.as_ref())
             .map_err(ModuleValidationError::SupportedTargets)?;
-        let mut names = HashSet::new();
-        for rule in self.rule.iter().flatten() {
-            if !names.insert(rule.name.as_str()) {
-                return Err(ModuleValidationError::DuplicateRule(rule.name.clone()));
-            }
+        if let Some(duplicate) = duplicate_rule(self.rule.as_deref().unwrap_or_default()) {
+            return Err(ModuleValidationError::DuplicateRule(duplicate));
         }
         Ok(Self {
             source: self

@@ -32,7 +32,7 @@ use crate::{
     source::{SourceText, Span},
 };
 
-fn setting_name(key: &str) -> &str {
+pub(super) fn setting_name(key: &str) -> &str {
     match key {
         "warn-list" => "warnings",
         "preferred-target" => "preferred_target",
@@ -46,7 +46,7 @@ pub(super) fn parse(
     path: &Path,
     source: &Arc<SourceText>,
     warnings: &mut Vec<ModuleManifestWarning>,
-) -> Result<Map<String, Value>, ManifestFieldError> {
+) -> Result<(Map<String, Value>, moon_pkg::Dsl), ManifestFieldError> {
     let error =
         |message: String, declarations: Vec<(ManifestFieldLabel, Span)>| ManifestFieldError {
             error_code: INVALID_MOON_MOD_CONFIG,
@@ -160,7 +160,12 @@ pub(super) fn parse(
     let check_value = |name: &str, value: &Value, top_level: bool| {
         let expected = match setting_name(name) {
             "private" if !value.is_boolean() => "a boolean",
-            "warnings" | "preferred_target" if !value.is_string() => "a string",
+            "name" | "version" | "warnings" | "preferred_target" | "source" | "readme"
+            | "repository" | "license" | "description"
+                if !value.is_string() =>
+            {
+                "a string"
+            }
             "supported_targets" if top_level && !value.is_string() => "a string",
             _ => return Ok(()),
         };
@@ -208,5 +213,5 @@ pub(super) fn parse(
             warn_list: fields.get("warnings").and_then(Value::as_str).unwrap_or_default().to_owned(),
         });
     }
-    Ok(fields)
+    Ok((fields, dsl))
 }

@@ -1575,6 +1575,150 @@ fn deprecated_package_options_highlight_keys_before_compiling() {
 }
 
 #[test]
+fn module_identity_errors_point_to_the_declared_value() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (source, loc, message) in [
+        ("name = 1", "1:8-1:9", "`name` must be a string"),
+        ("name = \"\"", "1:8-1:10", "`name` should not be empty"),
+        (
+            "name = \"a/b\"\nversion = false",
+            "2:11-2:16",
+            "`version` must be a string",
+        ),
+        (
+            "name = \"a/b\"\nversion = \"1.x\"",
+            "2:11-2:16",
+            "`version` bad format",
+        ),
+        (
+            "name = \"a/b/v1\"",
+            "1:8-1:16",
+            "module `a/b/v1` major-version suffix must be /v2 or higher",
+        ),
+        (
+            "name = \"a/b\"\nversion = \"2.0.0\"",
+            "1:8-1:13",
+            "module `a/b` with version 2.0.0 requires a /v2 suffix",
+        ),
+        (
+            "name = \"a/b/v2\"\nversion = \"1.0.0\"",
+            "2:11-2:18",
+            "module `a/b/v2` requires major version 2, but got 1.0.0",
+        ),
+    ] {
+        std::fs::write(&path, source).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+}
+
+#[test]
+fn module_metadata_errors_preserve_the_written_key() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (declaration, loc, message) in [
+        ("readme = 123", "2:10-2:13", "`readme` must be a string"),
+        ("license = 123", "2:11-2:14", "`license` must be a string"),
+        (
+            "repository = 123",
+            "2:14-2:17",
+            "`repository` must be a string",
+        ),
+        (
+            "description = 123",
+            "2:15-2:18",
+            "`description` must be a string",
+        ),
+        ("source = 123", "2:10-2:13", "`source` must be a string"),
+        (
+            "keywords = [\"ok\", 42]",
+            "2:12-2:22",
+            "`keywords` must be an array of strings",
+        ),
+        (
+            "source = \"bad?\"",
+            "2:10-2:16",
+            "`source` should not contain invalid chars `['?']`",
+        ),
+        (
+            "options(\"root-dir\": \"/abs\")",
+            "2:21-2:27",
+            "`source` not a subdirectory of the parent directory",
+        ),
+    ] {
+        std::fs::write(&path, format!("name = \"a/b\"\n{declaration}")).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+}
+
+#[test]
+fn module_target_errors_explain_the_invalid_value() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (declaration, loc, message) in [
+        (
+            "preferred_target = \"jss\"",
+            "2:20-2:25",
+            "invalid backend: jss, only support wasm, wasm-gc, js, native, llvm",
+        ),
+        (
+            "supported_targets = \"js+bad\"",
+            "2:21-2:29",
+            "invalid `supported_targets` expression `js+bad`: unknown token `bad`. Valid examples: `js` or `all-js+wasm-gc`.",
+        ),
+        (
+            "options(\"supported-targets\": 42)",
+            "2:30-2:32",
+            "expected a target expression or an array of target names",
+        ),
+        (
+            "options(\"supported-targets\": [\"jss\"])",
+            "2:30-2:37",
+            "invalid backend: jss, only support wasm, wasm-gc, js, native, llvm",
+        ),
+    ] {
+        std::fs::write(&path, format!("name = \"a/b\"\n{declaration}")).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+}
+
+#[test]
+fn module_rule_errors_point_to_the_failing_declaration() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (declaration, loc, message) in [
+        (
+            "options(rule: 42)",
+            "2:15-2:17",
+            "`rule` must be an array in `options(...)`",
+        ),
+        (
+            "rule(name: \"ok\", command: \"build\")\nrule(name: \"bad\")",
+            "3:1-3:5",
+            "invalid `rule`: missing field `command`",
+        ),
+    ] {
+        std::fs::write(&path, format!("name = \"a/b\"\n{declaration}")).unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+
+    std::fs::write(
+        &path,
+        r#"name = "a/b"
+rule(name: "copy", command: "first")
+rule(name: "copy", command: "second")"#,
+    )
+    .unwrap();
+    let diagnostic = assert_manifest_error(
+        moon_cmd(&dir).arg("check"),
+        &path,
+        "3:12-3:18",
+        "Duplicate rule name `copy` found in module manifest.",
+    );
+    assert_eq!(diagnostic["children"][0]["loc"], "2:12-2:18");
+}
+
+#[test]
 fn duplicate_module_target_aliases_are_errors_even_when_quiet() {
     let dir = TestDir::new_empty();
     std::fs::write(

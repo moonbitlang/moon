@@ -20,7 +20,7 @@
 //! The package module owns the data; this module owns how declarations become it.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -32,7 +32,7 @@ use serde_json_lenient::{Map, Value};
 use super::{ManifestFieldError, ManifestOptions, unknown_field_paths};
 use crate::{
     diagnostic::ManifestFix,
-    module::MoonModRule,
+    module::{MoonModRule, duplicate_rule},
     moon_pkg,
     package::{
         BoolOrLink, Import, ImportPath, ImportSource, Link, MoonPkg, MoonPkgFormatterJSON,
@@ -553,31 +553,10 @@ impl ManifestOptions {
         dsl: &moon_pkg::Dsl,
     ) -> Result<Option<Vec<T>>, ManifestFieldError> {
         let spelling = self.package_field_spelling(name);
-        let values = match self.fields.remove(spelling) {
-            None | Some(Value::Null) => return Ok(None),
-            Some(Value::Array(values)) => values,
-            Some(_) => {
-                return Err(ManifestFieldError::invalid_type(
-                    path, dsl, spelling, expected,
-                ));
-            }
-        };
-        values
-            .into_iter()
-            .enumerate()
-            .map(|(index, value)| {
-                T::deserialize(value).map_err(|error| {
-                    ManifestFieldError::at_package_declaration(
-                        path,
-                        dsl,
-                        spelling,
-                        index,
-                        format!("invalid `{spelling}`: {error}"),
-                    )
-                })
+        self.read_list(spelling, expected)
+            .map_err(|(index, message)| {
+                ManifestFieldError::at_package_declaration(path, dsl, spelling, index, message)
             })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Some)
     }
 
     fn read_located_package_field<T: serde::de::DeserializeOwned>(
@@ -679,21 +658,11 @@ impl ManifestFieldError {
         index: usize,
         message: String,
     ) -> Self {
-        use super::ManifestFieldLabel::{Key, Value};
-
-        // Repeated declarations have one location per item. An option array has one for the whole value.
-        let declarations = dsl
+        let fields = dsl
             .field_locations
             .iter()
-            .filter(|field| field.name == spelling)
-            .take(index + 1)
-            .last()
-            .map(|field| match &field.value {
-                Some(span) => (Value(field.name.clone()), span.clone()),
-                None => (Key(field.name.clone()), field.key.clone()),
-            })
-            .into_iter()
-            .collect();
+            .filter(|field| field.name == spelling);
+        let declarations = super::declaration_at(fields, index).into_iter().collect();
         Self {
             error_code: crate::diagnostic::INVALID_MOON_PKG_CONFIG,
             message,
@@ -865,23 +834,16 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
                 error.to_string(),
             )
         })?;
-    validate_local_rules(local_rules.as_deref().unwrap_or_default()).map_err(|error| {
-        // Successfully decoded rules each have a written name, in declaration order.
-        ManifestFieldError {
+    if let Some(error) = duplicate_rule(local_rules.as_deref().unwrap_or_default()) {
+        return Err(ManifestFieldError {
             error_code: crate::diagnostic::INVALID_MOON_PKG_CONFIG,
             message: format!("Duplicate rule name `{}`", error.name),
             path: path.into(),
             source_text: None,
-            declarations: [error.duplicate, error.first]
-                .map(|index| {
-                    (
-                        super::ManifestFieldLabel::Value("name".into()),
-                        dsl.rule_names[index].clone(),
-                    )
-                })
-                .into(),
+            declarations: error.declarations(dsl),
         }
-    })?;
+        .into());
+    }
 
     let package = MoonPkg {
         experimental: experimental.unwrap_or(false),
@@ -943,7 +905,9 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
     )?;
     let (supported_backends, supported_targets_decl_kind) =
         resolve_supported_targets(j.supported_targets.as_ref())?;
-    validate_local_rules(j.rule.as_deref().unwrap_or_default())?;
+    if let Some(error) = duplicate_rule(j.rule.as_deref().unwrap_or_default()) {
+        anyhow::bail!("Duplicate rule name `{}` found in moon.pkg.", error.name);
+    }
 
     let result = MoonPkg {
         experimental: j.experimental.unwrap_or(false),
@@ -1024,26 +988,4 @@ fn resolve_package_kind(
         collect_migration(migration)?;
     }
     Ok((is_main, force_link))
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("Duplicate rule name `{name}` found in moon.pkg.")]
-struct DuplicateLocalRule {
-    name: String,
-    first: usize,
-    duplicate: usize,
-}
-
-fn validate_local_rules(rules: &[MoonModRule]) -> Result<(), DuplicateLocalRule> {
-    let mut names = HashMap::new();
-    for (index, rule) in rules.iter().enumerate() {
-        if let Some(first) = names.insert(rule.name.as_str(), index) {
-            return Err(DuplicateLocalRule {
-                name: rule.name.clone(),
-                first,
-                duplicate: index,
-            });
-        }
-    }
-    Ok(())
 }
