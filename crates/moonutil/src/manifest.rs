@@ -548,7 +548,12 @@ fn decode_module_dsl(
             .read_list("rule", "an array in `options(...)`")
             .map_err(|(index, message)| located(message, vec![declaration("rule", index)]))?,
         warn_list: options.read("warnings", None)?,
-        scripts: options.read("scripts", None)?,
+        scripts: options.read("scripts", None).map_err(|_| {
+            invalid(
+                "scripts",
+                "`scripts` must be an object mapping script names to strings".into(),
+            )
+        })?,
         preferred_target: preferred_target
             .as_deref()
             .map(TargetBackend::str_to_backend)

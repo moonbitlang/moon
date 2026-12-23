@@ -1750,6 +1750,16 @@ fn module_metadata_errors_preserve_the_written_key() {
             "`link-flags` must be an array of strings",
         ),
         (
+            "options(scripts: [])",
+            "2:18-2:20",
+            "`scripts` must be an object mapping script names to strings",
+        ),
+        (
+            r#"options(scripts: {"postadd": false})"#,
+            "2:18-2:36",
+            "`scripts` must be an object mapping script names to strings",
+        ),
+        (
             "source = \"bad?\"",
             "2:10-2:16",
             "`source` should not contain invalid chars `['?']`",
