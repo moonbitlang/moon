@@ -154,22 +154,24 @@ impl Resource {
         if raw == invalid_raw_file() {
             return Self::invalid();
         }
-        Self::from_payload(ResourcePayload::File {
-            raw: owned_raw_file(raw),
-            async_pipe_writer: false,
-            grant: FileGrant::UNTRACKED,
-        })
+        Self::from_owned_file(owned_raw_file(raw), FileGrant::UNTRACKED)
     }
 
     /// Transfer an opened file and its grant into the resource.
+    #[cfg(any(unix, windows))]
     pub(crate) fn from_file(file: std::fs::File, grant: FileGrant) -> Self {
+        Self::from_owned_file(file.into(), grant)
+    }
+
+    fn from_owned_file(raw: OwnedRawFile, grant: FileGrant) -> Self {
         Self::from_payload(ResourcePayload::File {
-            raw: file.into(),
+            raw,
             async_pipe_writer: false,
             grant,
         })
     }
 
+    #[cfg(any(unix, windows))]
     pub(crate) fn async_pipe_writer(file: std::fs::File) -> Self {
         Self::from_payload(ResourcePayload::File {
             raw: file.into(),
@@ -397,6 +399,14 @@ fn owned_raw_socket(raw: RawSocket) -> OwnedRawSocket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_file_is_not_an_async_pipe_writer() {
+        let file = tempfile::tempfile().unwrap();
+        let resource = Resource::from_owned_file(file.into(), FileGrant::UNTRACKED);
+        assert!(resource.as_file().is_ok());
+        assert!(!resource.is_async_pipe_writer());
+    }
 
     #[test]
     fn stdio_resource_remains_explicitly_unowned() {
