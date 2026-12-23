@@ -160,8 +160,16 @@ pub(super) fn parse(
     let check_value = |name: &str, value: &Value, top_level: bool| {
         let expected = match setting_name(name) {
             "private" if !value.is_boolean() => "a boolean",
-            "name" | "version" | "warnings" | "preferred_target" | "source" | "readme"
-            | "repository" | "license" | "description"
+            "name"
+            | "version"
+            | "warnings"
+            | "preferred_target"
+            | "source"
+            | "readme"
+            | "repository"
+            | "license"
+            | "description"
+            | "--moonbit-unstable-prebuild"
                 if !value.is_string() =>
             {
                 "a string"

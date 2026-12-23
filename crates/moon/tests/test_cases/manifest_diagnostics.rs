@@ -1760,6 +1760,11 @@ fn module_metadata_errors_preserve_the_written_key() {
             "`scripts` must be an object mapping script names to strings",
         ),
         (
+            r#"options("--moonbit-unstable-prebuild": 42)"#,
+            "2:40-2:42",
+            "`--moonbit-unstable-prebuild` must be a string",
+        ),
+        (
             "source = \"bad?\"",
             "2:10-2:16",
             "`source` should not contain invalid chars `['?']`",
