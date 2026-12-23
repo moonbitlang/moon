@@ -4,35 +4,22 @@ import {
   "moonbitlang/async@0.21.2/io",
   "moonbitlang/async@0.21.2/stdio",
   "moonbitlang/core/env",
-  "moonbitlang/core/json",
 }
 ----
 
 ///|
 async fn main {
-  let input = @json.parse(@io.Reader::read_all(@stdio.stdin).text())
-  guard input is {
-    "env": { "MOON_CC": String(cc), .. },
-    "paths": {
-      "module_root": String(module_root),
-      "out_dir": String(out_dir),
-      ..
-    },
-    ..
-  } else {
-    abort("missing prebuild environment or paths")
+  guard @env.current_dir() is Some(module_root) else {
+    abort("missing prebuild working directory")
   }
-  guard Some(cc) == @env.get_env_var("MOON_CC") else {
-    abort("prebuild environment was not passed through stdin")
-  }
-  guard Some(module_root) == @env.current_dir() else {
-    abort("prebuild working directory is not the module root")
+  guard @env.get_env_var("MOON_CC") is Some(_) else {
+    abort("missing inherited compiler setting")
   }
   guard @env.get_env_var("MOON_MOD") is Some(manifest) &&
     manifest.has_prefix(module_root) && manifest.has_suffix("moon.mod") else {
     abort("prebuild module manifest was not passed through the environment")
   }
-  guard out_dir != "TODO" && Some(out_dir) == @env.get_env_var("MOON_BUILD_DIR") else {
+  guard @env.get_env_var("MOON_BUILD_DIR") is Some(out_dir) && out_dir != "" else {
     abort("prebuild output directory was not passed through the environment")
   }
   guard @env.get_env_var("MOON_BACKEND") == Some("native") &&

@@ -42,20 +42,7 @@ captured process environment with these additional variables:
 | `MOON_PROFILE` | Effective project profile: `debug` or `release` |
 | `MOON_JOBS` | Build job limit as a decimal integer, honoring `-j` / `--jobs` |
 
-These variables override any inherited values of the same names. Scripts can
-read their inputs entirely from the environment. For compatibility, stdin still
-supplies the original JSON shape: `env` contains the captured environment before
-these overrides, and `paths` contains `module_root` and `out_dir`. `module_root`
-remains the module directory; `out_dir` now contains the real directory provided
-as `MOON_BUILD_DIR`.
-
-The stdin JSON input is deprecated and will be removed. Input modules (including
-workspace members) receive a migration warning when their manifest declares a
-prebuild script; dependency modules do not. `--quiet` suppresses this warning.
-The notice applies to the protocol and does not detect whether a script reads
-stdin. Read inputs from the environment instead: `MOON_MOD` identifies the
-manifest, `MOON_BUILD_DIR` replaces `paths.out_dir`, and the working directory
-is the module root. Stdout JSON remains the script's result protocol.
+These variables override inherited values. Scripts receive EOF on stdin and return JSON on stdout.
 
 Host OS and architecture describe the Moon process's platform. Backend and
 profile describe the project build, even when the prebuild script itself is
@@ -119,9 +106,7 @@ dependencies shared between consumers.
 
 The ordinary [embedded `.mbtx` policy](moonx.md#standalone-mbtx) applies. Policy
 filesystem roots are relative to the script directory, while the working
-directory remains the module root. An environment policy filters the script's
-environment, including the variables above, but does not filter the values
-explicitly supplied in the compatibility JSON input.
+directory remains the module root. An environment policy filters the script's environment, including the variables above.
 
 `--moonbit-unstable-prebuild` in `moon.mod` supplies dynamic native build
 configuration, such as toolchain selection and compiler or linker flags. It runs
@@ -305,10 +290,7 @@ Behavior:
 - Module-level prebuild configuration scripts receive a snapshot of the process
   environment captured by `moonbuild::compile` before prebuild execution.
 - Commands that skip prebuild configuration do not capture this environment.
-- The snapshot is passed to each module prebuild script through its environment
-  and the compatibility stdin input; it is not rediscovered inside individual
-  module execution. The module paths are added as environment variables after
-  applying the snapshot.
+- Moon applies the module-specific variables after the shared snapshot.
 
 ## Failure Conditions
 

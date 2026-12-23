@@ -115,10 +115,6 @@ Moon 会对已移除的包字段 `alert-list` 给出迁移提示。为每个类�
 需要产出供外部宿主使用的库文件时，请声明 `pkgtype(kind: "foreign_library")`。
 这些旧字段将在后续移除。
 
-模块 prebuild 脚本还会收到协议迁移提示：旧 stdin JSON 输入即将移除，
-请改为读取 `MOON_MOD`、`MOON_BUILD_DIR` 等 `MOON_*` 环境变量。
-stdout JSON 继续作为结果协议。该提示仅针对当前项目和 workspace 成员，
-即使当前后端不运行脚本也会显示；它不会检测脚本是否读取 stdin。
 `--quiet` 会抑制上述弃用警告。
 
 ## 实验性包

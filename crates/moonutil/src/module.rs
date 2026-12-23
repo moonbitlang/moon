@@ -208,9 +208,7 @@ pub struct MoonModJSON {
     /// (a writable prebuild output directory created by Moon).
     /// `MOON_HOST_OS` and `MOON_HOST_ARCH` describe the Moon process's platform.
     /// `MOON_BACKEND`, `MOON_PROFILE`, and `MOON_JOBS` describe the project build.
-    /// The original JSON input shape is still supplied on stdin for compatibility,
-    /// with `paths.out_dir` set to the same output directory. Scripts return build
-    /// configuration JSON on stdout.
+    /// Scripts receive EOF on stdin and return build configuration JSON on stdout.
     /// Since this is experimental, the API may change at any time without warning.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub __moonbit_unstable_prebuild: Option<String>,

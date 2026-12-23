@@ -312,7 +312,7 @@ mod tests {
         std::fs::create_dir(&member).unwrap();
         std::fs::write(
             member.join(MOON_MOD),
-            "name = \"test/member\"\noptions(\"--moonbit-unstable-prebuild\": \"build.js\")\n",
+            "name = \"test/member\"\noptions(future: true)\n",
         )
         .unwrap();
         let members = [member, root.path().join("missing")];
@@ -362,7 +362,13 @@ mod tests {
                 ));
                 assert_eq!(
                     entry.message,
-                    "Legacy stdin JSON for prebuild script `build.js` in module `test/member` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead."
+                    format!(
+                        "Unknown configuration key `future` in `{}`.",
+                        dunce::canonicalize(&members[0])
+                            .unwrap()
+                            .join(MOON_MOD)
+                            .display()
+                    )
                 );
             }
             assert!(!new_root.join(MOON_WORK).exists());
