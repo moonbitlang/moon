@@ -443,27 +443,42 @@ fn decode_module_dsl(
         .map(IndexMap::<String, SourceDependencyInfo>::deserialize)
         .transpose()?
         .unwrap_or_default();
+    let import_spans = dsl
+        .field_locations
+        .iter()
+        .find(|field| field.name == "import" && field.value.is_none())
+        .map_or(&[][..], |field| field.imports.as_slice());
     if let Some(imports) = map.remove("import") {
-        for item in
-            Vec::<Value>::deserialize(imports).context("`import` in moon.mod must be an array")?
-        {
+        let items =
+            Vec::<Value>::deserialize(imports).context("`import` in moon.mod must be an array")?;
+        for (index, item) in items.into_iter().enumerate() {
+            let invalid_import = |message: String| -> anyhow::Error {
+                let Some(spans) = import_spans.get(index) else {
+                    // Legacy options("import": ...) has no corresponding import block.
+                    return anyhow::anyhow!(message);
+                };
+                let span = spans.alias.as_ref().unwrap_or(&spans.path);
+                located(message, vec![(ManifestFieldLabel::Syntax, span.clone())]).into()
+            };
             let spec = match item {
                 Value::String(spec) => spec,
-                Value::Object(_) => bail!("\"xxx\"@pkg is not supported in moon.mod"),
+                Value::Object(_) => {
+                    return Err(invalid_import(
+                        "import aliases are not supported in moon.mod".into(),
+                    ));
+                }
                 _ => bail!("module imports must be versioned dependency strings"),
             };
             let (name, version) = spec.rsplit_once('@')
                 .filter(|(name, version)| !name.is_empty() && !version.is_empty())
-                .with_context(|| format!(
+                .ok_or_else(|| invalid_import(format!(
                     "moon.mod only supports versioned registry dependencies in `import`, found `{spec}`"
-                ))?;
+                )))?;
+            let version = version.parse().map_err(|_| invalid_import(format!(
+                "invalid version `{version}` for dependency `{name}`, expected a semantic version such as `1.2.3`"
+            )))?;
             if deps
-                .insert(
-                    name.to_owned(),
-                    SourceDependencyInfo::Simple(
-                        version.parse().map_err(ModuleValidationError::Version)?,
-                    ),
-                )
+                .insert(name.to_owned(), SourceDependencyInfo::Simple(version))
                 .is_some()
             {
                 bail!("Duplicate dependency `{name}` found in moon.mod.");

@@ -394,7 +394,7 @@ import {
     let err = read_module_from_dsl(&path).unwrap_err();
     assert!(
         err.to_string()
-            .contains("\"xxx\"@pkg is not supported in moon.mod"),
+            .contains("import aliases are not supported in moon.mod"),
         "{err:?}"
     );
 }

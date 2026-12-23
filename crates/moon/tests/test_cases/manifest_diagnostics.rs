@@ -1350,6 +1350,36 @@ fn module_declarations_are_checked_before_resolving_imports() {
 }
 
 #[test]
+fn module_import_errors_point_to_the_invalid_item() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    for (item, loc, message) in [
+        (
+            r#""test/dep@1.2.3" @dep"#,
+            "4:20-4:24",
+            "import aliases are not supported in moon.mod",
+        ),
+        (
+            r#""test/dep""#,
+            "4:3-4:13",
+            "moon.mod only supports versioned registry dependencies in `import`, found `test/dep`",
+        ),
+        (
+            r#""test/dep@bad""#,
+            "4:3-4:17",
+            "invalid version `bad` for dependency `test/dep`, expected a semantic version such as `1.2.3`",
+        ),
+    ] {
+        std::fs::write(
+            &path,
+            format!("name = \"test/app\"\nimport {{\n  \"test/first@1.0.0\",\n  {item}\n}}\n"),
+        )
+        .unwrap();
+        assert_manifest_error(moon_cmd(&dir).arg("check"), &path, loc, message);
+    }
+}
+
+#[test]
 fn duplicate_module_settings_show_both_declarations() {
     let dir = TestDir::new_empty();
     let path = dir.join("moon.mod");
