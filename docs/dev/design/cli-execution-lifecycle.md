@@ -268,6 +268,4 @@ Public CLI tests cover these cases.
   searches
 - JSON tree capture for successful and failed module and package trees
 - skipped postadd warnings in JSON check and tree results
-- [JSON check diagnostics](../../../crates/moon/tests/test_cases/diagnostics_format/check.rs)
-  when a root module declares the removed `bin-deps` option
 - existing `moon run` trace and temporary-project cleanup invariants.

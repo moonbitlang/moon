@@ -16,10 +16,7 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use moonutil::manifest::{
-    ManifestFieldError, module_manifest_warnings, read_dependency_module_manifest,
-    read_module_manifest,
-};
+use moonutil::manifest::{ManifestFieldError, module_manifest_warnings, read_module_manifest};
 
 #[test]
 fn module_target_aliases_reject_duplicate_declarations() {
@@ -55,45 +52,13 @@ fn module_target_aliases_reject_duplicate_declarations() {
 }
 
 #[test]
-fn removed_packaging_fields_are_errors_in_both_module_formats() {
-    for name in ["moon.mod", "moon.mod.json"] {
-        let dir = tempfile::tempdir().unwrap();
-        for field in ["include", "exclude"] {
-            // Presence is an error, including empty or null values. These
-            // controls must not silently stop filtering published files.
-            for value in [r#"["src/**"]"#, "[]", "null", "123"] {
-                if name == "moon.mod" && value == "null" {
-                    continue; // null is not part of the module DSL syntax.
-                }
-                let source = if name == "moon.mod" {
-                    format!("name = \"test/removed\"\noptions({field}: {value})")
-                } else {
-                    format!(r#"{{"name": "test/removed", "{field}": {value}}}"#)
-                };
-                std::fs::write(dir.path().join(name), source).unwrap();
-                let err = read_module_manifest(dir.path(), true).unwrap_err();
-                assert_eq!(
-                    err.root_cause().to_string(),
-                    format!(
-                        "`{field}` is no longer supported in module manifests; use `.gitignore` or `.moonignore` to control packaged files. `.moonignore` overrides `.gitignore` in the same directory."
-                    )
-                );
-                if name == "moon.mod" {
-                    read_dependency_module_manifest(dir.path()).unwrap();
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn module_unknown_key_warnings_reuse_the_parsed_manifest() {
     let dir = tempfile::tempdir().unwrap();
     for (name, source) in [
         (
             "moon.mod",
             r#"name = "test/diagnostics"
-options(future: true, checksum: 123, scripts: {
+options(future: true, checksum: 123, include: ["src/**"], exclude: [], scripts: {
   "postadd": "echo installed",
   "prebuild": "echo unused",
   "postbuild": "echo unused"
@@ -107,6 +72,8 @@ rule(name: "generate", command: "echo", typo: true)
   "name": "test/diagnostics",
   "future": true,
   "checksum": 123,
+  "include": ["src/**"],
+  "exclude": null,
   "scripts": {"postadd": "echo installed", "prebuild": "echo unused", "postbuild": "echo unused"},
   "rule": [{"name": "generate", "command": "echo", "typo": true}]
 }"#,
@@ -117,6 +84,8 @@ rule(name: "generate", command: "echo", typo: true)
   "name": "test/diagnostics",
   "future": true,
   "checksum": 123,
+  "include": ["src/**"],
+  "exclude": null,
   "scripts": {"postadd": "echo installed", "prebuild": "echo unused", "postbuild": "echo unused"},
   "rule": {"name": "generate", "command": "echo", "typo": true}
 }"#,
@@ -127,10 +96,12 @@ rule(name: "generate", command: "echo", typo: true)
         let (format, module) = read_module_manifest(dir.path(), true).unwrap();
         std::fs::remove_file(path).unwrap();
         let warnings = module_manifest_warnings(dir.path(), format, &module);
-        assert_eq!(warnings.len(), 5, "{warnings:?}");
+        assert_eq!(warnings.len(), 7, "{warnings:?}");
         for key in [
             "future",
             "checksum",
+            "include",
+            "exclude",
             "scripts.prebuild",
             "scripts.postbuild",
             "rule[0].typo",

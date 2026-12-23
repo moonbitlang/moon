@@ -38,7 +38,7 @@ fn write_file(path: &Path, content: &str) {
 }
 
 #[test]
-fn removed_packaging_config_reports_workspace_member_manifest() {
+fn unknown_packaging_option_warns_at_the_workspace_member_manifest() {
     let dir = TestDir::new("workspace_basic.in");
     write_file(
         &dir.join("app/moon.mod"),
@@ -57,11 +57,8 @@ options(
 )"#,
     );
 
-    let stderr = get_err_stderr(&dir, ["check", "--quiet"]);
-    assert!(stderr.contains("$ROOT/app/moon.mod"), "{stderr}");
-    assert!(
-        stderr.contains("`include` is no longer supported"),
-        "{stderr}"
+    moon_cmd(&dir).arg("check").assert().success().stderr_eq(
+        "...\nWarning: Unknown configuration key `include` in `[..]/app/moon.mod`.\n...\n",
     );
 }
 

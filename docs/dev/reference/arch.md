@@ -386,20 +386,6 @@ library while extending the graph with selected dependencies. It does not
 locate the installed toolchain or reload its core manifest. Registry metadata
 and local dependency manifests are still read during dependency traversal.
 
-Binary dependency execution has been removed. Nonempty `bin-deps` declarations
-in input/root modules are rejected during module resolution, before dependency
-acquisition. Empty declarations are accepted. Old dependency manifests
-may still contain `bin-deps`; these declarations are ignored, preserving the
-previous non-transitive behavior. `moon add --bin`, the internal
-`moon tool build-binary-dep` command, and the `$mooncake_bin` prebuild placeholder
-have also been removed.
-
-Remove `bin-deps` from the root manifest and run portable Wasm tools with
-`moonx` instead. Pin the tool version in the command. Tools without published
-executable assets need to publish them before consumers can migrate. The
-`bin-name` and `bin-target` package metadata fields have also been removed;
-existing entries follow the unknown-key warning policy.
-
 There are two kinds of sources that dependencies come from:
 
 - A **registry dependency** is resolved from registry metadata. By default this

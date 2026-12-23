@@ -19,34 +19,7 @@
 use super::*;
 
 #[test]
-fn root_bin_deps_fail_before_dependency_acquisition() {
-    for dependency in [r#""0.1.0""#, r#"{"path": "missing-tool"}"#] {
-        let dir = TestDir::new_empty();
-        std::fs::write(
-            dir.join("moon.mod"),
-            format!(
-                "name = \"test/removed\"\noptions(\"bin-deps\": {{\"missing/tool\": {dependency}}})\n"
-            ),
-        )
-        .unwrap();
-        for command in ["check", "build", "test", "bench", "bundle", "tree"] {
-            moon_cmd(&dir)
-                .args([command, "--quiet"])
-                .assert()
-                .failure()
-                .stdout_eq("")
-                .stderr_eq(snapbox::str![[r#"
-...
-[..]`bin-deps` is no longer supported in module `test/removed`; remove it and run portable Wasm tools with `moonx` instead
-...
-"#]]);
-        }
-        assert!(!dir.join(".mooncakes").exists());
-    }
-}
-
-#[test]
-fn workspace_sync_rejects_member_bin_deps() {
+fn workspace_sync_warns_about_unknown_member_bin_deps() {
     let dir = TestDir::new_empty();
     std::fs::write(dir.join("moon.work"), "members = [\"app\"]\n").unwrap();
     std::fs::create_dir(dir.join("app")).unwrap();
@@ -58,17 +31,13 @@ fn workspace_sync_rejects_member_bin_deps() {
     moon_cmd(&dir)
         .args(["work", "sync"])
         .assert()
-        .failure()
-        .stdout_eq("")
-        .stderr_eq(snapbox::str![[r#"
-...
-[..]`bin-deps` is no longer supported in module `test/member`; remove it and run portable Wasm tools with `moonx` instead
-...
-"#]]);
+        .success()
+        .stdout_eq("Workspace manifests are already in sync\n")
+        .stderr_eq("Warning: Unknown configuration key `bin-deps` in `[..]/app/moon.mod`.\n");
 }
 
 #[test]
-fn legacy_dependency_bin_deps_and_empty_root_declaration_are_ignored() {
+fn bin_deps_are_ignored_in_root_and_dependency_manifests() {
     let dir = TestDir::new_empty();
     let moon_home = tempfile::tempdir().unwrap();
     cache_registry_package(
@@ -92,7 +61,7 @@ fn legacy_dependency_bin_deps_and_empty_root_declaration_are_ignored() {
     .unwrap();
     std::fs::write(
         dir.join("moon.mod"),
-        "name = \"test/root\"\nimport { \"test/dep@0.1.0\" }\noptions(\"bin-deps\": {})\n",
+        "name = \"test/root\"\nimport { \"test/dep@0.1.0\" }\noptions(\"bin-deps\": {\"missing/tool\": \"0.1.0\"})\n",
     )
     .unwrap();
     moon_cmd(&dir)

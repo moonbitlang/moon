@@ -633,8 +633,6 @@ pub fn module_manifest_warnings(
         .as_object()
         .into_iter()
         .flat_map(|fields| fields.keys())
-        // The resolver still diagnoses removed binary dependencies.
-        .filter(|key| key.as_str() != "bin-deps")
         .cloned()
         .collect();
     unknown.extend(
@@ -772,20 +770,11 @@ fn load_module_manifest(
             dir.display()
         ),
     };
-    // Only authors can migrate packaging rules. Dependency filters do not affect
-    // this project's archive; rejecting them would break existing consumers.
-    for field in ["include", "exclude"] {
-        if module.ext.get(field).is_some() {
-            return Err(ModuleValidationError::RemovedPackagingField(field))
-                .with_context(|| format!("failed to load `{}`", path.display()));
-        }
-    }
     Ok((format, module))
 }
 
 /// Read `moon.mod` for a module consumed as a dependency, including local
-/// dependencies and the standard library. Obsolete `include` and `exclude`
-/// fields do not prevent consumers from loading the module.
+/// dependencies and the standard library.
 pub fn read_dependency_module_manifest(dir: &Path) -> anyhow::Result<MoonMod> {
     load_dependency_module_manifest(dir, &mut Vec::new())
 }

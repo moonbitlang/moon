@@ -32,8 +32,6 @@ use moonutil::{
     toolchain,
 };
 
-use crate::resolver::prepare_roots;
-
 /// Prepare build roots, retaining their IDs and their role as input modules.
 /// Building core itself does not add the installed standard library.
 pub(super) fn prepare_build_modules(
@@ -46,8 +44,7 @@ pub(super) fn prepare_build_modules(
         anyhow::bail!("workspaces that include `moonbitlang/core` are not supported yet");
     }
 
-    // Reject invalid root declarations before trying to read the toolchain.
-    let mut module_graph = prepare_roots(roots)?;
+    let mut module_graph = ModuleDependencyGraph::from_root_modules(roots);
     if !includes_core {
         inject_std(&mut module_graph)
             .context("Cannot inject the standard library `moonbitlang/core`")?;

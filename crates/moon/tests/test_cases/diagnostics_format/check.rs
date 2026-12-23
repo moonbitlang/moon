@@ -573,29 +573,27 @@ fn test_moon_check_complete_json_captures_workspace_warning_once() {
 }
 
 #[test]
-fn test_moon_check_complete_json_reports_removed_bin_deps() {
+fn test_moon_check_complete_json_warns_about_unknown_bin_deps() {
     let dir = TestDir::new_empty();
     std::fs::write(
         dir.join("moon.mod"),
         "name = \"test/removed\"\noptions(\"bin-deps\": {\"missing/tool\": {\"path\": \"missing-tool\"}})\n",
     )
     .unwrap();
+    std::fs::write(dir.join("moon.pkg"), "").unwrap();
+    std::fs::write(dir.join("lib.mbt"), "pub fn value() -> Int { 42 }\n").unwrap();
 
-    let report = parse_complete_json(moon_cmd(&dir).args(["check", "--json"]).assert().failure());
+    let report = parse_complete_json(moon_cmd(&dir).args(["check", "--json"]).assert().success());
 
-    assert_eq!(report["status"], "failure");
+    assert_eq!(report["summary"]["moon_errors"], 0);
+    assert_eq!(report["summary"]["moon_warnings"], 1);
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+    assert_eq!(report["messages"][0]["level"], "warning");
     assert!(
-        report["messages"]
-            .as_array()
+        report["messages"][0]["message"]
+            .as_str()
             .unwrap()
-            .iter()
-            .any(|message| {
-                message["level"] == "error"
-                    && message["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("`bin-deps` is no longer supported in module `test/removed`")
-            })
+            .contains("Unknown configuration key `bin-deps`")
     );
 }
 

@@ -80,10 +80,7 @@ options(link: {"wasm-gc": {
 警告不会中止命令，可通过 `--quiet` 隐藏；依赖中的未知键警告默认不显示。
 此规则同时适用于模块和包配置。
 
-已移除的模块字段 `checksum` 和包字段 `bin-name` / `bin-target` 遵循上述未知键策略。
-当前项目和 workspace 成员中的模块字段 `include` 和 `exclude` 则会报错，即使值为空，
-因为忽略旧过滤条件可能把非预期文件打包。请将过滤条件迁移到 `.gitignore` 或 `.moonignore`；
-同目录下 `.moonignore` 优先于 `.gitignore`。依赖中的这两个旧字段会被忽略。
+使用 `.gitignore` 或 `.moonignore` 过滤发布文件。同一目录下 `.moonignore` 优先。
 
 已移除的包字段 `name` 遵循上述未知键策略，包括 `name: "main"`。
 请使用 `pkgtype(kind: "executable")` 声明可执行包。模块 `scripts` 仅识别
