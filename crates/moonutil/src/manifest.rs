@@ -489,10 +489,6 @@ pub enum ModuleManifestWarning {
         path: PathBuf,
         key: String,
     },
-    DeprecatedPrebuildStdin {
-        module: String,
-        script: String,
-    },
     ShadowedLegacyManifest {
         root: PathBuf,
     },
@@ -507,10 +503,6 @@ impl fmt::Display for ModuleManifestWarning {
                 path.display()
             ),
             Self::DeprecatedSyntax { message, .. } => f.write_str(message),
-            Self::DeprecatedPrebuildStdin { module, script } => write!(
-                f,
-                "Legacy stdin JSON for prebuild script `{script}` in module `{module}` is deprecated and will be removed; read `MOON_MOD`, `MOON_BUILD_DIR`, and the other `MOON_*` environment variables instead."
-            ),
             Self::ShadowedLegacyManifest { root } => write!(
                 f,
                 "Both moon.mod.json and moon.mod exist at module root '{}', using the new format moon.mod. Please remove the deprecated moon.mod.json.",
@@ -557,14 +549,6 @@ pub fn module_manifest_warnings(
             key,
         })
         .collect();
-    // TODO(1.0): Drop this migration notice when prebuild stdin JSON is removed.
-    // Warn about the protocol, without guessing whether a script reads stdin.
-    if let Some(script) = &module.__moonbit_unstable_prebuild {
-        warnings.push(ModuleManifestWarning::DeprecatedPrebuildStdin {
-            module: module.name.clone(),
-            script: script.clone(),
-        });
-    }
     if matches!(format, ManifestFormat::New) && dir.join(MOON_MOD_JSON).exists() {
         warnings.push(ModuleManifestWarning::ShadowedLegacyManifest {
             root: dir.to_owned(),

@@ -20,7 +20,7 @@
 
 use std::{
     collections::HashMap,
-    io::Write,
+    ffi::OsString,
     path::Path,
     process::{Command, Stdio},
 };
@@ -38,27 +38,10 @@ use moonutil::{
     project::SourceTargetDirs,
     user_log::UserLog,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tracing::instrument;
 
 use super::build_standalone_wasm;
-
-/// Represents the environment a build script receives
-#[derive(Serialize)]
-struct BuildScriptEnvironment {
-    env: HashMap<String, String>,
-    paths: Paths,
-}
-
-#[derive(Serialize)]
-struct Paths {
-    /// The directory containing the current module, i.e. the parent directory
-    /// of its module manifest.
-    module_root: String,
-    /// The directory that the build script can write to. This directory resides
-    /// within the `target` directory of the project building this module.
-    out_dir: String,
-}
 
 #[derive(Deserialize, Debug)]
 struct BuildScriptOutput {
@@ -84,44 +67,23 @@ pub(super) fn run_prebuild_config(
     frozen: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<PrebuildOutput> {
-    let environment: HashMap<String, String> = std::env::vars().collect();
-    let build_dir = cx
-        .artifact_paths()
-        .target_layout()
-        .artifact_root()
-        .join("prebuild");
+    let environment = std::env::vars_os().collect();
     let mut output = PrebuildOutput::default();
     for (m, _) in resolved_project.module_graph.all_modules_and_id() {
         let m_info = resolved_project.module_info(m);
-        let m_dir = resolved_project
-            .module_dirs
-            .get(m)
-            .expect("module not found");
         if m_info.__moonbit_unstable_prebuild.is_none() {
             continue;
         }
-        // Keep generated files in caller-owned storage, separated by module and
-        // the build configuration selected by the existing target layout.
-        let module_hash = blake3::hash(m_dir.as_os_str().as_encoded_bytes()).to_hex();
-        let out_dir = build_dir.join(module_hash.as_str());
-        std::fs::create_dir_all(&out_dir).with_context(|| {
-            format!(
-                "failed to create prebuild output directory `{}`",
-                out_dir.display()
-            )
-        })?;
-        let input = BuildScriptEnvironment {
-            env: environment.clone(),
-            paths: Paths {
-                module_root: m_dir.to_string_lossy().into_owned(),
-                out_dir: out_dir.to_string_lossy().into_owned(),
-            },
-        };
-        let script_output =
-            run_build_script_for_module(resolved_project, m, input, cx, jobs, frozen, user_log)
-                .with_context(|| {
-                    format!("Failed to run prebuild script for module {}", m_info.name)
-                })?;
+        let script_output = run_build_script_for_module(
+            resolved_project,
+            m,
+            &environment,
+            cx,
+            jobs,
+            frozen,
+            user_log,
+        )
+        .with_context(|| format!("Failed to run prebuild script for module {}", m_info.name))?;
 
         // Insert module-level configs
         let module_output = ModulePrebuildOutput {
@@ -224,7 +186,7 @@ fn run_script_cmd(
 fn run_build_script_for_module(
     project: &ResolvedProject,
     module_id: moonutil::resolution::ModuleId,
-    input: BuildScriptEnvironment,
+    environment: &HashMap<OsString, OsString>,
     cx: &CompileConfig,
     jobs: usize,
     frozen: bool,
@@ -249,44 +211,37 @@ fn run_build_script_for_module(
         .expect("resolved module has a directory");
     let (manifest_path, _) = preferred_manifest_in_dir(dir, MOON_MOD, MOON_MOD_JSON)
         .with_context(|| format!("failed to locate module manifest for `{module}`"))?;
-    let target_dir = cx.artifact_paths().target_layout().target_base_dir();
+    // Separate generated files by module and build configuration.
+    let layout = cx.artifact_paths().target_layout();
+    let module_hash = blake3::hash(dir.as_os_str().as_encoded_bytes()).to_hex();
+    let out_dir = layout
+        .artifact_root()
+        .join("prebuild")
+        .join(module_hash.as_str());
+    std::fs::create_dir_all(&out_dir).with_context(|| {
+        format!(
+            "failed to create prebuild output directory `{}`",
+            out_dir.display()
+        )
+    })?;
+    let target_dir = layout.target_base_dir();
     let mut cmd = run_script_cmd(prebuild, module.name(), dir, target_dir, frozen, user_log)?;
-    let mut cmd = cmd
+    let output = cmd
         .current_dir(dir)
-        .envs(&input.env)
+        .envs(environment)
         .env("MOON_MOD", manifest_path)
-        .env("MOON_BUILD_DIR", &input.paths.out_dir)
+        .env("MOON_BUILD_DIR", &out_dir)
         .env("MOON_HOST_OS", std::env::consts::OS)
         .env("MOON_HOST_ARCH", std::env::consts::ARCH)
         .env("MOON_BACKEND", cx.configuration().backend.to_flag())
         .env("MOON_PROFILE", cx.configuration().profile.as_str())
         .env("MOON_JOBS", jobs.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdin(Stdio::null())
         .stderr(Stdio::inherit())
-        .spawn()
+        .output()
         .with_context(|| {
-            format!("failed to spawn prebuild script `{prebuild}` for module `{module}`")
+            format!("failed to run prebuild script `{prebuild}` for module `{module}`")
         })?;
-    // TODO(1.0): After the deprecation window, remove the stdin JSON pipe, writer
-    // thread and input serialization. Scripts use MOON_* environment variables;
-    // stdout JSON remains the output protocol.
-    let stdin = cmd.stdin.take().expect("Didn't get stdin");
-    let join = std::thread::spawn(move || {
-        let mut stdin = stdin;
-        let input = serde_json::to_string(&input).expect("failed to serialize input");
-        let _ = stdin.write_all(input.as_bytes());
-    });
-    let output = cmd.wait_with_output().with_context(|| {
-        format!("failed to run prebuild script `{prebuild}` for module `{module}`")
-    })?;
-    join.join().map_err(|_| {
-        anyhow::anyhow!(
-            "failed to join prebuild script `{}` for module `{}`",
-            prebuild,
-            module,
-        )
-    })?;
     if !output.status.success() {
         anyhow::bail!(
             "prebuild script `{}` for module `{}` failed",
