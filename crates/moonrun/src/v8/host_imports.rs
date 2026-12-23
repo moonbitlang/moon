@@ -20,8 +20,8 @@
 
 use super::builder::{ArgsExt, ObjectExt};
 use super::context;
+use crate::run_termination;
 use crate::runtime::{Stdio, Utf16Writer};
-use crate::{async_api, core_api, run_termination, sqlite};
 use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -136,10 +136,7 @@ pub(super) fn install<'s>(
             values: Rc::clone(&values),
             retained: &mut retained_callback_state,
         };
-        async_api::register(&mut registry).unwrap();
-        core_api::register(&mut registry).unwrap();
-        sqlite::wasm::register(&mut registry).unwrap();
-        crate::unstable_api::register(&mut registry, wasm_file_name, args).unwrap();
+        crate::wasm_imports::register_runtime_imports(&mut registry, wasm_file_name, args).unwrap();
     }
 
     {

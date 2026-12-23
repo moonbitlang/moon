@@ -325,3 +325,74 @@ pub(crate) trait ImportRegistry<T> {
         function: F,
     ) -> Result<(), Self::Error>;
 }
+
+/// Every engine exposes the same Runtime imports. WASI has its own context.
+pub(crate) fn register_runtime_imports<R: ImportRegistry<crate::runtime::Runtime>>(
+    registry: &mut R,
+    module_name: &str,
+    args: &[String],
+) -> Result<(), R::Error> {
+    crate::async_api::register(registry)?;
+    crate::core_api::register(registry)?;
+    crate::sqlite::wasm::register(registry)?;
+    crate::unstable_api::register(registry, module_name, args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::Runtime;
+    use WasmType::*;
+    use std::collections::BTreeMap;
+
+    type Signature = (&'static [WasmType], Option<WasmType>);
+
+    #[derive(Default)]
+    struct Signatures(BTreeMap<(&'static str, &'static str), Signature>);
+
+    impl ImportRegistry<Runtime> for Signatures {
+        type Error = std::convert::Infallible;
+
+        fn func_wrap<P: WasmParams, R: WasmResult, F: HostFunction<Runtime, P, R>>(
+            &mut self,
+            module: &'static str,
+            name: &'static str,
+            _: F,
+        ) -> Result<(), Self::Error> {
+            let previous = self.0.insert((module, name), (P::TYPES, R::TYPE));
+            assert!(previous.is_none(), "duplicate import {module}/{name}");
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn runtime_imports_have_unique_names_and_cover_each_family() {
+        let mut signatures = Signatures::default();
+        register_runtime_imports(&mut signatures, "test", &[]).unwrap();
+        let imports = signatures.0;
+        assert!(matches!(
+            imports[&("moonbitlang/async", "runtime/exit")],
+            ([I32], None)
+        ));
+        assert!(matches!(
+            imports[&("moonbitlang/async", "runtime/init_WSA")],
+            ([], Some(I32))
+        ));
+        assert!(matches!(
+            imports[&("moonbitlang/async", "thread_pool/make_fstatx_job")],
+            ([I64, I32, I32], Some(I64))
+        ));
+        assert!(matches!(
+            imports[&("moonbitlang/core", "env/current_exe")],
+            ([], Some(I64))
+        ));
+        assert!(matches!(
+            imports[&("moonbitlang/sqlite", "sqlite3_null_handle")],
+            ([], Some(I64))
+        ));
+        assert!(matches!(
+            imports[&("__moonbit_fs_unstable", "args_get")],
+            ([], Some(ExternRef))
+        ));
+    }
+}
