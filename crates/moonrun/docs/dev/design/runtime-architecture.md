@@ -5,52 +5,18 @@ speaks the guest ABI, the Host Domain decides what the operation means, and
 a Raw Operation performs the effect. These are the three layers in
 [ADR 0012](../../adr/0012-preserve-embeddability-and-runtime-owned-host-semantics.md).
 
-## Ideal architecture
-
-The goal is to reuse the **same Rust implementation of the middle layer** in a
-native executable and in a standalone Wasm component. Compiling it for Wasm
-makes dependencies on the engine and operating system visible at build time.
-
-```mermaid
-flowchart TD
-    G[MoonBit guest Wasm] -->|Existing guest imports| A
-    A["Wasm adapters<br/>V8 · Wasmtime · Browser JS"]
-    A -->|Typed operations| C
-    C["Moonrun core<br/>Runtime State and Policy<br/>Handles, Resources and Jobs<br/>Filesystem, Network, Process, SQLite and TLS"]
-    C -->|Link as Rust| N[Native build]
-    C -->|Expose via WIT| W[Wasm component]
-    N --> U[Unix or Windows primitives]
-    W -->|Import host capabilities| B[Browser host]
-    W -->|Import host capabilities| H[Other Wasm host]
-```
-
-The two branches show **build choices**. Native builds link the core directly.
-In a browser or another Wasm host, bindings instantiate the component and
-supply its imported primitives. WIT describes both the exported operations
-and the required host capabilities. The adapter keeps the existing guest ABI
-stable across builds.
-
-For example, a portable file read needs a resource identity, an offset or
-stream position and a length. The core checks the Handle and coordinates the
-Job. The host can keep a native file descriptor or a browser object behind the
-resource identity. Only the adapter needs the guest's destination address.
-
-**Status.** Both V8 and Wasmtime use native Rust today. The component, its WIT
-interfaces and the browser bindings are a [design direction](https://github.com/moonbitlang/moon/issues/2827).
-The interfaces for memory transfer and scheduling, placement of library calls
-and behavior for missing host capabilities remain open. This packaging choice
-is independent of [how many Runs an Engine supervises](execution-architecture.md).
-
 ## Three layers for host operations
 
-In the current implementation each Run gets a fresh [Runtime](../../../src/runtime/mod.rs).
-It consumes the configuration once and supplies state and policies to the
-domains. Imports call their domains directly.
+Keep the rules for an operation together in one Host Domain. V8 and
+Wasmtime share those rules even when their adapters obtain arguments and
+memory differently. Each [Runtime](../../../src/runtime/mod.rs) supplies
+its domains with state and policies for one Run.
 
 ```mermaid
 flowchart TD
-    G[Guest import] --> A[Wasm Adapter and shared ABI]
-    A --> D[Host Domain]
+    V[V8 adapter] --> I[Shared import definitions]
+    W[Wasmtime adapter] --> I
+    I --> D[Host Domain]
     T[Runtime] -. state and rules .-> D
     D --> R[Raw Operation]
 ```
@@ -64,14 +30,12 @@ flowchart TD
 The [shared import registry](../../../src/wasm_imports.rs) connects V8 and
 Wasmtime to the [Async](../../../src/async_api/), [Core](../../../src/core_api/registry.rs),
 [Unstable](../../../src/unstable_api.rs) and [WASI](../../../src/wasi/imports.rs)
-definitions. A pure value conversion can finish in the adapter. Core queries
-use Runtime Executable for program origin, `HostFs` for cwd and Env for
-environment variables.
+definitions. When several ABIs query the Runtime working directory, have
+them read the same state from `HostFs`.
 
-Keep platform mechanisms close to the domain that uses them. A domain can
-call `std::fs` directly or use a private OS module where platforms differ.
-For a portable build, expose the platform-specific effects the domain needs.
-Keep path interpretation, permissions and Job ownership shared.
+Keep platform mechanisms close to the domain that uses them. Use
+`std::fs` directly for common behavior and a private OS module where
+platforms differ.
 
 ### Opening a relative path
 
@@ -99,6 +63,7 @@ sequenceDiagram
     participant A as Wasm Adapter
     participant H as Async Host
     participant W as Worker
+    participant M as Guest Memory
     G->>A: Create read Job
     A->>H: Acquire file and store Job
     G->>A: Close file Handle
@@ -110,9 +75,10 @@ sequenceDiagram
     Note over G,H: The guest event loop fetches the completion ID
     G->>G: Grow Guest Memory
     G->>A: Collect result
-    A->>H: Look up completed Job
-    H-->>A: Result bytes
-    A-->>G: Copy into current Guest Memory
+    A->>H: Supply Job Handle, destination and fresh memory access
+    H->>M: Write completed bytes through checked memory access
+    H-->>A: Return status
+    A-->>G: Finish collection
 ```
 
 - **Resource.** Closing the [Handle](../host-handles.md) prevents new lookups.
@@ -120,22 +86,21 @@ sequenceDiagram
   reopening of the old path. The [Job table](../../../src/async_host/jobs.rs)
   reserves the slot during execution. Freeing the Job detaches the slot and
   the host discards the eventual result.
-- **Memory.** A [Guest Memory](../../../src/guest_memory.rs) borrow lasts for
-  one host call. Release it before guest re-entry or asynchronous work. Workers
-  retain owned inputs and results. Delivery takes a fresh, checked borrow.
+- **Memory.** The adapter binds [Guest Memory](../../../src/guest_memory.rs)
+  for one call. The [read result handler](../../../src/filesystem/job/mod.rs)
+  requests a checked write through that binding. Release the memory view
+  before guest re-entry or asynchronous work.
 
-Jobs can also run inline. Host Domains interpret the operation in either case.
-Async Host coordinates scheduling, [Worker cancellation](../worker-cancellation.md)
+Jobs can also run inline. Keep the operation's rules in the same Host
+Domain for both paths. Async Host coordinates [Worker cancellation](../worker-cancellation.md)
 and Completions with [poll](../../../src/poll/mod.rs), which owns registrations
 and event batches.
-Its OS implementation uses epoll, kqueue or IOCP. On Windows, `IOResult`
-retains ownership of pending requests.
 
 ## Reviewing a boundary
 
 - Changing the guest ABI or engine should affect [adapters and shared import
-  definitions](../wasm-adapters.md). Engine handles and Guest Memory borrows
-  stay there.
+  definitions](../wasm-adapters.md). Keep engine handles and acquisition of
+  the current memory view in the adapter.
 - Changing the meaning of an operation should affect one Host Domain. Exercise
   it through every ABI that reaches the same effect.
 - Changing the platform should affect the primitives used by that domain.

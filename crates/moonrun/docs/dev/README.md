@@ -9,7 +9,7 @@ For command dispatch, builds and artifact publication, see the
 
 | When changing | Start here |
 | --- | --- |
-| Host imports, backend boundaries or portability | [Runtime architecture](design/runtime-architecture.md) and [ideal architecture](design/runtime-architecture.md#ideal-architecture) |
+| Host imports and backend boundaries | [Runtime architecture](design/runtime-architecture.md) and [boundary review](design/runtime-architecture.md#reviewing-a-boundary) |
 | Guest-visible state, permissions or spawn inputs | [Runtime semantics](design/runtime-semantics.md) and [authority closure](design/authority-closure.md) |
 | Process supervision, embedding or shutdown | [Execution architecture](design/execution-architecture.md) and [IPC sessions](design/ipc-execution.md) |
 | Open work or a decision's history | [Architecture tracker](architecture-tracking.md) and [decision index](design/README.md#decision-index) |
