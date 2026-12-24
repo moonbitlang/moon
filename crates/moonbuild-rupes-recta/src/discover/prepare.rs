@@ -95,18 +95,19 @@ pub(super) fn prepare_package(
                 // Native joining handles both slash styles and dot components
                 // against the canonical verbatim package root. Validate the
                 // resolved location using the same semantics.
-                let path = abs.join(stub);
+                let path = abs.join(&stub.text);
                 let escapes_package = !path.starts_with(abs);
                 (path, escapes_package)
             } else {
-                let rel_path = RelativePath::new(stub).normalize();
+                let rel_path = RelativePath::new(&stub.text).normalize();
                 (rel_path.to_path(abs), rel_path.starts_with(".."))
             };
             if escapes_package {
                 return Err(DiscoverError::InvalidStubPath {
                     module: m.clone(),
                     package: fqn.package().clone(),
-                    path: stub.clone(),
+                    path: stub.text.clone(),
+                    location: stub.location.clone(),
                     msg: "Path descends into parent directory",
                 });
             }

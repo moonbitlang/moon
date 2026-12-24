@@ -138,10 +138,10 @@ fn option_import_spans(field: &Field) -> Vec<ImportSpans> {
     }
 }
 
-fn rule_name_span(fields: &[Field]) -> Option<Span> {
+fn field_value_span(fields: &[Field], name: &str) -> Option<Span> {
     fields
         .iter()
-        .find(|field| field.key.inner == "name")
+        .find(|field| field.key.inner == name)
         .map(|field| field.value.span.clone())
 }
 
@@ -210,6 +210,12 @@ pub(crate) fn lower_declarations(
                             .find(|field| field.key.inner == name)
                             .map(|field| &field.value.inner)
                     };
+                    if let Some(Expr::Array(stubs)) =
+                        option("native-stub").or_else(|| option("native_stub"))
+                    {
+                        dsl.native_stubs
+                            .extend(stubs.iter().map(|stub| stub.span.clone()));
+                    }
                     if let Some(Expr::Object(backends)) = option("link") {
                         for backend in backends {
                             if let Expr::Object(settings) = &backend.value.inner
@@ -221,15 +227,25 @@ pub(crate) fn lower_declarations(
                             }
                         }
                     }
-                    if let Some(Expr::Array(rules)) = option("rule") {
-                        dsl.rule_names
-                            .extend(rules.iter().filter_map(|rule| match &rule.inner {
-                                Expr::Object(fields) => rule_name_span(fields),
+                    let tasks = option("pre-build")
+                        .or_else(|| option("pre_build"))
+                        .or_else(|| option("dev_build"));
+                    for (entries, member, spans) in [
+                        (option("rule"), "name", &mut dsl.rule_names),
+                        (tasks, "rule", &mut dsl.dev_build_rules),
+                    ] {
+                        if let Some(Expr::Array(items)) = entries {
+                            spans.extend(items.iter().filter_map(|item| match &item.inner {
+                                Expr::Object(fields) => field_value_span(fields, member),
                                 _ => None,
                             }));
+                        }
                     }
                 } else if key.inner == "rule" {
-                    dsl.rule_names.extend(rule_name_span(&fields));
+                    dsl.rule_names.extend(field_value_span(&fields, "name"));
+                } else if key.inner == "dev_build" {
+                    dsl.dev_build_rules
+                        .extend(field_value_span(&fields, "rule"));
                 } else if key.inner == "virtual"
                     && let Some(field) = fields.iter().find(|field| field.key.inner == "implement")
                 {

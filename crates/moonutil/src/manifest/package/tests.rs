@@ -1024,7 +1024,7 @@ dev_build(rule: "rule1", input: "abc", output: "def")
     else {
         panic!("expected rule pre-build");
     };
-    assert_eq!(rule, "rule1");
+    assert_eq!(rule.text, "rule1");
     let StringOrArray::String(input) = input else {
         panic!("expected string input");
     };

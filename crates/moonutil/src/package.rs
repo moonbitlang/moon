@@ -23,6 +23,7 @@ use serde_json_lenient::{Map, Value};
 
 use crate::{
     cond_expr::CondExprs,
+    manifest::ManifestString,
     module::MoonModRule,
     target::TargetBackend::{self, Js, LLVM, Native, Wasm, WasmGC},
 };
@@ -509,7 +510,8 @@ pub enum MoonPkgGenerate {
         extra: Map<String, Value>,
     },
     Rule {
-        rule: String,
+        #[schemars(with = "String")]
+        rule: ManifestString,
         input: StringOrArray,
         output: StringOrArray,
         #[serde(flatten, skip_serializing)]
@@ -555,7 +557,7 @@ impl<'de> Deserialize<'de> for MoonPkgGenerate {
             (None, Some(rule)) => Ok(Self::Rule {
                 input,
                 output,
-                rule,
+                rule: rule.into(),
                 extra,
             }),
             (Some(_), Some(_)) => Err(serde::de::Error::custom(
@@ -642,7 +644,7 @@ pub struct MoonPkg {
 
     pub supported_targets: IndexSet<TargetBackend>,
 
-    pub native_stub: Option<Vec<String>>,
+    pub native_stub: Option<Vec<ManifestString>>,
 
     pub virtual_pkg: Option<VirtualPkg>,
     pub implement: Option<ImportPath>,

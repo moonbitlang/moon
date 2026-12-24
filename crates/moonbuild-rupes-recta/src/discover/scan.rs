@@ -107,7 +107,8 @@ pub(super) fn scan_packages(
         let root = std::fs::canonicalize(dir.join(module.source.as_deref().unwrap_or_default()))
             .map_err(|inner| DiscoverError::CantReadModulePackages {
                 module: (*source).clone(),
-                inner: inner.into(),
+                directory: module.source.clone(),
+                inner,
             })?;
         // Two module sources may point at the same directory. Walk it once,
         // but retain each source's identity and warning policy when parsing.
@@ -172,11 +173,16 @@ pub(super) fn scan_packages(
                 Ok::<_, DiscoverError>(())
             })?;
         } else if entry.depth() == 0 {
+            let (source, _, module, _) = modules[indexes[0]];
             return Err(DiscoverError::CantReadModulePackages {
-                module: modules[indexes[0]].0.clone(),
-                inner: anyhow::anyhow!(
-                    "package source root `{}` is not a directory",
-                    path.display()
+                module: source.clone(),
+                directory: module.source.clone(),
+                inner: std::io::Error::new(
+                    std::io::ErrorKind::NotADirectory,
+                    format!(
+                        "package source root `{}` is not a directory",
+                        path.display()
+                    ),
                 ),
             });
         } else if kind.is_file() || kind.is_symlink() {

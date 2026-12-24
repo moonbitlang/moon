@@ -35,7 +35,7 @@ use crate::{
     constants::{MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON},
     dependency::SourceDependencyInfo,
     module::ModuleValidationError,
-    source::SourceText,
+    source::{SourceLocation, SourceText},
     target::TargetBackend,
 };
 
@@ -46,6 +46,40 @@ pub use package::{PackageManifestWarning, parse_package, parse_package_json};
 
 pub use crate::module::{MoonMod, MoonModJSON, MoonModRule, convert_module_to_mod_json};
 pub use crate::package::{MoonPkg, MoonPkgJSON, SupportedTargetsDeclKind};
+
+/// A string whose validity depends on information available only after parsing.
+/// Preserve the written value's location without changing the serialized manifest.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct ManifestString {
+    pub text: String,
+    #[serde(skip)]
+    pub location: Option<Arc<SourceLocation>>,
+}
+
+// A manifest dump should not repeat the full source file for each value.
+impl fmt::Debug for ManifestString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.text, f)
+    }
+}
+
+impl<T: Into<String>> From<T> for ManifestString {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            location: None,
+        }
+    }
+}
+
+impl std::ops::Deref for ManifestString {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
 
 /// Read cache for one discovery attempt. Parsed declarations, warnings and errors
 /// retain their own shared text; dropping this cache does not invalidate them.
@@ -387,7 +421,7 @@ fn read_module_dsl_file(
     let context = || format!("failed to load `{}`", display_path.display());
     let contents = std::fs::read_to_string(path).with_context(context)?;
     let source = SourceText::shared(contents);
-    decode_module_dsl(display_path, &source, warnings).map_err(|error| {
+    decode_module_dsl(path, &source, warnings).map_err(|error| {
         // Dependency paths may be temporary. Keep the resolver's module/version
         // context instead of presenting a bare moon.mod as the user's file.
         if path != display_path
@@ -543,7 +577,14 @@ fn decode_module_dsl(
         link_flags: options
             .read("link-flags", None)
             .map_err(|_| expected_strings("link-flags"))?,
-        source: options.read("source", None)?,
+        source: options.read("source", None)?.map(|text| ManifestString {
+            text,
+            location: Some(Arc::new(SourceLocation {
+                file: path.into(),
+                span: Some(declaration("source", 0).1),
+                source_text: Some(Arc::clone(source)),
+            })),
+        }),
         rule: options
             .read_list("rule", "an array in `options(...)`")
             .map_err(|(index, message)| located(message, vec![declaration("rule", index)]))?,

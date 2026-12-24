@@ -35,7 +35,7 @@ use moonutil::{
         MBTI_USER_WRITTEN, MOD_DIR, PKG_DIR, PackageSourceFileKind, is_moon_mod, is_moon_pkg,
         package_source_file_kind,
     },
-    manifest::{MoonMod, MoonModRule},
+    manifest::{ManifestString, MoonMod, MoonModRule},
     package::{MoonPkgGenerate, SupportedTargetsDeclKind},
     resolution::ModuleId,
     scripts::{IgnoredMoonScript, is_moon_script_ignored},
@@ -2157,27 +2157,20 @@ impl<'a> BuildPlanConstructor<'a> {
 fn resolve_prebuild_rule_command(
     local_rules: Option<&[MoonModRule]>,
     module: &MoonMod,
-    rule_name: &str,
+    rule_name: &ManifestString,
     package: PackageFQNWithSource,
 ) -> Result<String, BuildPlanConstructError> {
-    if let Some(rules) = local_rules {
-        for rule in rules {
-            if rule.name == rule_name {
-                return Ok(rule.command.clone());
-            }
-        }
-    }
-    if let Some(rules) = &module.rule {
-        for rule in rules {
-            if rule.name == rule_name {
-                return Ok(rule.command.clone());
-            }
-        }
-    }
-    Err(BuildPlanConstructError::InvalidPrebuildRule {
-        package,
-        message: format!("Unknown dev_build rule `{}` in moon.pkg.", rule_name),
-    })
+    local_rules
+        .into_iter()
+        .flatten()
+        .chain(module.rule.iter().flatten())
+        .find(|rule| rule.name == rule_name.text)
+        .map(|rule| rule.command.clone())
+        .ok_or_else(|| BuildPlanConstructError::InvalidPrebuildRule {
+            package,
+            message: format!("Unknown dev_build rule `{}` in moon.pkg.", rule_name.text),
+            location: rule_name.location.clone(),
+        })
 }
 
 /// Concatenate two optional strings
@@ -2610,7 +2603,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            resolve_prebuild_rule_command(None, &module, "rule2", test_package(&module))
+            resolve_prebuild_rule_command(None, &module, &"rule2".into(), test_package(&module))
                 .expect("rule2 should resolve"),
             "exe2"
         );
@@ -2633,7 +2626,7 @@ mod tests {
             resolve_prebuild_rule_command(
                 Some(&local_rules),
                 &module,
-                "local_rule",
+                &"local_rule".into(),
                 test_package(&module)
             )
             .expect("local rule should resolve"),
@@ -2658,7 +2651,7 @@ mod tests {
             resolve_prebuild_rule_command(
                 Some(&local_rules),
                 &module,
-                "rule1",
+                &"rule1".into(),
                 test_package(&module)
             )
             .expect("local rule should shadow module rule"),
@@ -2674,8 +2667,9 @@ mod tests {
             command: "exe1".to_string(),
         }]);
 
-        let err = resolve_prebuild_rule_command(None, &module, "missing", test_package(&module))
-            .expect_err("missing rule should fail");
+        let err =
+            resolve_prebuild_rule_command(None, &module, &"missing".into(), test_package(&module))
+                .expect_err("missing rule should fail");
         assert!(err.to_string().contains("Unknown dev_build rule"));
     }
 }

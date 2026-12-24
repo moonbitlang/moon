@@ -22,14 +22,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use moonbuild::execution::{JsonBuildDiagnostic, OutputStyle, render_manifest_warning};
 use moonbuild_rupes_recta::{
-    ResolvedProject, discover::DiscoverError, pkg_solve::PackageResolutionError,
-    resolve::PackageResolution,
+    ResolvedProject, build_plan::BuildPlanConstructError, discover::DiscoverError,
+    pkg_solve::PackageResolutionError, resolve::PackageResolution,
 };
 use moonutil::{
     command_output::CommandOutput,
     diagnostic::{
-        DEPRECATED_SYNTAX, DiagnosticReporter, INVALID_MOON_PKG_CONFIG, ManifestWarning,
-        UNUSED_PACKAGE,
+        DEPRECATED_SYNTAX, DiagnosticReporter, INVALID_MOON_MOD_CONFIG, INVALID_MOON_PKG_CONFIG,
+        ManifestWarning, UNUSED_PACKAGE,
     },
     manifest::{ManifestFieldError, ManifestFieldLabel},
     source::SourceLocation,
@@ -51,17 +51,64 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
         failures.diagnostics.push(field.clone());
         return Some(failures);
     }
-    if let Some(DiscoverError::SingleFileImportNotFound {
-        import,
-        location: Some(location),
-    }) = error
+    if let Some(discovery) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<DiscoverError>())
     {
-        failures.diagnostics.push(import_diagnostic(
+        let diagnostic = match discovery {
+            DiscoverError::InvalidStubPath {
+                path,
+                location: Some(location),
+                ..
+            } => located_diagnostic(
+                INVALID_MOON_PKG_CONFIG,
+                location,
+                ManifestFieldLabel::Syntax,
+                format!("Native stub `{path}` must be inside the package directory"),
+            ),
+            DiscoverError::SingleFileImportNotFound {
+                import,
+                location: Some(location),
+            } => import_diagnostic(location, import, format!("Cannot find package `{import}`")),
+            DiscoverError::CantReadModulePackages {
+                directory: Some(directory),
+                inner,
+                ..
+            } => {
+                let message = match inner.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        format!("Source directory `{}` does not exist", directory.text)
+                    }
+                    std::io::ErrorKind::NotADirectory => {
+                        format!("Source path `{}` is not a directory", directory.text)
+                    }
+                    _ => return None,
+                };
+                located_diagnostic(
+                    INVALID_MOON_MOD_CONFIG,
+                    directory.location.as_deref()?,
+                    ManifestFieldLabel::Syntax,
+                    message,
+                )
+            }
+            _ => return None,
+        };
+        failures.diagnostics.push(diagnostic);
+        return Some(failures);
+    }
+    if let Some(BuildPlanConstructError::InvalidPrebuildRule {
+        message,
+        location: Some(location),
+        ..
+    }) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<BuildPlanConstructError>())
+    {
+        failures.diagnostics.push(located_diagnostic(
+            INVALID_MOON_PKG_CONFIG,
             location,
-            import,
-            format!("Cannot find package `{import}`"),
+            ManifestFieldLabel::Syntax,
+            message.clone(),
         ));
         return Some(failures);
     }
@@ -82,27 +129,37 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
     (!failures.diagnostics.is_empty()).then_some(failures)
 }
 
-fn import_diagnostic(
+fn located_diagnostic(
+    error_code: u32,
     location: &SourceLocation,
-    import: impl ToString,
+    label: ManifestFieldLabel,
     message: String,
 ) -> ManifestFieldError {
     ManifestFieldError {
-        error_code: INVALID_MOON_PKG_CONFIG,
+        error_code,
         message,
         path: location.file.clone(),
         source_text: location.source_text.clone(),
         declarations: location
             .span
-            .iter()
-            .map(|span| {
-                (
-                    ManifestFieldLabel::ImportPath(import.to_string()),
-                    span.clone(),
-                )
-            })
+            .clone()
+            .map(|span| (label, span))
+            .into_iter()
             .collect(),
     }
+}
+
+fn import_diagnostic(
+    location: &SourceLocation,
+    import: impl ToString,
+    message: String,
+) -> ManifestFieldError {
+    located_diagnostic(
+        INVALID_MOON_PKG_CONFIG,
+        location,
+        ManifestFieldLabel::ImportPath(import.to_string()),
+        message,
+    )
 }
 
 fn package_manifest_diagnostic(error: &PackageResolutionError) -> Option<ManifestFieldError> {
