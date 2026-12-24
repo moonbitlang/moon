@@ -1744,6 +1744,19 @@ fn module_identity_errors_point_to_the_declared_value() {
 }
 
 #[test]
+fn missing_source_directory_points_to_the_module_setting() {
+    let dir = TestDir::new_empty();
+    let path = dir.join("moon.mod");
+    std::fs::write(&path, "name = \"demo/app\"\nsource = \"missing\"\n").unwrap();
+    assert_manifest_error(
+        moon_cmd(&dir).arg("check"),
+        &path,
+        "2:10-2:19",
+        "Source directory `missing` does not exist",
+    );
+}
+
+#[test]
 fn module_metadata_errors_preserve_the_written_key() {
     let dir = TestDir::new_empty();
     let path = dir.join("moon.mod");

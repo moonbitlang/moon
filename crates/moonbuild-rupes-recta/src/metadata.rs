@@ -111,7 +111,10 @@ pub fn gen_metadata_json(
             (
                 main_module.name().to_string(),
                 main_module_json.deps.keys().cloned().collect(),
-                main_module_json.source.clone(),
+                main_module_json
+                    .source
+                    .as_ref()
+                    .map(|source| source.text.clone()),
             )
         }
         _ => {

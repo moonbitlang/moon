@@ -17,6 +17,7 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use crate::dependency::SourceDependencyInfo;
+use crate::manifest::ManifestString;
 use crate::module_name::ModuleName;
 use crate::target::TargetBackend;
 use crate::{package::SupportedTargetsConfig, supported_targets::resolve_supported_targets};
@@ -46,7 +47,7 @@ pub struct MoonMod {
 
     pub compile_flags: Option<Vec<String>>,
     pub link_flags: Option<Vec<String>>,
-    pub source: Option<String>,
+    pub source: Option<ManifestString>,
     pub rule: Option<Vec<MoonModRule>>,
 
     /// Fields not covered by the info above, which should be left as-is.
@@ -262,7 +263,7 @@ pub enum ModuleValidationError {
 
 impl MoonMod {
     /// Validate module semantics after either input format has decoded its fields.
-    pub(crate) fn validated(self) -> Result<Self, ModuleValidationError> {
+    pub(crate) fn validated(mut self) -> Result<Self, ModuleValidationError> {
         if self.name.is_empty() {
             return Err(ModuleValidationError::EmptyName);
         }
@@ -272,7 +273,10 @@ impl MoonMod {
                 .validate_version(dep.version())
                 .map_err(|error| ModuleValidationError::DependencyVersion { index, error })?;
         }
-        if let Some(source) = &self.source {
+        if let Some(source) = &mut self.source {
+            if source.is_empty() {
+                source.text.push('.');
+            }
             let invalid: Vec<_> = source
                 .chars()
                 .filter(|c| ['<', '>', ':', '"', '|', '?', '*'].contains(c))
@@ -289,12 +293,7 @@ impl MoonMod {
         if let Some(duplicate) = duplicate_rule(self.rule.as_deref().unwrap_or_default()) {
             return Err(ModuleValidationError::DuplicateRule(duplicate));
         }
-        Ok(Self {
-            source: self
-                .source
-                .map(|s| if s.is_empty() { ".".into() } else { s }),
-            ..self
-        })
+        Ok(self)
     }
 }
 
@@ -313,7 +312,7 @@ impl TryFrom<MoonModJSON> for MoonMod {
             description: j.description,
             compile_flags: j.compile_flags,
             link_flags: j.link_flags,
-            source: j.source,
+            source: j.source.map(Into::into),
             rule: j.rule,
             ext: j.ext,
             warn_list: j.warnings,
@@ -345,7 +344,7 @@ pub fn convert_module_to_mod_json(m: MoonMod) -> MoonModJSON {
 
         compile_flags: m.compile_flags,
         link_flags: m.link_flags,
-        source: m.source,
+        source: m.source.map(|source| source.text),
         rule: m.rule,
         ext: m.ext,
 

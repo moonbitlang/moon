@@ -471,7 +471,8 @@ pub enum DiscoverError {
     #[error("Unable to fetch info for packages in module '{module}', error: {inner}")]
     CantReadModulePackages {
         module: ModuleSource,
-        inner: anyhow::Error,
+        directory: Option<moonutil::manifest::ManifestString>,
+        inner: std::io::Error,
     },
 
     #[error(
