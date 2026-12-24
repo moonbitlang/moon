@@ -22,6 +22,8 @@
 //! authorize their inputs here before consuming resources or applying effects.
 
 use std::ffi::OsString;
+#[cfg(unix)]
+use std::io;
 
 use crate::async_host::{AsyncHostError, AsyncHostResult};
 use crate::resource::{Resource, ResourcePublication, ResourceRef};
@@ -34,7 +36,52 @@ use crate::filesystem::metadata::query_resource_stat;
 use crate::filesystem::os::stat::StatValues;
 use crate::filesystem::{FileGrant, FsOperation, FsPath, FsTarget, HostFs, raw_file_handle};
 
+#[cfg(windows)]
+use crate::filesystem::os::io::{read_blocking, write_blocking};
 use crate::filesystem::os::{self, metadata};
+
+// Like thread_pool.c, bracket each sequential I/O attempt and each poll
+// separately. Readiness only permits another attempt. A short transfer or
+// EOF completes the Job. Positioned Unix I/O has no cancellable region.
+#[cfg(unix)]
+fn read_blocking(
+    file: os::RawFile,
+    buffer: &mut [u8],
+    position: Option<u64>,
+    blocking: &impl os::BlockingIo,
+) -> io::Result<usize> {
+    if let Some(position) = position {
+        return os::io::pread(file, buffer, position);
+    }
+    loop {
+        match blocking.run(|| os::io::read(file, buffer)) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                blocking.run(|| os::io::wait_readable(file))?;
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn write_blocking(
+    file: os::RawFile,
+    buffer: &[u8],
+    position: Option<u64>,
+    blocking: &impl os::BlockingIo,
+) -> io::Result<usize> {
+    if let Some(position) = position {
+        return os::io::pwrite(file, buffer, position);
+    }
+    loop {
+        match blocking.run(|| os::io::write(file, buffer)) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                blocking.run(|| os::io::wait_writable(file))?;
+            }
+            result => return result,
+        }
+    }
+}
 
 ported_fns! {
     #[ported(
@@ -127,7 +174,7 @@ ported_fns! {
     #[ported(runtime = "thread_pool.c", original = "read_job_worker")]
     pub(super) fn run_read_job(request: &ReadRequest) -> AsyncHostResult<Vec<u8>> {
         let mut buf = vec![0; request.len];
-        let n = os::io::read_blocking(
+        let n = read_blocking(
             raw_file_handle(&request.file)?, &mut buf, request.position, &super::CancellableIo,
         )?;
         buf.truncate(n);
@@ -136,7 +183,7 @@ ported_fns! {
 
     #[ported(runtime = "thread_pool.c", original = "write_job_worker")]
     pub(super) fn run_write_job(request: &WriteRequest) -> AsyncHostResult<i64> {
-        let n = os::io::write_blocking(
+        let n = write_blocking(
             raw_file_handle(&request.file)?, &request.data, request.position, &super::CancellableIo,
         )?;
         Ok(n as i64)
@@ -477,5 +524,157 @@ ported_fns! {
         };
         *result = Some(RealpathJobResult::Unpublished(bytes.into_boxed_slice()));
         Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_blocking, write_blocking};
+    use crate::filesystem::os::{BlockingIo, DirectIo, raw_file};
+    use std::cell::Cell;
+    use std::io::{self, Read, Seek, SeekFrom, Write};
+
+    use Region::{Call, Fail};
+
+    enum Region {
+        Call,
+        Fail(i32),
+    }
+
+    // Each step is one cancellable region, either a real syscall or an
+    // injected error. An extra attempt or a missing poll changes the sequence.
+    impl BlockingIo for Cell<&[Region]> {
+        fn run<T>(&self, operation: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+            let (region, remaining) = self
+                .get()
+                .split_first()
+                .expect("unexpected cancellable call");
+            self.set(remaining);
+            match region {
+                Call => operation(),
+                Fail(errno) => Err(io::Error::from_raw_os_error(*errno)),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sequential_io_retries_only_after_waiting() {
+        // A regular file keeps poll deterministic even when the next
+        // attempt finds that readiness was stale.
+        let mut file = tempfile::tempfile().unwrap();
+        let raw = raw_file(&file);
+        let write: Cell<&[Region]> = Cell::new(&[Fail(libc::EAGAIN), Call, Call]);
+        assert_eq!(write_blocking(raw, b"xy", None, &write).unwrap(), 2);
+        assert!(write.get().is_empty());
+
+        file.rewind().unwrap();
+        let read: Cell<&[Region]> = Cell::new(&[
+            Fail(libc::EAGAIN),
+            Call,
+            Fail(libc::EWOULDBLOCK),
+            Call,
+            Call,
+        ]);
+        let mut buf = [0; 4];
+        assert_eq!(read_blocking(raw, &mut buf, None, &read).unwrap(), 2);
+        assert_eq!(&buf[..2], b"xy");
+        assert!(read.get().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_io_or_wait_returns_without_retrying() {
+        let file = tempfile::tempfile().unwrap();
+        let raw = raw_file(&file);
+        let read: Cell<&[Region]> = Cell::new(&[Fail(libc::EINTR)]);
+        let err = read_blocking(raw, &mut [0], None, &read).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINTR));
+
+        let write: Cell<&[Region]> = Cell::new(&[Fail(libc::EAGAIN), Fail(libc::EINTR)]);
+        let err = write_blocking(raw, b"x", None, &write).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINTR));
+        assert_eq!(file.metadata().unwrap().len(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn positioned_io_skips_cancellable_regions() {
+        let file = tempfile::tempfile().unwrap();
+        let raw = raw_file(&file);
+        let regions: Cell<&[Region]> = Cell::new(&[]);
+        assert_eq!(write_blocking(raw, b"y", Some(0), &regions).unwrap(), 1);
+        let mut buf = [0];
+        assert_eq!(read_blocking(raw, &mut buf, Some(0), &regions).unwrap(), 1);
+        assert_eq!(&buf, b"y");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn positioned_io_checks_cancellation_before_each_transfer() {
+        use windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED;
+
+        const CANCELLED: i32 = ERROR_OPERATION_ABORTED as i32;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"x").unwrap();
+        let raw = raw_file(&file);
+        let regions: Cell<&[Region]> = Cell::new(&[Fail(CANCELLED), Fail(CANCELLED)]);
+        let err = read_blocking(raw, &mut [0], Some(0), &regions).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(CANCELLED));
+        let err = write_blocking(raw, b"y", Some(0), &regions).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(CANCELLED));
+        assert!(regions.get().is_empty());
+        assert_eq!(file.stream_position().unwrap(), 1);
+        file.rewind().unwrap();
+        let mut buf = [0];
+        file.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"x");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_closed_pipe_completes_the_read_as_eof_in_one_call() {
+        let [reader, writer] = crate::filesystem::pipe(false, false).unwrap();
+        drop(writer);
+        let regions: Cell<&[Region]> = Cell::new(&[Call]);
+        let count = read_blocking(raw_file(&reader), &mut [0], None, &regions).unwrap();
+        assert_eq!(count, 0);
+        assert!(regions.get().is_empty());
+    }
+
+    #[test]
+    fn positioned_io_preserves_the_stream_position() {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"abcdef").unwrap();
+        file.seek(SeekFrom::Start(1)).unwrap();
+        let raw = raw_file(&file);
+
+        let mut buffer = [0; 2];
+        assert_eq!(
+            read_blocking(raw, &mut buffer, Some(4), &DirectIo).unwrap(),
+            2
+        );
+        assert_eq!(&buffer, b"ef");
+        assert_eq!(file.stream_position().unwrap(), 1);
+        assert_eq!(write_blocking(raw, b"XY", Some(3), &DirectIo).unwrap(), 2);
+        assert_eq!(file.stream_position().unwrap(), 1);
+
+        assert_eq!(
+            read_blocking(raw, &mut buffer[..1], None, &DirectIo).unwrap(),
+            1
+        );
+        assert_eq!(buffer[0], b'b');
+        assert_eq!(write_blocking(raw, b"Z", None, &DirectIo).unwrap(), 1);
+        assert_eq!(file.stream_position().unwrap(), 3);
+        assert_eq!(
+            read_blocking(raw, &mut buffer, Some(6), &DirectIo).unwrap(),
+            0
+        );
+        assert_eq!(file.stream_position().unwrap(), 3);
+
+        file.rewind().unwrap();
+        let mut contents = Vec::new();
+        file.read_to_end(&mut contents).unwrap();
+        assert_eq!(contents, b"abZXYf");
     }
 }
