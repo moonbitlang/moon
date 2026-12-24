@@ -19,6 +19,7 @@
 //! Filesystem-owned Job state submitted to moonrun's shared thread pool.
 
 mod console;
+mod request;
 mod runner;
 mod stat;
 mod stat_layout;
@@ -33,6 +34,7 @@ use crate::filesystem::{FsPath, HostFs, raw_file_handle};
 use crate::guest_memory::GuestMemory;
 use crate::resource::{Resource, ResourcePublication, ResourceRef};
 
+use request::{FlockRequest, ReadRequest, WriteRequest};
 use stat_layout::{PackedStat, STAT_DEVICE_ID, STAT_FILE_ID, STAT_FILE_KIND, StatRequest};
 
 struct CancellableIo;
@@ -502,12 +504,21 @@ impl Job {
                 len,
                 position,
                 result,
-            } => runner::run_read_job(filesystem, file, *len, *position, result),
+            } => {
+                let request = ReadRequest::prepare(filesystem, file, *len, *position)?;
+                let bytes = runner::run_read_job(&request)?;
+                let count = bytes.len() as i64;
+                *result = Some(bytes);
+                Ok(count)
+            }
             Kind::Write {
                 file,
                 data,
                 position,
-            } => runner::run_write_job(filesystem, file, data, *position),
+            } => {
+                let request = WriteRequest::prepare(filesystem, file, data, *position)?;
+                runner::run_write_job(&request)
+            }
             Kind::ReadConsole { file, len, result } => {
                 console::read(filesystem, file, *len, result)
             }
@@ -527,7 +538,10 @@ impl Job {
             Kind::Access { path, access } => runner::run_access_job(filesystem, path, *access),
             Kind::Chmod { path, mode } => runner::run_chmod_job(filesystem, path, *mode),
             Kind::Fsync { file, only_data } => runner::run_fsync_job(filesystem, file, *only_data),
-            Kind::Flock { file, exclusive } => runner::run_flock_job(filesystem, file, *exclusive),
+            Kind::Flock { file, exclusive } => {
+                let request = FlockRequest::prepare(filesystem, file, *exclusive)?;
+                runner::run_flock_job(&request)
+            }
             Kind::Remove { path } => runner::run_remove_job(filesystem, path),
             Kind::RemoveAt { parent, path } => runner::run_removeat_job(filesystem, parent, path),
             Kind::Rename {
@@ -1110,6 +1124,48 @@ mod tests {
             }
             other => panic!("unexpected payload: {other:?}"),
         }
+    }
+
+    #[test]
+    fn positioned_write_job_preserves_the_next_sequential_offset() {
+        use crate::filesystem::FileGrant;
+        use std::sync::Arc;
+
+        let filesystem = HostFs::default();
+        let output = tempfile::NamedTempFile::new().unwrap();
+        let file = Arc::new(Resource::from_file(
+            output.as_file().try_clone().unwrap(),
+            FileGrant::UNTRACKED,
+        ));
+        let mut first = Job::write(Arc::clone(&file), b"abc".to_vec(), -1);
+        let mut overwrite = Job::write(Arc::clone(&file), b"X".to_vec(), 1);
+        let mut last = Job::write(file, b"de".to_vec(), -1);
+
+        assert_eq!(first.run(&filesystem), Ok(3));
+        assert_eq!(overwrite.run(&filesystem), Ok(1));
+        assert_eq!(last.run(&filesystem), Ok(2));
+        assert_eq!(std::fs::read(output.path()).unwrap(), b"aXcde");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn short_write_reports_the_bytes_delivered_and_releases_the_pipe() {
+        use crate::filesystem::{FileGrant, pipe};
+        use std::io::Read;
+        use std::sync::Arc;
+
+        // Oversize a single nonblocking write without assuming a particular pipe capacity.
+        let [mut reader, writer] = pipe(true, true).unwrap();
+        let file = Resource::from_file(writer, FileGrant::UNTRACKED);
+        let len = 2 * 1024 * 1024;
+        let mut job = Job::write(Arc::new(file), vec![b'x'; len], -1);
+        let written = job.run(&HostFs::default()).unwrap() as usize;
+
+        assert!((1..len).contains(&written));
+        let mut bytes = Vec::new();
+        // EOF must be observable while the completed Job is still alive.
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, vec![b'x'; written]);
     }
 
     #[test]

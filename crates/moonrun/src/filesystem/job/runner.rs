@@ -18,9 +18,8 @@
 
 //! Concrete Host Filesystem operations executed by Jobs.
 //!
-//! Each executor interprets and authorizes its inputs before consuming acquired
-//! references or applying native effects. The helpers below implement mechanism;
-//! Job dispatch does not perform a separate permission or pathname pass.
+//! Reads, writes and file locks borrow authorized requests. Other executors
+//! authorize their inputs here before consuming resources or applying effects.
 
 use std::ffi::OsString;
 
@@ -28,6 +27,7 @@ use crate::async_host::{AsyncHostError, AsyncHostResult};
 use crate::resource::{Resource, ResourcePublication, ResourceRef};
 use crate::upstream::ported_fns;
 
+use super::request::{FlockRequest, ReadRequest, WriteRequest};
 use super::stat_layout::{PackedStat, StatRequest};
 use super::{FileTimeResult, OpenJobResult, RealpathJobResult, job_path, take_execution_path};
 use crate::filesystem::metadata::query_resource_stat;
@@ -125,41 +125,19 @@ ported_fns! {
     }
 
     #[ported(runtime = "thread_pool.c", original = "read_job_worker")]
-    pub(super) fn run_read_job(
-        filesystem: &HostFs,
-        file: &mut Option<ResourceRef>,
-        len: u32,
-        position: i64,
-        result: &mut Option<Vec<u8>>,
-    ) -> AsyncHostResult<i64> {
-        filesystem.authorize(FsOperation::ReadResource(
-            file.as_deref().ok_or(AsyncHostError::Badf)?.file_grant(),
-        ))?;
-        let file = file.take().ok_or(AsyncHostError::Badf)?;
-
-        let mut buf = vec![0; usize::try_from(len).map_err(|_| AsyncHostError::Fault)?];
-        let n = crate::filesystem::os::io::read_blocking(
-            raw_file_handle(&file)?, &mut buf, u64::try_from(position).ok(), &super::CancellableIo,
+    pub(super) fn run_read_job(request: &ReadRequest) -> AsyncHostResult<Vec<u8>> {
+        let mut buf = vec![0; request.len];
+        let n = os::io::read_blocking(
+            raw_file_handle(&request.file)?, &mut buf, request.position, &super::CancellableIo,
         )?;
         buf.truncate(n);
-        *result = Some(buf);
-        Ok(n as i64)
+        Ok(buf)
     }
 
     #[ported(runtime = "thread_pool.c", original = "write_job_worker")]
-    pub(super) fn run_write_job(
-        filesystem: &HostFs,
-        file: &mut Option<ResourceRef>,
-        data: &[u8],
-        position: i64,
-    ) -> AsyncHostResult<i64> {
-        filesystem.authorize(FsOperation::WriteResource(
-            file.as_deref().ok_or(AsyncHostError::Badf)?.file_grant(),
-        ))?;
-        let file = file.take().ok_or(AsyncHostError::Badf)?;
-
-        let n = crate::filesystem::os::io::write_blocking(
-            raw_file_handle(&file)?, data, u64::try_from(position).ok(), &super::CancellableIo,
+    pub(super) fn run_write_job(request: &WriteRequest) -> AsyncHostResult<i64> {
+        let n = os::io::write_blocking(
+            raw_file_handle(&request.file)?, &request.data, request.position, &super::CancellableIo,
         )?;
         Ok(n as i64)
     }
@@ -313,19 +291,9 @@ ported_fns! {
     }
 
     #[ported(source = "src/internal/event_loop/fs.c", original = "flock_job_worker")]
-    pub(super) fn run_flock_job(
-        filesystem: &HostFs,
-        file: &mut Option<ResourceRef>,
-        exclusive: bool,
-    ) -> AsyncHostResult<i64> {
-        filesystem.authorize(FsOperation::Lock {
-            file: file.as_deref().ok_or(AsyncHostError::Badf)?.file_grant(),
-            exclusive,
-        })?;
-        let file = file.take().ok_or(AsyncHostError::Badf)?;
-
-        super::super::os::lock::lock_blocking(
-            raw_file_handle(&file)?, exclusive, &super::CancellableIo,
+    pub(super) fn run_flock_job(request: &FlockRequest) -> AsyncHostResult<i64> {
+        os::lock::lock_blocking(
+            raw_file_handle(&request.file)?, request.exclusive, &super::CancellableIo,
         )?;
         Ok(0)
     }
