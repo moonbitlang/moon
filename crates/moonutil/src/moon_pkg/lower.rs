@@ -21,6 +21,8 @@ use super::{
     syntax::{Declaration, Dsl, Expr, Field, FieldLocation, ImportSpans, Located},
 };
 use crate::source::Span;
+use anyhow::Context;
+use serde::Deserialize;
 use serde_json_lenient::{Map, Number, Value, json};
 
 #[derive(Debug, thiserror::Error)]
@@ -305,4 +307,10 @@ pub(crate) fn lower_declarations(
         dsl.entries.push((key.inner, val));
     }
     Ok(dsl)
+}
+
+pub(crate) fn decode_warnings(value: Value, source: &str) -> anyhow::Result<Option<String>> {
+    let warnings = String::deserialize(value)
+        .with_context(|| format!("`warnings` in {source} must be a string"))?;
+    Ok((!warnings.is_empty()).then_some(warnings))
 }
