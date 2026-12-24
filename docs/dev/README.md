@@ -1,7 +1,8 @@
 # MoonBuild developer guide
 
-Start with the task you are doing. Read the linked section, then follow its
-source and test pointers; the documents below are not a required reading list.
+This guide covers Moon commands, package resolution, builds and launching the
+selected program. For Wasm execution, see the [Moonrun developer guide](../../crates/moonrun/docs/dev/README.md)
+and its [design map](../../crates/moonrun/docs/dev/design/README.md).
 
 | Task | Start here |
 | --- | --- |
@@ -36,11 +37,10 @@ prepares external inputs, and executes the plan.
 | `moon test`, filtering, driver events, or promotion | [`moon test` execution flow](reference/tests.md) | [Writing tests for Moon](testing.md) |
 | stdout/stderr, logs, or progress | [Command communication vocabulary](../../CONTEXT.md#command-communication) and [output decision](../adr/0004-separate-command-results-from-user-logs.md) | [CLI lifecycle](design/cli-execution-lifecycle.md), [output migration](command-output-migration.md) |
 | Dry-run output | [Dry-run behavior](reference/dry-run.md) | [CLI lifecycle](design/cli-execution-lifecycle.md) |
-| `moon run` process launch, stdin, signals, or cleanup | [`moon run` process lifecycle](design/moon-run-process-lifecycle.md) | This is the CLI process layer; runtime internals use the Moonrun route below. |
-| Moon home, global caches, or cleaning | [Moon home layout](reference/moon-home-layout.md) | [Cache design](design/global-build-cache.md), [artifact dependencies](reference/build-plan-artifact-dependencies.md) |
+| `moon run` process launch, stdin, signals, or cleanup | [`moon run` process lifecycle](design/moon-run-process-lifecycle.md) | [Wasm artifact delivery](design/moon-run-process-lifecycle.md#supervised-artifact-delivery) and [Moonrun execution](../../crates/moonrun/docs/dev/design/execution-architecture.md#artifact-preparation-and-command-selection) |
+| Moon home, global caches, or cleaning | [Moon home layout](reference/moon-home-layout.md) and [cache controls](reference/moon-home-layout.md#global-cache-controls) | [Cache design](design/global-build-cache.md), [artifact dependencies](reference/build-plan-artifact-dependencies.md) |
 | Registry package execution or installed binaries | [`moonx`](reference/moonx.md) or [`moon install`](reference/moon-install-binary.md) | [moonx dispatch decision](../adr/0003-dispatch-moonx-by-executable-name.md), [binary discovery](reference/binaries.md) |
 | Prebuild tasks, bundles, or indirect dependencies | [Prebuild](reference/prebuild.md), [bundle](reference/bundle.md), or [indirect dependencies](reference/indirect-dep.md) | [Toolchain layout](reference/toolchain-layout.md) for packaging |
-| Wasm runtime imports, Handles, async hosts, V8, or Wasmtime | [Async host boundary decision](../adr/0001-async-wasm-host-boundary.md) | [Moonrun developer guide](../../crates/moonrun/docs/dev/README.md) |
 
 ## Keep each fact in one place
 
@@ -50,28 +50,23 @@ prepares external inputs, and executes the plan.
   implementation specification.
 - [`docs/adr`](../adr/) owns accepted, hard-to-reverse decisions and their
   trade-offs.
-- [`docs/dev/design`](design/) owns cross-cutting designs, invariants, and
-  reconsideration criteria.
+- [`docs/dev/design`](design/) owns Moon's CLI lifecycle, artifact publication
+  and build designs. [Moonrun designs](../../crates/moonrun/docs/dev/design/README.md)
+  cover runtime layers, guest permissions and process supervision.
 - [`docs/dev/reference`](reference/readme.md) owns descriptions of implemented
   MoonBuild behavior and must change with that behavior.
 - [`docs/dev/research`](research/) contains non-normative investigations that
   inform design choices but do not define implemented behavior. Existing
   comparisons include [dependency-tree deduplication](research/dependency-tree-dedup-comparison.md)
   and [GitHub permalink installation](research/github-permalink-install.md).
-- [Command output migration](command-output-migration.md) owns the sequencing
-  of that in-progress migration.
+- [Command output migration](command-output-migration.md) tracks open work.
 - [`docs/manual`](../manual/) and [`docs/manual-zh`](../manual-zh/) own
   user-facing command documentation.
 - Source and tests remain the final evidence for what the current revision
   actually implements.
 
-When editing a page, keep its purpose explicit and link to facts owned elsewhere.
-Remove obsolete instructions after checking their source; Git retains the old
-text. Keep temporary audits and proposals out of behavior references. Update
-this index when a page moves or its audience changes.
-
-The repository-local [`moon-development` skill](../../.agents/skills/moon-development/SKILL.md)
-teaches coding agents how to use this index without copying its routing table.
+Follow the [documentation principles](../../AGENTS.md#documentation-principles).
+Update this index when a page is added, moved, superseded or changes audience.
 
 ## Decision index
 
@@ -83,3 +78,4 @@ teaches coding agents how to use this index without copying its routing table.
 - [0006: Model Providers as Build Graph Topology](../adr/0006-model-providers-as-build-graph-topology.md)
 - [0007: Separate Command, Build, and Runtime Responsibilities (proposed)](../adr/0007-separate-command-build-and-runtime-responsibilities.md)
 - [0008: Select Build Configuration Before Package Resolution](../adr/0008-select-build-configuration-before-package-resolution.md)
+- [0009: Keep Moon as the parent during `moon run`](../adr/0009-keep-moon-as-the-parent-during-run.md)

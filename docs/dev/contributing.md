@@ -6,12 +6,14 @@ the [developer index](README.md); for assertions and test boundaries, use
 
 ## Set up and build
 
-Install [Rust](https://www.rust-lang.org/tools/install) and the
-[MoonBit toolchain](https://www.moonbitlang.com/download/). The repository's
-[agent guidelines](../../AGENTS.md) specify the preferred toolchain channel.
-Initialize the pinned submodules before development or updating snapshots:
+Install [Rust](https://www.rust-lang.org/tools/install) and use the
+[pinned toolchain](../../rust-toolchain.toml). For
+[MoonBit](https://www.moonbitlang.com/download/), prefer `nightly`.
+Check the installed MoonBit version and initialize the pinned submodules
+before development or updating snapshots.
 
 ```sh
+moon version
 git submodule update --init --recursive
 cargo build
 ```
@@ -55,6 +57,28 @@ Check which `moon` your shell resolves before testing an installed build.
 | Wasm runtime | [Moonrun developer guide](../../crates/moonrun/docs/dev/README.md) |
 | Tests and their support code | [Test boundaries and examples](testing.md#choose-the-test-level) |
 
+## Development conventions
+
+- Present a plan for review before a refactor significantly changes how
+  callers use an API. If no maintainer is available, isolate the refactor
+  and report it afterwards.
+- Instrument expensive operations with `tracing`. Use `thiserror` for typed
+  library errors and `anyhow` for higher-level error handling.
+- Check whether the workspace uses Jujutsu before committing. Keep each
+  commit small and independently buildable.
+
+### Planning and lowering changes
+
+Use the [source map](#source-map) to locate the phase that owns the decision.
+Before adding an abstraction, state the invariant it enforces. If all its
+rules would otherwise live in one existing module, extend that module.
+
+Plan the final representation before splitting work into commits. Replace or
+shrink the old representation in the same PR. Keep optional renames separate
+from behavior changes. Mark temporary compatibility types, boundary violations
+and deferred deletions in source with a `FIXME` or `TODO` naming the condition
+for removal.
+
 ## Validate a change
 
 Start with the affected test using the commands in [Testing](testing.md#run-and-review).
@@ -75,6 +99,8 @@ by their dedicated CI jobs. The exact commands live
 in [`xtask/src/ci.rs`](../../xtask/src/ci.rs). CI also checks spelling with
 [typos](https://github.com/crate-ci/typos); see the
 [CI workflow](../../.github/workflows/ci.yml) for platform coverage.
+
+Use `hawkeye check` to verify license headers and `hawkeye format` to fix them.
 
 Only update expected output for an intentional behavior change or a reviewed
 test migration. [Snapshot review](testing.md#run-and-review) describes how to

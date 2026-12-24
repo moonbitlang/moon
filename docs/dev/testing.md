@@ -5,7 +5,8 @@ Choose its execution boundary below, then the assertion that makes that behavior
 visible. A snapshot is an assertion style, not a separate test level.
 For how `moon test` itself works, read the [execution reference](reference/tests.md).
 Cleanup should make protected behaviors easier to find and understand while
-preserving coverage. Fewer tests or snapshots is not a success criterion.
+preserving coverage. Preserve intentional formatting in MoonBit fixtures.
+Fewer tests or snapshots is not a success criterion.
 
 ## Choose the test level
 
@@ -171,11 +172,10 @@ that generate interfaces or package archives use private source copies through
 `moon_test_util::test_dir::TestDir`. Moon's ordinary tests keep their existing
 `Fixture` and command helpers.
 
-The two exclusion fixtures retain their `moon.test` files as archive input:
-those filenames appear in the expected package lists. These files are no longer
-executed as transcripts. The custom transcript runner has been removed; all its
-active scenarios now run in `moon-e2e`. Adjacent Rust tests for quiet output,
-removed manifest options and ignore-file precedence remain separate.
+Preserve the `moon.test` files in the two exclusion fixtures. They are
+archive inputs whose names appear in the expected package lists. The active
+scenarios run in `moon-e2e`. Adjacent Rust tests cover quiet output, removed
+manifest options and ignore-file precedence separately.
 
 Every protected expectation must be visible in the feature: exit status,
 stdout/stderr (including empty streams), diagnostics, order, compiler arguments,
