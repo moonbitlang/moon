@@ -269,6 +269,31 @@ fn directory_children_recheck_path_rules_instead_of_inheriting_the_grant() {
 }
 
 #[test]
+fn denied_console_jobs_keep_their_inputs_before_platform_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input"), []).unwrap();
+    std::fs::write(dir.path().join("output"), []).unwrap();
+    let fs = filesystem(dir.path(), "[fs]\nread = ['input']\nwrite = ['output']");
+    let mut read = Job::read_console(open(&fs, None, "output", 1).unwrap(), 2);
+    let mut write = Job::write_console(open(&fs, None, "input", 0).unwrap(), vec![0xd83d, 0xde00]);
+
+    // Even a platform without consoles must check both grants before reporting ENOSYS.
+    assert_eq!(read.run(&fs), Err(AsyncHostError::PermissionDenied));
+    assert_eq!(write.run(&fs), Err(AsyncHostError::PermissionDenied));
+    assert!(matches!(
+        read.kind,
+        Kind::ReadConsole {
+            file: Some(_),
+            result: None,
+            ..
+        }
+    ));
+    assert!(
+        matches!(write.kind, Kind::WriteConsole { file: Some(_), data } if data == [0xd83d, 0xde00])
+    );
+}
+
+#[test]
 fn capturing_full_policy_access_does_not_widen_the_os_open_mode() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("file"), b"keep").unwrap();
