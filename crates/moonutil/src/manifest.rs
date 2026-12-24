@@ -64,10 +64,10 @@ impl fmt::Debug for ManifestString {
     }
 }
 
-impl From<String> for ManifestString {
-    fn from(text: String) -> Self {
+impl<T: Into<String>> From<T> for ManifestString {
+    fn from(text: T) -> Self {
         Self {
-            text,
+            text: text.into(),
             location: None,
         }
     }

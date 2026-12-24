@@ -1789,6 +1789,33 @@ fn escaping_native_stub_points_to_the_offending_path() {
 }
 
 #[test]
+fn unknown_dev_build_rule_points_to_the_reference() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/app\"\n").unwrap();
+    std::fs::write(dir.join("input.txt"), "").unwrap();
+    let path = dir.join("moon.pkg");
+    for (source, loc) in [
+        (
+            r#"dev_build(command: "unused", input: "input.txt", output: "ok.mbt")
+dev_build(rule: "missing", input: "input.txt", output: "bad.mbt")"#,
+            "2:17-2:26",
+        ),
+        (
+            r#"options("pre-build": [{ "input": "input.txt", "output": "bad.mbt", "rule": "missing" }])"#,
+            "1:76-1:85",
+        ),
+    ] {
+        std::fs::write(&path, source).unwrap();
+        assert_manifest_error(
+            moon_cmd(&dir).arg("check"),
+            &path,
+            loc,
+            "Unknown dev_build rule `missing` in moon.pkg.",
+        );
+    }
+}
+
+#[test]
 fn module_metadata_errors_preserve_the_written_key() {
     let dir = TestDir::new_empty();
     let path = dir.join("moon.mod");

@@ -510,7 +510,8 @@ pub enum MoonPkgGenerate {
         extra: Map<String, Value>,
     },
     Rule {
-        rule: String,
+        #[schemars(with = "String")]
+        rule: ManifestString,
         input: StringOrArray,
         output: StringOrArray,
         #[serde(flatten, skip_serializing)]
@@ -556,7 +557,7 @@ impl<'de> Deserialize<'de> for MoonPkgGenerate {
             (None, Some(rule)) => Ok(Self::Rule {
                 input,
                 output,
-                rule,
+                rule: rule.into(),
                 extra,
             }),
             (Some(_), Some(_)) => Err(serde::de::Error::custom(

@@ -600,6 +600,7 @@ pub enum BuildPlanConstructError {
     InvalidPrebuildRule {
         package: PackageFQNWithSource,
         message: String,
+        location: Option<std::sync::Arc<moonutil::source::SourceLocation>>,
     },
 
     #[error("Cannot find `pkg.mbti` declaration file for virtual package {0}")]

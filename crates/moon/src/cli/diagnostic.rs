@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use moonbuild::execution::{JsonBuildDiagnostic, OutputStyle, render_manifest_warning};
 use moonbuild_rupes_recta::{
-    ResolvedProject, discover::DiscoverError, pkg_solve::PackageResolutionError,
-    resolve::PackageResolution,
+    ResolvedProject, build_plan::BuildPlanConstructError, discover::DiscoverError,
+    pkg_solve::PackageResolutionError, resolve::PackageResolution,
 };
 use moonutil::{
     command_output::CommandOutput,
@@ -94,6 +94,22 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
             _ => return None,
         };
         failures.diagnostics.push(diagnostic);
+        return Some(failures);
+    }
+    if let Some(BuildPlanConstructError::InvalidPrebuildRule {
+        message,
+        location: Some(location),
+        ..
+    }) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<BuildPlanConstructError>())
+    {
+        failures.diagnostics.push(located_diagnostic(
+            INVALID_MOON_PKG_CONFIG,
+            location,
+            ManifestFieldLabel::Syntax,
+            message.clone(),
+        ));
         return Some(failures);
     }
     let resolution = error

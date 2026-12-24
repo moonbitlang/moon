@@ -733,7 +733,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
     let proof_enabled =
         options.read_located_package_field("proof_enabled", "a boolean", path, dsl)?;
     let targets = options.read_package_object("targets", path, dsl)?;
-    let pre_build = options.read_package_list("pre_build", "an array", path, dsl)?;
+    let mut pre_build = options.read_package_list("pre_build", "an array", path, dsl)?;
     let local_rules: Option<Vec<MoonModRule>> = options.read_package_list(
         "rule",
         r#"an array in `options`, e.g. `[{"name": "gen", "command": "generate"}]`"#,
@@ -756,6 +756,15 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         span: Some(span.clone()),
         source_text: Some(Arc::clone(source)),
     };
+    let mut references = dsl.dev_build_rules.iter();
+    for task in pre_build.iter_mut().flatten() {
+        if let MoonPkgGenerate::Rule { rule, .. } = task {
+            let span = references
+                .next()
+                .expect("each dev_build rule has a reference");
+            rule.location = Some(Arc::new(location(span)));
+        }
+    }
     let mut native_stub: Option<Vec<ManifestString>> =
         options.read_located_package_field("native_stub", "an array of file paths", path, dsl)?;
     for (stub, span) in native_stub.iter_mut().flatten().zip(&dsl.native_stubs) {
