@@ -1,44 +1,31 @@
 # Working on MoonBuild
 
-## Find the relevant guidance
+## Start here
 
-- For the `moon` CLI and build system, use
-  [`$moon-development`](.agents/skills/moon-development/SKILL.md).
-- For Moonrun runtime internals, start with the
-  [Moonrun glossary](crates/moonrun/CONTEXT.md) and
-  [developer guide](crates/moonrun/docs/dev/README.md).
-- For setup and crate entry points, see [Contributing](docs/dev/contributing.md).
-  Use the [pinned Rust toolchain](rust-toolchain.toml) and prefer MoonBit
-  `nightly`. Check the installed MoonBit toolchain with `moon version`.
-- Run `git submodule update --init --recursive` before development. Never
-  update snapshots with missing or outdated submodules.
+- For Moon commands and builds, start with the [MoonBuild glossary](CONTEXT.md)
+  and the [MoonBuild guide](docs/dev/README.md).
+- For Wasm execution, start with the [Moonrun glossary](crates/moonrun/CONTEXT.md)
+  and [Moonrun guide](crates/moonrun/docs/dev/README.md).
+- Follow [Contributing](docs/dev/contributing.md) for setup, conventions and
+  submission checks. Follow [Testing](docs/dev/testing.md) for tests and snapshots.
+  Use [`$snapbox-testing`](.agents/skills/snapbox-testing/SKILL.md) for Rust process assertions.
 
-## Make changes
+## Change principles
 
-- Resolve each decision once in the phase that owns it, as soon as its inputs
-  are available. Read external inputs only when needed and pass resolved
-  decisions to later phases explicitly.
-- Keep shared rules in one place. Prefer separate APIs for distinct operations
-  over mode flags. Isolate unavoidable workarounds and document their constraints.
-- Apply shared behavior consistently across commands.
-- Present a plan for review before a refactor significantly changes how
-  callers use an API. If no maintainer is available, isolate the refactor
-  and report it afterwards.
-- Use `tracing` to instrument expensive operations. Use `thiserror` for typed
-  library errors and `anyhow` for higher-level error handling.
-- Keep commits small and independently buildable. Check whether the workspace
-  uses Jujutsu before committing. For regressions, reproduce the failure
-  with a test before fixing it.
+- Resolve each decision once in the owning phase as soon as its inputs are
+  available. Read external inputs only when needed and pass results explicitly.
+- Share rules across commands. Prefer distinct APIs over mode flags.
+  Isolate workarounds and explain their constraints.
+- Follow the [review guidance](docs/dev/contributing.md#development-conventions)
+  for significant API refactors. Reproduce regressions with a failing test first.
 
-## Test and review
+## Documentation principles
 
-- Follow the [test-level guidance](docs/dev/testing.md#choose-the-test-level)
-  and [E2E scenario principles](docs/dev/testing.md#write-e2e-tests-as-explained-scenarios)
-  for new tests and migrations. Preserve intentional formatting in MoonBit fixtures.
-- Choose [assertions](docs/dev/testing.md#make-the-assertion-explain-the-contract)
-  by behavior. Use [`$snapbox-testing`](.agents/skills/snapbox-testing/SKILL.md)
-  for direct process assertions in Rust. Keep Cucumber expectations in the feature.
-- Follow [Run and review](docs/dev/testing.md#run-and-review) for focused tests
-  and snapshot updates.
-- Use the [repository checks](docs/dev/contributing.md#validate-a-change)
-  before submission. For license headers, use `hawkeye check` and `hawkeye format`.
+- Leave past project status in Git. Only architecture decision records (ADRs)
+  should retain historical context, and only to explain design trade-offs.
+- Apply MECE to design questions. Give each decision one home and cover
+  the full scope without overlap. Link across Moon and Moonrun boundaries.
+- Describe implemented behavior in references. Label design targets and open
+  questions explicitly. Keep pending work in issues or trackers.
+- Keep indexes short. Document each fact once and link to it elsewhere.
+  Update indexes, incoming links and anchors when moving or splitting content.

@@ -1,80 +1,45 @@
 # Moon CLI execution lifecycle
 
-## Status
-
-Accepted and implemented.
-
-This design owns top-level invocation selection, Moon command execution,
-tracing finalization, and final process actions. The
-[`moon run` process lifecycle](moon-run-process-lifecycle.md) remains the
-authority for the child process launched by `moon run`.
-
-## Problem
-
-The CLI accepts more than one argument grammar:
-
-- Clap parses ordinary Moon commands.
-- The executable name selects `moonx`.
-- generated build commands use the hidden `moon tool exec` parser.
-- `moon testcli` delegates every argument after the subcommand to the current
-  toolchain's `mooncram.wasm`, including help and version flags.
-- compatibility forms such as external `cram` commands and `help ide` delegate
-  an opaque argument tail.
-
-Previously these cases were discovered at different points in `main`, and some
-helpers received a Clap error only to decide whether they should run. Command
-execution, output construction, tracing, workspace bootstrap, delegation, and
-process exit were interleaved. A successful Unix delegation could therefore
-replace Moon before tracing guards were dropped.
+[Invocation selection](#invocation-selection) chooses the argument grammar.
+The [CLI runtime](#runtime) prepares the selected command and finalizes its
+trace before carrying out the [process action](#process-actions).
+[`moon run`](moon-run-process-lifecycle.md) owns the child it launches
+during command execution.
 
 ## Invocation selection
 
-`cli/invocation.rs` owns all argument interpretation. Its public operation is
-conceptually:
+[`invocation::select`](../../../crates/moon/src/cli/invocation.rs) maps raw
+arguments to a `SelectedInvocation` or a Clap error.
 
-```rust
-fn select(raw_args: Vec<OsString>)
-    -> Result<SelectedInvocation, clap::Error>;
-```
+| Selection | What the CLI does |
+| --- | --- |
+| `Help` | Render top-level help. |
+| `Moon` | Parse a Moon command and bind any machine-readable output hooks. |
+| `Moonx` | Use the executable name to select the script or package grammar. |
+| `Delegate` | Prepare an external command with its own argument boundary. |
+| `ArtifactHandoff` | Open the private handoff and route the request to `moon run` or `moonx` for preparation. |
 
-Selection produces one of these outcomes:
+Selection only interprets arguments. The runtime owns printing, directory
+changes, tracing, workspace access and child processes.
 
-```rust
-enum SelectedInvocation {
-    Help,
-    Moon(Box<MoonInvocation>),
-    Moonx(MoonxInvocation),
-    Delegate(DelegatedInvocation),
-    ArtifactHandoff(Box<ArtifactHandoffInvocation>),
-}
-```
-
-It does not print, change directory, initialize output or tracing, inspect
-workspace state, or start a child process.
-
-The moonx grammar lives in `moonutil::cli_support`, shared with Moonrun's
-invocation dispatch. Engine completes help/version and parse errors using the
-embedded frontend and bound streams, before any artifact preparation. Only valid
-execution requests launch the preparation helper. Ordinary Moon command
-definitions remain in Moon; guest virtual spawn does not interpret or admit
-those commands. Moon's `UniversalFlags` is private to its CLI. Package-management
+Moon and [Moonrun's embedded frontend](../../../crates/moonrun/docs/dev/design/execution-architecture.md#artifact-preparation-and-command-selection)
+share the `moonx` grammar in `moonutil::cli_support`. Moon recognizes the
+[private handoff prefix](moon-run-process-lifecycle.md#supervised-artifact-delivery)
+before parsing public options. Ordinary Moon command definitions and
+`UniversalFlags` stay private to its CLI. Package-management
 flags and subcommand payloads live in `mooncake::cli`; `MooncakeFlags` contains
 directory selection, workspace context, verbosity and dry-run options, without
 Moon's tracing or build feature flags. `AutoSyncFlags` also lives in
 `mooncake::cli`. Commands pass its frozen setting to build preparation instead
 of forwarding the CLI type into the synchronization implementation.
 
-Moon still sends the existing stdin tuple, including its `trace` and
-`unstable_feature` fields and the legacy `build_graph` field, for compatibility
-with supported binaries. `MooncakeFlags` accepts that payload while ignoring the
-extra fields. Narrowing the sender's representation is deferred until supported
-receivers accept it. Ctrl-C cleanup belongs to each command frontend: Moon's
-watch and upgrade handlers restore the terminal cursor before exiting, and
-upgrade also performs its Windows executable recovery.
+For compatibility, the stdin tuple still carries `trace`, `unstable_feature`
+and `build_graph`. `MooncakeFlags` ignores those fields. Watch and upgrade
+handlers restore the terminal cursor on Ctrl-C. Upgrade also performs Windows
+executable recovery.
 
-The selector owns the interaction between Clap and compatibility grammar. It
-first selects executable-name and hidden-tool parsers, then parses ordinary
-Moon commands. For `new` and `testcli`, selection splits off the opaque `Vec<OsString>`
+The selector checks executable names and the hidden `moon tool exec` grammar
+before ordinary Moon commands. For `new` and `testcli`, selection splits off the opaque `Vec<OsString>`
 tail and uses Clap to validate the Moon-owned prefix and identify the command
 boundary. A private artifact-handoff prefix is restricted to `moon run` and
 `moonx`; selection retains its path, and runtime opens it before applying `-C`.
@@ -133,15 +98,19 @@ enum MoonCommand {
 }
 ```
 
-`check`, `search`, `view`, and `tree` currently select JSON through command-local
-`--json` flags. The distinction is an output contract, not a JSON-specific
-command variant. Invocation selection attaches that command's run and
-bootstrap-error hooks once. Each hook returns an opaque outcome that owns its
-exit code and final renderer. Runtime therefore applies capture, tracing, and
-finalization without switching on command names or knowing any JSON schema.
-Each command still owns its result schema while reusing the same lifecycle
-requirement: one complete Command Result on stdout and no terminal-only output
-on stderr. No universal JSON payload schema is required.
+A command receives one [`CommandOutput`](../../../crates/moonutil/src/command_output.rs).
+`write_result` locks stdout for a logical result and propagates write failures.
+Combined dry-run previews share a lock. Command Results, including `moon info`
+backend comparisons, stay visible under `--quiet`. [`UserLog`](../../../crates/moonutil/src/user_log.rs)
+filters operational messages independently of `--deny-warn`.
+
+`check`, `search`, `view` and `tree` select JSON through command-local flags.
+Selection binds the run and bootstrap-error hooks once. The command owns
+its schema and returns an outcome with an exit code and renderer. The
+runtime captures filtered logs and suppresses terminal progress and tracing
+output so the command can produce a single stdout result with empty stderr.
+See [ADR 0004](../../adr/0004-separate-command-results-from-user-logs.md)
+for channel ownership.
 
 ## Runtime
 
@@ -167,23 +136,18 @@ selection are converted into the command's JSON result and serialized once.
 
 ## Process actions
 
-Command handlers do not terminate or replace Moon. They may request one final
-action:
+[`ProcessAction`](../../../crates/moon/src/cli/process.rs) describes how to
+finish an invocation. The runtime executes it after dropping the tracing guard.
 
-```rust
-enum ProcessAction {
-    Exit(i32),
-    Delegate(Command),
-}
-```
+| Action | Owner of the final step |
+| --- | --- |
+| `Exit` | Moon returns the command's exit code. |
+| `Delegate` | Moon launches the prepared command, for example after `cram test` preparation. |
+| `DelegateWithPolicyRelay` | Moon attaches the [inherited policy handle](../reference/moonx.md#policy-selection-and-relay) only for the final `moonrun` launch. |
 
-Most commands return `Exit`. A command such as `cram test` may perform
-Moon-owned preparation and return a fully configured child command as `Delegate`.
-
-The runtime executes the action only after tracing is finalized. On Unix,
-delegation may then replace the Moon process. On Windows, Moon waits for the
-child while preserving the existing Ctrl-C behavior. Transparent delegates
-use the same final executor without creating a Moon command runtime first.
+On Unix delegation can replace Moon. On Windows Moon waits for the child
+and preserves Ctrl-C handling. Transparent delegates use the same executor
+without constructing a Moon command runtime.
 
 `main.rs` owns only panic-hook setup, raw argument collection, one
 `cli::execute` call, and the final `process::exit`. The retained exception is
@@ -201,40 +165,17 @@ modules do not depend on CLI parsing types or command policy.
 
 ## Tracing ownership
 
-Tracing follows work ownership rather than command names:
-
-- transparent delegation does not initialize Moon tracing;
-- a Moon-owned command traces its Moon-owned work;
-- a command that prepares and then delegates finalizes its trace before the
-  delegated program starts; and
-- `moon run` retains its separately documented spawn/wait lifecycle.
-
-Moon does not claim to trace work inside a delegated executable. Cross-process
-tracing would require an explicit propagation and collection protocol.
-
-## Process categories kept separate
-
-This lifecycle does not merge the communication categories defined by
-[ADR 0004](../../adr/0004-separate-command-results-from-user-logs.md).
-Command Results, User Logs, Process Passthrough, Progress Displays, tracing,
-and Moon-managed setup-child output remain separate mechanisms.
+Transparent delegation skips Moon tracing. A Moon command traces its own
+work. When it prepares a delegate, Moon finalizes the trace before launching
+the delegate. [`moon run`](moon-run-process-lifecycle.md#ordinary-launch)
+waits for the user program inside the traced command.
 
 ## Moon-managed setup children
 
-Moon-managed child output mode is selected explicitly at the command seam:
-
-```rust
-enum ChildOutputMode {
-    Inherit,
-    Capture,
-}
-```
-
-Inherited mode forwards the child's stdout and stderr. The runner also supports
-capturing both channels and closing the child's stdin: non-empty output from a
-successful child becomes an informational User Log entry; output from a failed
-child becomes an error. User Log filtering and child-output mode remain
-independent decisions: capture is never inferred from the User Log destination.
+The command selects `ChildOutputMode` independently of log filtering.
+`Inherit` forwards stdout and stderr. `Capture` closes stdin and collects
+both output channels. Nonempty output from a successful child becomes an
+informational User Log entry. A failed child produces an error.
 
 Source installation skips legacy `postadd` scripts and reports a User Log
 warning. This applies to project-local sources, immutable cached sources,
@@ -268,4 +209,4 @@ Public CLI tests cover these cases.
   searches
 - JSON tree capture for successful and failed module and package trees
 - skipped postadd warnings in JSON check and tree results
-- existing `moon run` trace and temporary-project cleanup invariants.
+- [`moon run` trace and temporary-project cleanup](moon-run-process-lifecycle.md#regression-coverage).
