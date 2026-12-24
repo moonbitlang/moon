@@ -1567,6 +1567,7 @@ fn deprecated_module_aliases_suggest_top_level_declarations() {
     for (option, key, loc, replacement) in [
         ("deps: {}", "deps", "2:9-2:13", "import { ... }"),
         (r#""import": []"#, "import", "2:9-2:17", "import { ... }"),
+        (r#""root-dir": ".""#, "root-dir", "2:9-2:19", "source = ..."),
     ] {
         std::fs::write(
             dir.join("moon.mod"),

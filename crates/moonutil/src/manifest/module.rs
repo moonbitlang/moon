@@ -122,7 +122,7 @@ pub(super) fn parse(
                     match key {
                         "private" | "readme" | "repository" | "license" | "keywords"
                         | "description" | "source" | "supported-targets" | "preferred-target"
-                        | "warn-list" | "import" | "deps" => {
+                        | "warn-list" | "import" | "deps" | "root-dir" => {
                             deprecated.push((key.to_owned(), field.key.span.clone()))
                         }
                         _ => {}
