@@ -74,8 +74,10 @@ Diagnostics and Unix signal coordination are independent.
 Windows Job ownership, native supervision, helper cancellation,
 and their grants share a child-lifecycle design but should ship separately.
 
-The [portable core](design/runtime-architecture.md#ideal-architecture) is under
-[discussion](https://github.com/moonbitlang/moon/issues/2827). Its component
-interface and crate layout remain open. Moon owns [moonx packaging](../../../../docs/dev/reference/moonx.md#distribution)
+[ADR 0013](../adr/0013-define-the-moonrun-core-at-the-ffi-boundary.md)
+proposes an FFI boundary. [#2827](https://github.com/moonbitlang/moon/issues/2827)
+asks whether Worker Jobs must make progress between guest calls.
+
+Moon owns [moonx packaging](../../../../docs/dev/reference/moonx.md#distribution)
 and [artifact publication](../../../../docs/dev/design/moon-run-process-lifecycle.md#supervised-artifact-delivery).
 No crate split or executable dispatch change is scheduled here.

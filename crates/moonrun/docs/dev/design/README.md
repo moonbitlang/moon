@@ -5,14 +5,13 @@ Choose a design by the decision you need to make.
 
 | Question | Design | Detailed contracts |
 | --- | --- | --- |
-| Where does code for one Wasm program belong? | [Runtime architecture](runtime-architecture.md) covers the three layers and the [portable core target](runtime-architecture.md#ideal-architecture). | [Wasm adapters](../wasm-adapters.md), [Worker cancellation](../worker-cancellation.md) |
+| Where does code for one Wasm program belong? | [Runtime architecture](runtime-architecture.md) divides responsibility among adapters, Host Domains and Raw Operations. | [Wasm adapters](../wasm-adapters.md), [Worker cancellation](../worker-cancellation.md) |
 | What can one program see and do? | [Runtime semantics](runtime-semantics.md) covers virtual state, authority and child inputs. | [Authority closure](authority-closure.md), [system access](../system-access.md) |
 | Who manages several executions? | [Execution architecture](execution-architecture.md) covers the Engine's flat process table, parentage and shutdown. | [IPC sessions](ipc-execution.md) |
 
 Count executions separately from Wasm modules. A Runtime can contain several
 related Instances. Two Runs of one Loaded Module can have different environments
-and independent lifetimes. Packaging the middle layer as a component would
-create no extra guest process. See the [glossary](../../../CONTEXT.md).
+and independent lifetimes. See the [glossary](../../../CONTEXT.md).
 
 ## When a virtual guest spawns moonx
 
@@ -57,6 +56,9 @@ Evaluate native compatibility using the MoonBit wrapper together with its C stub
 | Native-shaped Worker and Job behavior, threads, coroutine suspension and ownership | [0002](../../adr/0002-preserve-native-shaped-worker-boundary.md), [0003](../../adr/0003-use-native-shaped-worker-threads-first.md), [0005](../../adr/0005-suspend-coroutines-for-wasm-worker-jobs.md), [0006](../../adr/0006-let-workers-own-running-jobs.md) |
 | Acquired Resources and one Handle namespace per Runtime | [0008](../../adr/0008-own-resources-behind-boundary-handles.md), [0009](../../adr/0009-use-one-handle-namespace.md) |
 | Preserve descriptor blocking mode and share the host-owned stat result | [0010](../../adr/0010-preserve-stdio-blocking-mode-for-compat-imports.md), [0011](../../adr/0011-use-a-stable-host-owned-generic-stat-result.md) |
+
+**Proposed.** [ADR 0013](../../adr/0013-define-the-moonrun-core-at-the-ffi-boundary.md)
+explores the core's FFI boundary, memory access and Worker execution.
 
 MoonBuild separately defines the [outer command lifecycle](../../../../../docs/dev/design/moon-run-process-lifecycle.md)
 and [command output](../../../../../docs/adr/0004-separate-command-results-from-user-logs.md).
