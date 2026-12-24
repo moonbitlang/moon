@@ -2384,6 +2384,7 @@ dependencies = [
  "vergen",
  "wasmtime",
  "wat",
+ "windows-link 0.2.1",
  "windows-sys 0.61.2",
 ]
 

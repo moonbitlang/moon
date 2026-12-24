@@ -248,6 +248,7 @@ pub(crate) fn ported_symbols() -> Vec<PortedSymbol> {
     symbols.extend_from_slice(crate::async_api::OS_ERROR_PORTED_SYMBOLS);
     symbols.extend_from_slice(crate::process::HostProcess::PORTED_SYMBOLS);
     symbols.extend_from_slice(crate::run_signal::SignalReceiver::PORTED_SYMBOLS);
+    symbols.extend_from_slice(crate::tty::PORTED_SYMBOLS);
     symbols.extend_from_slice(crate::network::os::PORTED_SYMBOLS);
     symbols.extend_from_slice(crate::network::os::SOCKET_PORTED_SYMBOLS);
     #[cfg(windows)]
