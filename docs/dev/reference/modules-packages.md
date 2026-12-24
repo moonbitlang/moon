@@ -104,10 +104,9 @@ the module constraints, supported targets must be valid, and rule names must be
 unique. DSL-specific dependency restrictions and declaration precedence are
 handled by the DSL decoder.
 
-Each module dependency may be declared only once in `moon.mod`. Repeated names
-inside an `import` block, or between that block and `options(deps: ...)`, are
-errors even when the versions agree. Distinct dependencies from the two forms
-are combined.
+In `moon.mod`, use a top-level `import` block. `options(deps: ...)` still
+contributes dependencies and emits W0027. Repeating a dependency is an error
+even when the versions agree.
 
 Supported user inputs are the DSL and legacy JSON. Legacy module JSON uses
 `deps`, `warn-list`, `preferred-target`, and `supported-targets`; `rule` accepts
@@ -121,10 +120,9 @@ input or interoperability contract. The decoder's aliases incidentally accept
 normalized names, but that does not promise support for normalized JSON inputs
 or mixtures of legacy and normalized fields.
 
-In `moon.mod`, `warnings` / `warn-list`, `preferred_target` / `preferred-target`,
-and `supported_targets` / `supported-targets` are alternate spellings of their
-respective settings. Declaring both spellings is an error, whether directly or
-inside `options(...)`, even if their values agree or are empty.
+In `moon.mod`, W0027 points to the deprecated option key and suggests its
+top-level replacement. For example, `"root-dir"` maps to `source`. Declaring
+both spellings of a setting is an error even if the values agree or are empty.
 
 Output boundaries translate normalized fields back to legacy names. The
 formatter adapter additionally supplies repeated rule keys required by moonfmt;

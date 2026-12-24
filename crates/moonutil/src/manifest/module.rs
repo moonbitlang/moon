@@ -122,7 +122,7 @@ pub(super) fn parse(
                     match key {
                         "private" | "readme" | "repository" | "license" | "keywords"
                         | "description" | "source" | "supported-targets" | "preferred-target"
-                        | "warn-list" | "import" => {
+                        | "warn-list" | "import" | "deps" | "root-dir" => {
                             deprecated.push((key.to_owned(), field.key.span.clone()))
                         }
                         _ => {}
@@ -210,7 +210,7 @@ pub(super) fn parse(
     }
     for (key, span) in deprecated {
         let replacement = match key.as_str() {
-            "import" => "import { ... }".to_owned(),
+            "import" | "deps" => "import { ... }".to_owned(),
             _ => format!("{} = ...", setting_name(&key)),
         };
         warnings.push(ModuleManifestWarning::DeprecatedSyntax {
