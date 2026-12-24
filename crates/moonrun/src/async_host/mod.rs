@@ -228,6 +228,7 @@ pub(crate) struct AsyncHost {
     signals: SignalReceiver,
     resources: RefCell<ResourceHandles>,
     tls: HostTls,
+    tty: crate::tty::HostTty,
 }
 
 impl AsyncHost {
@@ -238,12 +239,14 @@ impl AsyncHost {
         filesystem: Arc<HostFs>,
         network: HostNetwork,
         process: HostProcess,
+        tty: crate::tty::HostTty,
         keys: Rc<RefCell<HostKeys>>,
         signals: SignalReceiver,
         #[cfg(unix)] child_signal_mask: libc::sigset_t,
     ) -> Self {
         Self {
             tls: HostTls::new(Arc::clone(&filesystem), keys.clone()),
+            tty,
             filesystem,
             network,
             errno: Cell::new(0),
@@ -1352,6 +1355,57 @@ impl AsyncHost {
         job.publish_realpath_result(|buffer| self.buffers().publish(buffer))
     }
 
+    pub(crate) fn tty_open(
+        &self,
+    ) -> AsyncHostResult<[HostHandle; crate::tty::TtyResources::COUNT]> {
+        let tty = self.tty.open()?;
+        let mut resources = self.resources.borrow_mut();
+        Ok(tty
+            .into_resources()
+            .map(|resource| resources.insert_resource(resource)))
+    }
+
+    pub(crate) fn tty_get_state(
+        &self,
+        input: HostHandle,
+        output: HostHandle,
+    ) -> AsyncHostResult<Vec<u8>> {
+        let input = self.acquire_resource_of_class(input, ResourceClass::File)?;
+        #[cfg(windows)]
+        let output = self.acquire_resource_of_class(output, ResourceClass::File)?;
+        #[cfg(unix)]
+        let _ = output;
+        self.tty.get_state(
+            &input,
+            #[cfg(windows)]
+            &output,
+        )
+    }
+
+    pub(crate) fn tty_set_state(
+        &self,
+        input: HostHandle,
+        output: HostHandle,
+        state: &[u8],
+    ) -> AsyncHostResult<()> {
+        let input = self.acquire_resource_of_class(input, ResourceClass::File)?;
+        #[cfg(windows)]
+        let output = self.acquire_resource_of_class(output, ResourceClass::File)?;
+        #[cfg(unix)]
+        let _ = output;
+        self.tty.set_state(
+            &input,
+            #[cfg(windows)]
+            &output,
+            state,
+        )
+    }
+
+    pub(crate) fn tty_size(&self, output: HostHandle) -> AsyncHostResult<i64> {
+        let output = self.acquire_resource_of_class(output, ResourceClass::File)?;
+        self.tty.size(&output)
+    }
+
     #[cfg(unix)]
     fn thread_pool_notifier(&self) -> AsyncHostResult<Arc<ThreadPoolCompletionNotifier>> {
         self.thread_pool_registration
@@ -1467,6 +1521,7 @@ mod tests {
             Arc::clone(&working_directory),
         ));
         let network = HostNetwork::new(policy.as_ref().map(Policy::network), keys.clone());
+        let tty = crate::tty::HostTty::new(policy.as_ref().is_none_or(Policy::allows_tty));
         let stdio = Arc::new(Stdio::Ambient);
         let process = HostProcess::new(
             policy,
@@ -1487,6 +1542,7 @@ mod tests {
             filesystem,
             network,
             process,
+            tty,
             keys,
             crate::signal_channel().1,
             #[cfg(unix)]
@@ -1682,6 +1738,17 @@ mod tests {
             host.spawn_job_set_cwd(sleep, OsString::from("wrong-job")),
             Err(AsyncHostError::Badf)
         );
+    }
+
+    #[test]
+    fn tty_policy_denies_opening_the_terminal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let policy_file = tmp.path().join("policy.toml");
+        std::fs::write(&policy_file, "").unwrap();
+        let host = host_with_policy(&policy_file);
+
+        assert_eq!(host.tty_open(), Err(AsyncHostError::PermissionDenied));
+        assert!(host.leak_summary().is_none());
     }
 
     #[test]

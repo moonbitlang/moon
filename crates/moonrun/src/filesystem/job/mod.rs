@@ -114,6 +114,16 @@ enum Kind {
         file: Option<ResourceRef>,
         data: Vec<u16>,
     },
+    ReadConsoleInput {
+        input: Option<ResourceRef>,
+        // Set by cancellation, created along with the Job.
+        #[cfg(windows)]
+        cancel: ResourceRef,
+        len: u32,
+        result: Option<Vec<u16>>,
+        // A resize read along with the returned input.
+        resized: bool,
+    },
     FileKindByPath {
         parent: Option<ResourceRef>,
         path: OsString,
@@ -314,6 +324,19 @@ impl Job {
                 data,
             },
         }
+    }
+
+    pub(crate) fn read_console_input(input: ResourceRef, len: u32) -> AsyncHostResult<Self> {
+        Ok(Self {
+            kind: Kind::ReadConsoleInput {
+                input: Some(input),
+                #[cfg(windows)]
+                cancel: std::sync::Arc::new(crate::thread_pool::make_cancel_event()?),
+                len,
+                result: None,
+                resized: false,
+            },
+        })
     }
 
     pub(crate) fn file_kind_by_path(
@@ -530,6 +553,22 @@ impl Job {
                 let request = console::WriteRequest::prepare(filesystem, file, data)?;
                 console::write(&request)
             }
+            Kind::ReadConsoleInput {
+                input,
+                #[cfg(windows)]
+                cancel,
+                len,
+                result,
+                resized,
+            } => crate::tty::read_console_input(
+                filesystem,
+                input,
+                #[cfg(windows)]
+                cancel,
+                *len,
+                result,
+                resized,
+            ),
             Kind::FileKindByPath {
                 parent,
                 path,
@@ -576,6 +615,21 @@ impl Job {
                 is_dir,
             } => runner::run_inotify_add_watch_job(filesystem, inotify, path, *is_dir),
             Kind::Realpath { path, result } => runner::run_realpath_job(filesystem, path, result),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn cancellation_resource(&self) -> Option<ResourceRef> {
+        match &self.kind {
+            Kind::ReadConsoleInput { cancel, .. } => Some(cancel.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn read_console_input_resized(&self) -> AsyncHostResult<bool> {
+        match &self.kind {
+            Kind::ReadConsoleInput { resized, .. } => Ok(*resized),
+            _ => Err(AsyncHostError::Badf),
         }
     }
 
@@ -703,10 +757,14 @@ impl Job {
         if job_error != 0 {
             return Ok(());
         }
-        let Kind::ReadConsole {
+        let (Kind::ReadConsole {
             result: Some(result),
             ..
-        } = &self.kind
+        }
+        | Kind::ReadConsoleInput {
+            result: Some(result),
+            ..
+        }) = &self.kind
         else {
             return Err(AsyncHostError::Badf);
         };
