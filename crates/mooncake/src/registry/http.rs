@@ -273,12 +273,23 @@ impl HttpMetadataState {
         version: Option<&Version>,
         bytes: &[u8],
     ) -> anyhow::Result<ModuleMetadata> {
-        let metadata: ModuleMetadata = serde_json::from_slice(bytes)
-            .with_context(|| format!("invalid registry metadata response for {name}"))?;
-        metadata.validate(name, version)?;
+        let metadata = parse_and_validate_release(name, version, bytes)?;
         self.check_access(name, &metadata)?;
         Ok(metadata)
     }
+}
+
+/// Decode and validate a release metadata payload against the requested
+/// module coordinate without touching credentials, cache, or transport.
+fn parse_and_validate_release(
+    name: &ModuleName,
+    expected: Option<&Version>,
+    bytes: &[u8],
+) -> anyhow::Result<ModuleMetadata> {
+    let metadata: ModuleMetadata = serde_json::from_slice(bytes)
+        .with_context(|| format!("invalid registry metadata response for {name}"))?;
+    metadata.validate(name, expected)?;
+    Ok(metadata)
 }
 
 impl HttpVersionReader {
@@ -437,5 +448,112 @@ impl From<ModuleMetadata> for RegistryVersionInfo {
             yanked: metadata.yanked,
             yanked_reason: metadata.yanked_reason,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use moonutil::{MoonHomeLayout, module_name::ModuleName};
+    use semver::Version;
+
+    use super::{HttpMetadataState, ModuleVisibility, parse_and_validate_release};
+    use crate::registry::http::cache::MetadataCache;
+
+    const VALID_CHECKSUM: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn module(name: &str) -> ModuleName {
+        ModuleName::from_str(name).unwrap()
+    }
+
+    fn version(text: &str) -> Version {
+        Version::parse(text).unwrap()
+    }
+
+    fn release_json(module: &str, version: &str, checksum: &str, deps: &str) -> Vec<u8> {
+        format!(
+            r#"{{
+                "module": "{module}",
+                "visibility": "PUBLIC",
+                "version": "{version}",
+                "deps": {deps},
+                "checksum": "{checksum}"
+            }}"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn exact_release_decode_validates_identity_and_version() {
+        let name = module("owner/pkg");
+        let requested = version("1.2.3");
+        let bytes = release_json("owner/pkg", "1.2.3", VALID_CHECKSUM, "null");
+        let decoded = parse_and_validate_release(&name, Some(&requested), &bytes).unwrap();
+        assert_eq!(decoded.module, "owner/pkg");
+        assert_eq!(decoded.version, requested);
+        assert_eq!(decoded.visibility, ModuleVisibility::Public);
+        assert!(decoded.deps.is_empty());
+
+        let wrong_version = release_json("owner/pkg", "1.2.4", VALID_CHECKSUM, "{}");
+        assert!(
+            parse_and_validate_release(&name, Some(&requested), &wrong_version)
+                .unwrap_err()
+                .to_string()
+                .contains("different version")
+        );
+
+        let wrong_module = release_json("other/pkg", "1.2.3", VALID_CHECKSUM, "{}");
+        assert!(
+            parse_and_validate_release(&name, Some(&requested), &wrong_module)
+                .unwrap_err()
+                .to_string()
+                .contains("invalid registry metadata identity")
+        );
+    }
+
+    #[test]
+    fn latest_release_decode_accepts_any_valid_version_and_rejects_bad_metadata() {
+        let name = module("owner/pkg");
+        let bytes = release_json("owner/pkg", "1.2.0-rc.1", VALID_CHECKSUM, "{}");
+        let decoded = parse_and_validate_release(&name, None, &bytes).unwrap();
+        assert_eq!(decoded.version, version("1.2.0-rc.1"));
+
+        let bad_checksum = release_json("owner/pkg", "1.2.0", "not-hex", "{}");
+        assert!(
+            parse_and_validate_release(&name, None, &bad_checksum)
+                .unwrap_err()
+                .to_string()
+                .contains("invalid SHA-256 checksum")
+        );
+
+        let versioned_dep = release_json(
+            "owner/pkg",
+            "1.2.0",
+            VALID_CHECKSUM,
+            r#"{"owner/dep@1.0.0": "1.0.0"}"#,
+        );
+        assert!(
+            parse_and_validate_release(&name, None, &versioned_dep)
+                .unwrap_err()
+                .to_string()
+                .contains("must not include a version")
+        );
+    }
+
+    #[test]
+    fn cache_miss_returns_none_distinct_from_missing_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = MoonHomeLayout::new(temp.path().to_path_buf());
+        let state = HttpMetadataState {
+            api: "https://registry.example.test".into(),
+            credentials: None,
+            cache: MetadataCache::new(home, "https://registry.example.test".into()),
+        };
+        let name = module("owner/pkg");
+        let ver = version("1.0.0");
+
+        assert!(state.cached_release(&name, &ver).unwrap().is_none());
+        assert!(state.cache.latest(&name).unwrap().is_none());
     }
 }
