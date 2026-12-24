@@ -113,6 +113,91 @@ fn data_metadata_locks_and_flush_share_the_captured_rights() {
     }
 }
 
+#[test]
+fn denied_requests_leave_the_file_and_write_buffer_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input"), b"keep").unwrap();
+    std::fs::write(dir.path().join("output"), b"").unwrap();
+    let fs = filesystem(dir.path(), "[fs]\nread = ['input']\nwrite = ['output']");
+    let mut reader = Some(open(&fs, None, "input", 0).unwrap());
+    let mut writer = Some(open(&fs, None, "output", 1).unwrap());
+    let mut data = b"edit".to_vec();
+
+    // A rejected data operation must leave the same grant available for the lock check.
+    for error in [
+        WriteRequest::prepare(&fs, &mut reader, &mut data, 0).unwrap_err(),
+        ReadRequest::prepare(&fs, &mut writer, 4, 0).unwrap_err(),
+        FlockRequest::prepare(&fs, &mut reader, true).unwrap_err(),
+        FlockRequest::prepare(&fs, &mut writer, false).unwrap_err(),
+    ] {
+        assert_eq!(error, AsyncHostError::PermissionDenied);
+    }
+    assert!(reader.is_some() && writer.is_some());
+    assert_eq!(data, b"edit");
+}
+
+#[test]
+fn preparing_a_write_transfers_the_open_file_once_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    std::fs::write(&path, b"keep").unwrap();
+    let fs = filesystem(dir.path(), "[fs]\nwrite = ['file']");
+    let file = open(&fs, None, "file", 1).unwrap();
+    let retained = Arc::downgrade(&file);
+    let mut file = Some(file);
+    let mut data = b"edit".to_vec();
+    let original = data.as_ptr();
+
+    let request = WriteRequest::prepare(&fs, &mut file, &mut data, -1).unwrap();
+    assert!(matches!(
+        WriteRequest::prepare(&fs, &mut file, &mut data, -1),
+        Err(AsyncHostError::Badf)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+    assert_eq!(request.position, None);
+    assert_eq!(request.data, b"edit");
+    assert_eq!(request.data.as_ptr(), original);
+    assert!(data.is_empty());
+    assert!(retained.upgrade().is_some());
+    drop(request);
+    assert!(retained.upgrade().is_none());
+}
+
+#[test]
+fn a_positioned_read_publishes_only_the_bytes_read_and_releases_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file"), b"abcd").unwrap();
+    let fs = filesystem(dir.path(), "[fs]\nread = ['file']");
+    let file = open(&fs, None, "file", 0).unwrap();
+    let retained = Arc::downgrade(&file);
+    let mut job = Job::read(file, 4, 2);
+
+    assert_eq!(job.run(&fs), Ok(2));
+    assert!(retained.upgrade().is_none());
+    let mut guest = *b"----";
+    job.copy_read_result(0, &mut guest, 0, 0, 4).unwrap();
+    assert_eq!(&guest, b"cd--");
+}
+
+#[test]
+fn preparing_a_lock_leaves_acquisition_to_the_runner() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file"), b"").unwrap();
+    let fs = filesystem(dir.path(), "[fs]\nread = ['file']\nwrite = ['file']");
+    let mut file = Some(open(&fs, None, "file", 2).unwrap());
+    let other = open(&fs, None, "file", 2).unwrap();
+    let request = FlockRequest::prepare(&fs, &mut file, true).unwrap();
+    assert!(file.is_none());
+
+    // A separate open can still take the lock until execution starts.
+    fs.try_lock_resource(&other, true).unwrap();
+    fs.unlock_resource(&other).unwrap();
+    assert_eq!(runner::run_flock_job(&request), Ok(0));
+    let error = fs.try_lock_resource(&other, false).unwrap_err();
+    assert!(crate::filesystem::errno_is_lock_violation(error.errno()));
+    fs.unlock_resource(&request.file).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn replacing_the_opening_name_cannot_revoke_or_expand_a_grant() {
