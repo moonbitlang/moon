@@ -98,57 +98,7 @@ impl ManifestSources {
     }
 }
 
-/// A manifest field validation error with the declarations involved in the check.
-#[derive(Debug, Clone, thiserror::Error)]
-pub struct ManifestFieldError {
-    pub error_code: u32,
-    pub message: String,
-    pub path: PathBuf,
-    pub source_text: Option<Arc<SourceText>>,
-    /// The primary key or value followed by related source locations, when available.
-    pub declarations: Vec<(ManifestFieldLabel, crate::source::Span)>,
-}
-
-#[derive(Debug, Clone)]
-pub enum ManifestFieldLabel {
-    Syntax,
-    Key(String),
-    Value(String),
-    ImportPath(String),
-    ImportAlias(String),
-    DefaultImportAlias(String),
-    FirstOverride,
-    ConflictingOverride,
-}
-
-impl ManifestFieldLabel {
-    pub fn name(&self) -> &str {
-        match self {
-            Self::Syntax => "syntax",
-            Self::FirstOverride | Self::ConflictingOverride => "overrides",
-            Self::Key(name)
-            | Self::Value(name)
-            | Self::ImportPath(name)
-            | Self::ImportAlias(name)
-            | Self::DefaultImportAlias(name) => name,
-        }
-    }
-}
-
-impl fmt::Display for ManifestFieldLabel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Syntax => f.write_str("here"),
-            Self::Key(name) => write!(f, "`{name}` declared here"),
-            Self::Value(name) => write!(f, "value of `{name}`"),
-            Self::ImportPath(_) => f.write_str("package referenced here"),
-            Self::ImportAlias(name) => write!(f, "declares alias `@{name}`"),
-            Self::DefaultImportAlias(name) => write!(f, "defaults to `@{name}`"),
-            Self::FirstOverride => f.write_str("first override here"),
-            Self::ConflictingOverride => f.write_str("conflicting override here"),
-        }
-    }
-}
+pub use crate::diagnostic::{ManifestFieldError, ManifestFieldLabel};
 
 // Repeated declarations have a span per item. An option array has one for the whole value.
 fn declaration_at<'a>(
@@ -179,43 +129,6 @@ impl crate::module::DuplicateRule {
                 )
             })
             .into()
-    }
-}
-
-impl ManifestFieldError {
-    /// Discovery and planning add context before a command receives the error.
-    pub fn in_chain(error: &anyhow::Error) -> Option<&Self> {
-        error.chain().find_map(|cause| cause.downcast_ref())
-    }
-
-    /// Resolve labels only when their original input is available.
-    pub fn locations(&self) -> impl Iterator<Item = (&ManifestFieldLabel, crate::source::Loc)> {
-        self.declarations
-            .iter()
-            .filter_map(|(label, span)| Some((label, self.source_text.as_ref()?.loc(span))))
-    }
-}
-
-impl fmt::Display for ManifestFieldError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "[E{:04}] {} in {}.",
-            self.error_code,
-            self.message,
-            self.path.display(),
-        )?;
-        for (key, loc) in self.locations() {
-            write!(
-                f,
-                "\n  `{}` at {}:{}:{}",
-                key.name(),
-                self.path.display(),
-                loc.start.line,
-                loc.start.column,
-            )?;
-        }
-        Ok(())
     }
 }
 
@@ -407,12 +320,6 @@ pub fn read_module_from_dsl(path: &Path) -> anyhow::Result<MoonMod> {
     read_module_dsl_file(path, path, &mut Vec::new())
 }
 
-pub(crate) fn decode_warnings(value: Value, source: &str) -> anyhow::Result<Option<String>> {
-    let warnings = String::deserialize(value)
-        .with_context(|| format!("`warnings` in {source} must be a string"))?;
-    Ok((!warnings.is_empty()).then_some(warnings))
-}
-
 fn read_module_dsl_file(
     path: &Path,
     display_path: &Path,
@@ -467,7 +374,7 @@ fn decode_module_dsl(
     let expected_strings =
         |name: &str| invalid(name, format!("`{name}` must be an array of strings"));
     if let Some(value) = map.remove("warnings")
-        && let Some(warnings) = decode_warnings(value, "moon.mod")?
+        && let Some(warnings) = crate::moon_pkg::decode_warnings(value, "moon.mod")?
     {
         map.insert("warnings".into(), Value::String(warnings));
     }
