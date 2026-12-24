@@ -16,8 +16,8 @@ async Resource and Job lifetimes with the Thread Pool and Completion delivery.
 
 The V8-specific JS memory plumbing, initial import-module name, and Deferred
 section below record the initial implementation plan. Use the
-[Moonrun developer index](../../crates/moonrun/docs/dev/README.md) for current
-adapter behavior and the [architecture guide](../../crates/moonrun/docs/dev/design/runtime-architecture.md)
+[Moonrun adapter reference](../../crates/moonrun/docs/dev/wasm-adapters.md) for
+current adapter behavior and the [design map](../../crates/moonrun/docs/dev/design/README.md)
 for the decision relationships and implementation constraints.
 
 ## Decisions

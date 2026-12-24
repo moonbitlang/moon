@@ -74,8 +74,7 @@ early V8-specific module allocation. It does not replace the native-shaped
 Worker/Job contract, acquired Resource ownership, or the established ABI and
 Guest Memory decisions.
 
-The [architecture guide](../dev/design/runtime-architecture.md) specifies these
-constraints, their code owners, current gaps, review obligations, and
-[relationship to earlier decisions](../dev/design/runtime-architecture.md#relationship-to-earlier-decisions).
+The [design map](../dev/design/README.md) links these constraints to their
+owners, review obligations and [earlier decisions](../dev/design/README.md#decision-index).
 The [tracker](../dev/architecture-tracking.md) owns implementation order rather
 than redefining the design.

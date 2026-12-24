@@ -2,23 +2,10 @@
 
 Open work for Moonrun and its execution handoff with Moon/moonx. Build-system
 work belongs in the [MoonBuild guide](../../../../docs/dev/README.md).
-Contracts live in the [runtime architecture](design/runtime-architecture.md)
-and [authority design](design/authority-closure.md), under
+The [design map](design/README.md) links to the contracts under
 [ADR 0012](../adr/0012-preserve-embeddability-and-runtime-owned-host-semantics.md).
-Remove completed items; Git retains their history.
-
-## Principles
-
-- Consolidate behavior with its semantic owner. Resolve each decision once;
-  remove repeated inputs and parallel representations.
-- Narrow internal interfaces while supporting real library consumers through
-  explicit inputs and results. File moves and line counts alone are not goals.
-- Keep native mechanisms separate from Runtime state, authorization, guest ABI,
-  and scheduling. Make ownership through cancellation and teardown explicit.
-- Preserve guest ABI and upstream behavior during cleanup. Treat capability or
-  authority changes as separate design work, and retain upstream provenance.
-- Prefer existing modules. Split a crate only for concrete isolation, reuse, or
-  validation benefits.
+Remove completed items. Use the [boundary review](design/runtime-architecture.md#reviewing-a-boundary)
+when deciding where an implementation belongs.
 
 ## Execution work
 
@@ -28,11 +15,11 @@ Remove completed items; Git retains their history.
   shared CLI grammar; load Wasm directly without a preparation helper.
 - [ ] **Helper cancellation:** own and cancel build helpers and compiler
   descendants as one scope, reap them, and prevent cancelled artifact admission.
-  Currently preparation waits for helper exit. Moon/n2 cooperative cancellation
-  is a separate protocol.
+  Evaluate Unix process groups and Windows Jobs. Cooperative Moon/n2
+  cancellation is a separate protocol.
 
-Contracts: [execution ownership](design/runtime-architecture.md#library-contract-and-execution-ownership)
-and [artifact preparation](design/runtime-architecture.md#artifact-preparation-and-command-selection).
+See [execution ownership](design/execution-architecture.md#library-contract-and-execution-ownership)
+and [artifact preparation](design/execution-architecture.md#artifact-preparation-and-command-selection).
 
 ## Authority work
 
@@ -66,7 +53,7 @@ or outside mediation. See [resource delegation](design/authority-closure.md#reso
 - [ ] **Blocking operations:** identify synchronous calls that prevent teardown
   and give each a cancellation or explicit blocking contract.
 
-Contract: [embedding](design/runtime-architecture.md#virtualization-and-inheritance).
+See [process-wide dependencies](design/execution-architecture.md#process-wide-dependencies).
 
 ## Executable lookup
 
@@ -79,7 +66,7 @@ Contract: [embedding](design/runtime-architecture.md#virtualization-and-inherita
 - [ ] **Stable identity:** define the guarantee between authorization, selection,
   and launch under concurrent path replacement.
 
-Contract: [lookup](design/runtime-architecture.md#virtualization-and-inheritance).
+See [executable lookup](design/runtime-semantics.md#choosing-executable-lookup).
 
 ## Sequencing and deferred questions
 
@@ -87,5 +74,8 @@ Diagnostics and Unix signal coordination are independent.
 Windows Job ownership, native supervision, helper cancellation,
 and their grants share a child-lifecycle design but should ship separately.
 
-Moonx executable packaging and artifact/policy handoff remain separate design
-questions. No crate split or executable-dispatch change is scheduled here.
+The [portable core](design/runtime-architecture.md#ideal-architecture) is under
+[discussion](https://github.com/moonbitlang/moon/issues/2827). Its component
+interface and crate layout remain open. Moon owns [moonx packaging](../../../../docs/dev/reference/moonx.md#distribution)
+and [artifact publication](../../../../docs/dev/design/moon-run-process-lifecycle.md#supervised-artifact-delivery).
+No crate split or executable dispatch change is scheduled here.

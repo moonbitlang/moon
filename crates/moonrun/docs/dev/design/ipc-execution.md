@@ -1,39 +1,37 @@
 # IPC execution sessions
 
-## Scope
+A native descendant can delegate a Wasm invocation to the existing
+[Engine](execution-architecture.md#one-table-many-relationships). The client
+keeps a real OS PID and waits for the result. The execution host runs the
+Wasm on another thread. Discovery lasts for the owning Run.
 
-The supported scope is one execution session within the initiating moonrun's
-native process tree. Descendants discover it only through inherited routing
-metadata. There is no user-wide registry, cross-terminal discovery, automatic
-background-host startup, or host that remains available after the owning Run
-ends. A persistent daemon is outside the current plan, not an implied next stage.
+## Session discovery
 
-The logical delegation tree follows Run ownership. OS parentage follows the
-process actually performing spawn: a native child launched by delegated Wasm
-is a child of the execution host, not of the waiting moonrun client. All normal
-participants remain under the initiating host, but the two trees are not
-identical. Nor does scoped discovery prove ancestry: an endpoint is a capability,
-and arbitrary same-user native code can copy it. The implementation does not
-claim an OS ancestry sandbox or native-child-tree supervision.
+```mermaid
+sequenceDiagram
+    participant R as Host running parent.wasm
+    participant S as Native shell
+    participant C as moonrun client
+    participant E as Same host Engine
+    R->>S: Spawn with MOONRUN_IPC_ENDPOINT
+    S->>C: Invoke moonrun child.wasm
+    C->>E: Send invocation and streams
+    E->>E: Run child.wasm with a new endpoint
+    E-->>C: Reply after teardown
+    C-->>S: Return outcome
+```
 
-## Usable path
+Enable IPC with `moonrun --daemon parent.wasm`, `process.ipc = true` or
+`RunOptions::with_ipc(true)`. [`moonx --daemon`](../../../../../docs/dev/reference/moonx.md#command-line)
+also selects IPC for scripts and registry packages. The embedded frontend sets
+the option before preparation. An inherited endpoint takes precedence over
+starting another host. See [execution configuration](runtime-semantics.md#execution-configuration)
+for conflicts with virtual identities. IPC requires V8 and supports Linux,
+macOS and Windows.
 
-For a script or registry package, `moonx --daemon script.mbtx` or
-`moonx --daemon user/module/package` enables a session for that execution.
-The name does not imply a persistent daemon. This explicit execution option
-takes precedence over the policy file's `process.ipc` setting, but grants no
-permissions; selected and inherited policies still apply. Moon forwards it
-through the public `moonrun --daemon` option. An embedding Engine parses the
-same frontend option before artifact preparation and selects `RunOptions::with_ipc(true)`
-itself. An inherited endpoint is reused instead of starting an independent host.
-
-For an existing Wasm file, use `moonrun --daemon program.wasm` directly. This
-option shares moonrun's canonical library-owned CLI grammar with future internal
-frontends. It conflicts with `--virtual-process`; the effective combination is
-also rejected when selected through policy or inherited IPC discovery. Parsing
-does not read policy files, connect to IPC, or initialize an Engine.
-
-Enable a session in the existing policy file, then invoke the normal CLI:
+For example, `moonrun --policy session.toml parent.wasm` can use the following
+configuration. It permits all native launches. Use `process.allow` for a
+narrower set.
 
 ```toml
 [env]
@@ -45,188 +43,117 @@ ipc = true
 spawn = true
 ```
 
-```sh
-moonrun --policy session.toml parent.wasm
-```
-
-This example permits all native child launches; production configurations can
-use `process.allow` and narrower filesystem/network rules as usual. IPC does
-not grant permission. `process.ipc` defaults to false, independently of the
-`process.virtualize` choice. The MVP supports Linux, macOS and Windows with V8 and native process
-routing (`virtualize=false`). Unsupported combinations fail explicitly.
-
-When parent.wasm launches an ordinary native program such as a shell, that
-program inherits `MOONRUN_IPC_ENDPOINT`. If it later invokes the ordinary
-`moonrun child.wasm ...`, the client connects before constructing an Engine or
-initializing V8. The same host Engine executes the child on a separate thread.
-The client retains a real OS PID and returns the execution outcome to its parent.
-No wrapper executable or manual socket setup is required. Without an inherited
-endpoint or IPC enabled in configuration, the existing local path is unchanged.
-`--help` and `--version` still run locally. A stale inherited endpoint is an error;
-there is no automatic local retry after an IPC request might have executed.
-
-The Rust embedding interface selects the same behavior through
-`RunOptions::with_ipc(true)`. Known moonx/moonrun interception can independently
-use the same Engine; transport placement is not a guest PID policy.
+The client connects before Engine construction or V8 initialization. Help
+and version responses stay local. Without discovery or explicit IPC selection,
+Moonrun executes locally. A stale endpoint is an error. Never retry a
+delegation locally because it may already have executed.
 
 ## Ownership and authority
 
-Each Runtime owns an `IpcServer` after resolving its effective policy. The
-platform transport owns its endpoint resources: a private socket directory on
-Unix, and named-pipe handles on Windows. HostProcess adds that endpoint to native child environments,
-including explicitly supplied child environments; it is reserved routing
-metadata, not an ordinary user environment default. It never changes the
-process-global environment. Clients remove the metadata from the supplied guest
-Env, and their new Runtime gives subsequent descendants its own endpoint.
+Each IPC Runtime owns an [IpcServer](../../../src/ipc/server.rs). Host Process
+adds its endpoint to native child environments, even explicitly supplied ones.
+It leaves the process-global environment unchanged. The client strips this
+reserved metadata from guest Env. Each delegated Runtime gives its own
+descendants a fresh endpoint.
 
-The endpoint is a local execution capability. On Unix, directory permissions restrict access to the host user. On Windows,
-a local-only named pipe has an explicit DACL granting the host user access. The
-random endpoint name is passed to descendants. The listener
-binds the owning Run's immutable permission ceiling. Client-side selected policy
-and inherited transfer add restrictions by intersection. A client cannot replace
-the host ceiling by omitting a transfer or sending a more permissive one. A
-nested Run receives a new endpoint bound to its narrowed authority, not its
-ancestor's endpoint. Native children still have the host user's native authority,
-as already documented for process spawning; IPC is not an OS sandbox against
-arbitrary native code running as that user.
+| Boundary | What crosses it |
+| --- | --- |
+| Discovery | Unix uses a private socket directory and Windows a local-only named pipe with a host-user DACL. The endpoint is a capability. Other same-user native code can copy it. |
+| Authority | The listener binds the owner's immutable ceiling. [Intersect](authority-closure.md#policy-composition) it with inherited and client-selected restrictions. Omitting a transfer cannot remove the ceiling. Each nested endpoint binds the narrowed result. |
+| Invocation | The client resolves policy paths and provisions Env once. It sends the program, arguments, test selection, diagnostics, cwd and Env explicitly. An explicit V8 stack size must match the host. |
+| Streams | Transfer files and pipes as owned descriptors with their status flags. Shared Windows console streams bind to the corresponding host stream. |
+| Process identity | Guest `getpid` reports the execution host. A native child launched by delegated Wasm is an OS child of that host. The shell above sees the waiting client's PID. |
 
-The client provisions its selected policy environment and resolves policy paths
-before transmission. The host does not replay the parent's Env provisioning.
-Program, cwd, environment, arguments, test-driver arguments and diagnostic
-options are explicit. Stdio is bound per stream: files and pipes are transferred as owned descriptors,
-preserving their identity and status flags; ordinary shared Windows console
-streams use the corresponding host standard stream. IPC-enabled roots and
-delegated Runs have owned cwd/env, independently of `process.virtualize`.
-Every guest operation that depends on them uses its Runtime's state, including
-relative filesystem access and subsequent native spawning. HostProcess searches
-the calling Runtime's PATH and resolves cwd according to the platform's spawn
-semantics; neither the host's PATH/cwd nor an explicitly supplied child Env
-replaces those lookup inputs. Guest Env mutations affect later spawn preparation
-in that Run without changing the host or other Runs. Prepared spawns retain
-their captured lookup inputs.
-Guest `getpid` reports the execution host; native children are OS children of
-that host, even though the IPC client's PID remains visible to its own parent.
-An explicitly requested stack size must match the host Engine configuration;
-V8 stack flags are process-wide. Omitted stack size uses the host configuration.
+Roots and delegates use Owned Env and Fixed cwd. Later spawns follow the same
+[Runtime lookup rules](runtime-semantics.md#choosing-executable-lookup).
+OS parentage and logical delegation can differ. The endpoint establishes
+neither OS ancestry nor confinement of native children. Discovery has no
+user-wide registry, persistent daemon or automatic background host.
 
 ## Signals, completion and teardown
 
-On Unix the client forwards SIGINT, SIGTERM and SIGHUP to its Run; on Windows it
-forwards CTRL_C and CTRL_BREAK console events. The host first tries
-the existing cooperative signal channel; if the guest does not accept the
-signal, it requests forced Run termination. The CLI presents a signalled outcome
-using native signal termination after the final reply. Dropping or killing the
-client closes its socket and requests Exit(1) for that Run. Completion is only
-reported after its Runtime teardown. A lost reply or host crash leaves the
-outcome unknown; no execution retry occurs.
+| Event | Scope and result |
+| --- | --- |
+| Client receives SIGINT, SIGTERM, SIGHUP or Windows CTRL_C / CTRL_BREAK | Forward to the associated Run. Try cooperative handling first and request forced termination if unhandled. Apply a signalled outcome after the final reply. |
+| Client disconnects or is killed | Closing the socket requests `Exit(1)` for that Run. |
+| Host CLI receives one of the signals above | Close Engine admission and request termination of every member, including a cooperative root. Repeated signals preserve the first reason and still drain the session. |
+| Owning Runtime tears down | Close listener admission, shut down both halves of connections and join delegated executions before releasing the endpoint. This closes nested sessions recursively. |
+| Reply is lost or host crashes | The outcome is unknown. Never retry execution. |
 
-Runtime teardown closes listener admission, shuts down both halves of client
-connections (including blocked reply writes), and joins every delegated execution
-before releasing the endpoint resources. Final replies additionally have a total
-two-second write deadline, including partial writes, so a non-reading peer cannot
-retain a worker after execution. Clients still waiting during owner shutdown
-can observe a lost connection and an unknown outcome.
-This recursively closes descendant sessions. A private wake socket on Unix or
-cancellation event on Windows wakes admission even if the public backlog is full. Each listener bounds active
-connections to 128 and applies a 30-second inactivity timeout to handshake reads;
-this is not an absolute deadline for a continuously transmitting peer. Finished threads are
-reaped during the owner's lifetime. An IPC host CLI treats SIGINT/SIGTERM/SIGHUP
-(or Windows CTRL_C/CTRL_BREAK) as session shutdown: it closes Engine execution
-admission and requests termination of every registered Run, including a root
-that accepts cooperative signals. Repeated signals cannot bypass cleanup or
-replace its first exit reason. Client signals still control only their associated
-Run. These routes may race when the OS signals a whole foreground process group;
-IPC does not broadcast an extra guest signal or promise guest cleanup handlers
-will finish.
+[`ClientRunControl`](../../../src/ipc/mod.rs) reports sending a request.
+Only the final reply confirms completion after teardown. Process-group
+signals can reach host and client concurrently. IPC adds no extra broadcast
+and cannot guarantee completion of guest cleanup handlers.
 
-`CliSession` selects an explicit `HostSignalPolicy`; enabling IPC in a library
-does not select that CLI policy. `ClientRunControl` only sends remote requests,
-which the host translates to the existing signal and termination channels.
-Its successful send does not acknowledge host acceptance or Run completion.
+`CliSession` selects the host signal policy. Embedders choose their own,
+using [per-member termination or Engine shutdown](execution-architecture.md#termination-and-shutdown).
+IPC teardown covers delegated Wasm. Native-child tree supervision remains
+[separate work](https://github.com/moonbitlang/moon/issues/2425).
+Synchronous host I/O can delay cancellation. SIGKILL, `TerminateProcess` and
+Windows console close, logoff or shutdown can prevent graceful cleanup.
 
-IPC-enabled caller-thread Runs register in the existing Engine process table
-for host control and remove themselves after teardown. This registration does
-not virtualize guest PIDs or native child spawning. Embedding hosts install their
-own OS signal policy and may use per-Run control or Engine::request_shutdown;
-ordinary native caller-thread Runs without IPC remain outside this table.
+### Transport limits
 
-Forced host termination (Unix SIGKILL or Windows TerminateProcess) cannot perform
-graceful cleanup; clients observe connection loss. Windows console close, logoff
-and shutdown events retain native process termination behavior: returning from
-those handlers does not permit asynchronous draining, unlike CTRL_C/CTRL_BREAK.
-
-IPC sessions do not terminate arbitrary native process trees. Their ownership
-covers delegated Wasm Runs; native-child supervision remains separate (#2425).
-Synchronous host I/O can still delay cancellation and teardown. This is the
-existing runtime limitation, not a completion acknowledgement.
+| Resource | Limit and behavior |
+| --- | --- |
+| Connections | 128 active per listener. A private Unix wake socket or Windows cancellation event wakes admission even with a full backlog. Finished threads are reaped during the owner's lifetime. |
+| Handshake | 30 seconds of read inactivity. A peer sending continuously can take longer. |
+| [Wire frames](../../../src/ipc/wire.rs) | 1 MiB before allocation. Invalid framing, versions or descriptor counts fail before execution. Invalid controls cancel the associated Run. |
+| Final reply | Two seconds total, including partial writes. Owner shutdown can interrupt a blocked reply. |
 
 ## Terminals and platform details
 
-On Unix, normal terminal input/output works when both the client and execution host are
-in that terminal's foreground process group. Both ends check this before binding
-terminal descriptors. This covers the ordinary inherited foreground group and
-is tested with a real pseudo-terminal. IPC does not move terminal foreground
-ownership; background-job and separate-process-group terminal transfers fail
-explicitly. Files and pipes do not have that restriction.
+### Unix terminals
 
-On Windows, overlapped named-pipe I/O uses private cancellation events. Shutdown
-wakes pending reads/writes and waits for cancellation to complete before releasing
-buffers or handles. A client disappearing during admission only rejects that
-connection. The server obtains the peer PID from the pipe, pins its process handle,
-and duplicates file/pipe stdio into non-inheritable owned handles. The client keeps
-its originals alive until acknowledgement; foreign numeric handles are never
-adopted as local owners. Pending handshakes and final replies have the same bounds
-as Unix. No new runtime or IPC dependency is needed beyond existing windows-sys.
+Both peers must be in the terminal's foreground process group. Check this
+before binding terminal descriptors. Reject background jobs and transfers
+across process groups. Files and pipes have no foreground restriction. CLI
+tests use a real pseudo-terminal.
 
-Windows console handles cannot be duplicated across processes. The MVP supports
-ordinary inherited console streams: the server verifies shared console membership
-and that its corresponding standard stream is still a console. That stream then
-uses existing host stdio, including Rust's synchronous Unicode handling and the
-existing async console Jobs. Each redirected stream keeps its transferred file
-or pipe, so stdout redirection can coexist with shared console stdin/stderr.
-No console is opened or attached, and no new encoding adapter or forwarding pump
-is introduced. Console code pages and process-global standard handles are unchanged.
+### Unix descriptor inheritance
 
-A different console, or a client console whose corresponding host stream is
-redirected, is rejected before execution. Custom screen buffers and console
-rebinding are outside this inheritance contract; shared-console membership does
-not establish arbitrary screen-buffer identity. Embedding hosts must keep their
-shared standard streams stable during execution. Unix terminal foreground-group
-restrictions above remain unchanged.
+Linux receives descriptors atomically with `CLOEXEC`. Darwin requires a later
+`fcntl`. A concurrent native spawn can retain another Run's pipe ends in that
+window. Closing it requires coordination with all native process creation.
 
-Linux receives descriptors atomically with CLOEXEC. Darwin requires a later
-fcntl, leaving a receive-to-fcntl inheritance window during concurrent native
-spawn. A spawn can retain another Run's pipe ends; strict inheritance isolation
-requires coordination with all native process creation. The adapter does not
-claim that guarantee. It receives up to 512 descriptors before validating the
-required count of three, covering the Linux and XNU kernel limits and avoiding
-Darwin's truncated-ancillary descriptor leak. rustix 1.1.6 additionally contains
-the upstream bounds-checking fix for truncated control headers. The larger
-receive buffer remains necessary for the kernel behavior.
+Receive up to 512 descriptors before validating the required count of three.
+This covers Linux and XNU kernel limits and avoids a Darwin leak when ancillary
+data is truncated. The rustix 1.1.6 fix bounds truncated control headers.
+The kernel behavior still requires the larger receive buffer.
+
+### Windows handles and consoles
+
+Overlapped named-pipe I/O uses private cancellation events. Shutdown wakes
+pending operations and waits for cancellation before releasing buffers or
+handles. Disconnect during admission rejects only that connection.
+
+The server gets the peer PID from the pipe, pins the process handle and
+duplicates file and pipe streams into owned, non-inheritable handles.
+The client retains its originals until acknowledgement. Never adopt a
+foreign numeric handle as a local owner.
+
+Console handles cannot be duplicated across processes. Verify shared console
+membership and that the corresponding host stream still names a console.
+Reject mismatches before execution. Each redirected stream keeps its
+transferred file or pipe. Shared streams use existing host stdio, including
+Rust's synchronous Unicode handling and async console Jobs. This leaves
+code pages, console attachment and process-global handles unchanged.
+Embedders must keep these streams stable. Custom screen buffers and console
+rebinding are outside the contract.
 
 ## Implementation and validation
 
-The private wire module owns bounded, versioned framing; platform transports own
-connection admission, resource transfer and cancellable I/O. Frames
-are limited to 1 MiB before receiver allocation. Invalid framing, versions,
-initial descriptor counts fail before starting a Run. Invalid controls cancel
-that connection's Run. Neither case retries execution.
-The server module owns discovery, admission and the Run's immutable ceiling;
-`serve` binds one invocation to the existing Engine and termination/signal
-channels. Client state is decoded once. Process policy authorization stays in
-HostProcess, and actual execution stays in Engine.
+[`serve`](../../../src/ipc/mod.rs) binds each decoded invocation to the
+existing Engine and signal channels. [Unix](../../../src/ipc/unix.rs) and
+[Windows](../../../src/ipc/windows.rs) transports own connection admission,
+resource transfer and cancellable I/O.
 
-CLI integration tests invoke the real moonrun through a native shell and check
-host/client PID separation, cwd/env/arguments, exit codes, nested permission
-ceilings, client SIGTERM/SIGKILL, host shutdown and endpoint cleanup, foreground
-terminal input/output, disabled IPC and stale discovery. Windows CLI tests use cmd.exe and exercise nested policy restrictions, client
-CTRL_BREAK and forced death, and disabled discovery. Windows transport tests cover
-early disconnects, pending-I/O cancellation, unread replies, active Run teardown,
-owned handle transfer, non-UTF-8 paths and mixed console/file bindings under legacy
-code pages. Host CLI shutdown tests include PID and process-group signals, repeated
-signals, and a root whose cooperative cancellation handler never completes. Lower-level Unix tests cover concurrent cancellation, pipe stdio, malformed
-input and resource cleanup.
+- [CLI tests](../../../tests/ipc_cli.rs) cover nested execution, PID separation,
+  arguments and state, permissions, shutdown, stale discovery and terminals.
+- [Unix integration](../../../tests/ipc.rs) and [transport tests](../../../src/ipc/tests.rs)
+  cover concurrent cancellation, pipe stdio, malformed input and resource cleanup.
+- [Windows integration](../../../tests/ipc_windows.rs) and [transport tests](../../../src/ipc/windows_tests.rs)
+  cover forced death, disconnects, cancellation, reply deadlines, owned
+  handles, non-UTF-8 paths and mixed console/file bindings.
 
-Virtual-session integration and general terminal job control remain separate
-work. Persistent daemons and cross-process-tree host sharing are outside the
-current scope. This MVP is a session served by its existing execution host.
+Virtual sessions and general terminal job control remain open.

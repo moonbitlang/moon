@@ -9,17 +9,14 @@ from the Mooncakes registry without installing it into the user's binary
 directory. Other local paths, Git URLs, and wildcard package selectors are out
 of scope.
 
-`moonx` is another entrance to the `moon` executable, not a separately compiled
-binary. The process selects the `moonx` command-line parser when its invoked
-executable name is `moonx` or `moonx.exe`.
+The `moon` executable selects the `moonx` parser when invoked as `moonx` or
+`moonx.exe`.
 
 ## Command line
 
 ```text
 moonx [OPTIONS] <MBTX|PACKAGE> [PROGRAM_ARGS]...
 ```
-
-The supported options are:
 
 ```text
 --experimental-policy <PATH>
@@ -34,77 +31,47 @@ hyphen-prefixed values, is forwarded to the executed program. An explicit `--`
 separator is accepted but is not required. `moonx` options therefore precede
 the input.
 
-The child process inherits the caller's working directory, environment,
-standard streams, and signal behavior. `moonx` returns the child's exit code.
+For ordinary execution the child inherits the caller's working directory,
+environment, standard streams and signal behavior. `moonx` returns the
+child's exit code.
 
-`--daemon` enables a session IPC execution host for this invocation, for both
-standalone scripts and registry packages. Native descendants that invoke moonrun
-reuse that host; if a session is already inherited, the invocation joins it.
-The session ends with its owning Run: no persistent or detached daemon starts.
-The flag overrides `process.ipc = false` as an execution setting, without changing
-selected or inherited permissions. It requires V8 and `process.virtualize = false`.
-The same selection applies to `Engine::run_moon` artifact handoff. Options after
-the input remain program arguments, so `moonx script.mbtx --daemon` does not
-enable a session. See [IPC sessions](../../../crates/moonrun/docs/dev/design/ipc-execution.md).
-
-The selected policy's `process.virtualize = true` enables Moonrun's experimental
-virtual supervision for the resolved Wasm and recursive moonx children. Guest
-spawn currently accepts only moonx; other commands remain unsupported.
-Virtualization defaults to false. The existing `process.spawn` / `process.allow`
-rules authorize guest launches in either mode, including internal moonx. For a
-moonx-only tree, use `virtualize = true` and `allow = [{ program = "moonx" }]`.
-Acquisition and building stay in Moon. See
-[moonrun](../../../crates/moonrun/README.md#experimental-virtual-process-tree).
+For both scripts and registry packages, `moonx --daemon <input>` forwards
+`--daemon` to `moonrun` to start or join an [IPC session](../../../crates/moonrun/docs/dev/design/ipc-execution.md).
+The session ends with its owning Run. In `moonx script.mbtx --daemon` the flag
+is a program argument. The [execution settings](../../../crates/moonrun/docs/dev/design/runtime-semantics.md#execution-configuration)
+describe how flags interact with a policy.
 
 By default, `moonx` emits no informational output of its own. With `--verbose`,
 registry or script dependency acquisition, build progress, and execution
 details are written to stderr. Stdout remains reserved for the executed
 program, whose standard streams are inherited unchanged.
 
-When a policy-bearing `moonrun` directly spawns `moonx`, the host publishes the
-canonical policy representation through an inherited OS handle and replaces a
-reserved environment entry with the handle's process-local identifier. At
-process entry, `moonx` takes ownership of the handle, removes the entry from its
-ambient environment before registry or script dependency work, and makes the
-handle inheritable again only for the final `moonrun` command. That `moonrun`
-reads and closes the handle before constructing the Run environment. Detached
-`moonx` processes therefore do not depend on the parent Run's lifetime, while
-registry and build subprocesses and processes spawned by the resolved program
-receive neither the marker nor the handle. No pathname crosses the process
-boundary: Unix removes the temporary name before spawning, while Windows keeps
-the delete-on-close file exclusively open. The guest therefore has no
-filesystem name it can replace or modify.
+## Policy selection and relay
 
-Policy publication and handle setup run as part of the direct `moonx` spawn
-job. If either fails, the job reports the corresponding OS error and no child
-process is created or registered.
+`--experimental-policy <path>` selects the policy for the resolved Wasm.
+It takes precedence over a script's embedded policy. A missing or invalid
+selected policy fails execution. [Inherited restrictions](../../../crates/moonrun/docs/dev/design/authority-closure.md#policy-composition)
+continue to apply. See [virtual process execution](../../../crates/moonrun/README.md#experimental-virtual-process-tree)
+for recursive `moonx` launches.
 
-An inherited policy and the selected child policy both constrain filesystem,
-network, and process operations. An explicit `--experimental-policy` adds
-restrictions; the child may not replace or widen the inherited policy. This
-applies to registry packages and standalone `.mbtx` files. Missing or invalid
-selected policies fail execution.
+When a policy-bearing Moonrun directly launches `moonx` as a native program,
+[`moonx`](../../../crates/moon/src/cli/moonx.rs) takes the inherited policy
+handle and removes its reserved environment entry before doing registry or
+build work. It [relays the handle](../../../crates/moon/src/cli/process.rs)
+only to the final `moonrun` process. This keeps acquisition and build
+subprocesses outside the [policy transfer](../../../crates/moonrun/docs/dev/design/authority-closure.md#native-moonx-transfer).
 
-For host-supervised execution, the private prefix
-`--moonrun-artifact-handoff <directory>` selects artifact delivery instead of
-launching moonrun. Registry acquisition and standalone builds keep their normal
-caches. Handoff carries only Wasm: the helper copies the module and optional
-source map/policy, then returns arguments and cwd in a manifest. An explicit
-supervisor policy file selects the child policy; inherited restrictions also apply.
-See [artifact delivery](../design/moon-run-process-lifecycle.md#supervised-artifact-delivery).
+## Supervised execution
 
-Moon and Moonrun share the moonx grammar in `moonutil::cli_support`. Moonrun
-classifies the invocation before artifact preparation. Help/version and parse
-errors complete inside the Engine using this embedded frontend, with plain-text
-output on the bound stdout/stderr and Clap's exit status. No helper or handoff
-directory is created for those responses. Guest spawn still resolves and
-authorizes its executable before admission; direct embedding calls need no
-helper executable to produce a frontend response.
+Moon and [Moonrun's embedded frontend](../../../crates/moonrun/docs/dev/design/execution-architecture.md#artifact-preparation-and-command-selection)
+share the `moonutil::cli_support` grammar. The supervisor adds the private
+[artifact handoff prefix](../design/moon-run-process-lifecycle.md#supervised-artifact-delivery)
+only for execution requests. The public grammar rejects that prefix before the
+input and preserves it as a program argument after the input.
 
-Only valid execution requests enter artifact preparation, and successful helper
-exit still requires a delivered artifact. Options after the input remain opaque
-program arguments. A frontend-position private handoff prefix is rejected by the
-shared grammar; the host adds its own prefix only when starting preparation.
+In this mode `moonx` acquires or builds the artifact using its usual caches,
+publishes it and exits. The supervisor handles execution options such as
+`--daemon` and runs the delivered Wasm.
 
 ## Standalone `.mbtx`
 
@@ -166,19 +133,14 @@ The compiler rejects imports outside front matter.
 The `.mbtx` path itself is passed to Moonrun as the policy source, so relative
 filesystem roots are resolved from the script's directory. For `moon run -`
 and `moon run -e`, Moon writes the source to a temporary `.mbtx` but retains the
-invocation directory as the logical policy source directory. An explicit
-`--experimental-policy` selects the child policy instead of embedded policy.
-Inherited restrictions apply in addition to the selected child policy. Front matter syntax is
-validated during dependency resolution. Permission fields are decoded only when
-the declaration is the effective policy for Wasm execution; overridden,
-non-Wasm, and build-only paths do not validate the permission schema. An explicit
-policy can therefore override permission fields with an invalid schema.
-Inheritance does not skip validation of the selected child policy.
+invocation directory as the logical policy source directory.
 
-Moonx consumes an inherited policy handle before resolving `.mbtx`
-dependencies and relays it only to the final `moonrun` process. Registry and
-build subprocesses therefore cannot observe the reserved marker or inherit the
-handle.
+Dependency resolution validates front matter syntax. Moonrun decodes the
+permission schema only when the embedded declaration supplies the effective
+policy for Wasm execution. An [explicit override](#policy-selection-and-relay)
+can therefore bypass an invalid embedded schema. Non-Wasm and build-only
+paths skip permission decoding. Inherited restrictions still require a valid
+selected child policy.
 
 ## Executable package coordinates
 
