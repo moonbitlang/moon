@@ -237,12 +237,17 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use moonutil::{
-        manifest::{MoonMod, read_package_desc_file_from_path_with_supported_targets_decl},
-        resolution::{DirSyncResult, ModuleDependencyGraph, ModuleSource},
+        manifest::{
+            ManifestFormat, MoonMod, read_package_desc_file_from_path_with_supported_targets_decl,
+        },
+        resolution::{DirSyncResult, ModuleDependencyGraph, ModuleId, ModuleSource},
+        target::TargetBackend,
     };
 
-    use super::prepare::{discover_c_stub_headers, discover_virtual_mbti_files};
+    use super::prepare::prepare_package;
+    use super::scan::{PackageInput, scan_packages};
     use super::{DiscoverError, discover_for_build, discover_for_fmt};
+    use crate::pkg_name::{PackageFQN, PackagePath};
     use moonutil::project::ProjectManifest;
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -542,28 +547,96 @@ dev_build(
         std::fs::write(dir.join("virtual.mbti"), "legacy contract")
             .expect("failed to write legacy contract");
 
-        let (pkg, _) = read_package_desc_file_from_path_with_supported_targets_decl(
-            &manifest_path,
-            false,
-            None,
-            &mut Vec::new(),
+        let (pkg, supported_targets_decl) =
+            read_package_desc_file_from_path_with_supported_targets_decl(
+                &manifest_path,
+                false,
+                None,
+                &mut Vec::new(),
+            )
+            .expect("failed to read package manifest");
+
+        let source = ModuleSource::from_local_module(
+            &MoonMod {
+                name: "test/virtual".into(),
+                ..Default::default()
+            },
+            &dir,
         )
-        .expect("failed to read package manifest");
+        .expect("local module source should build");
+        let fqn = PackageFQN::new(source, PackagePath::empty());
+        let supported = TargetBackend::all().iter().copied().collect();
 
-        assert!(discover_virtual_mbti_files(&pkg, &dir).is_empty());
+        let prepared = prepare_package(
+            ModuleId::default(),
+            PackageInput {
+                root_path: dir.clone(),
+                fqn: fqn.clone(),
+                manifest_format: ManifestFormat::New,
+                manifest: pkg.clone(),
+                supported_targets_decl,
+                files: vec![dir.join("virtual.mbti")],
+                c_stub_header_files: Vec::new(),
+                virtual_mbti_files: Vec::new(),
+            },
+            &supported,
+        )
+        .expect("package without canonical contract should prepare");
+        assert!(prepared.virtual_mbti_files.is_empty());
 
-        std::fs::write(dir.join("pkg.mbti"), "canonical contract")
-            .expect("failed to write canonical contract");
-        assert_eq!(
-            discover_virtual_mbti_files(&pkg, &dir),
-            [dir.join("pkg.mbti")]
-        );
+        let prepared = prepare_package(
+            ModuleId::default(),
+            PackageInput {
+                root_path: dir.clone(),
+                fqn,
+                manifest_format: ManifestFormat::New,
+                manifest: pkg,
+                supported_targets_decl,
+                files: vec![dir.join("virtual.mbti"), dir.join("pkg.mbti")],
+                c_stub_header_files: Vec::new(),
+                virtual_mbti_files: vec![dir.join("pkg.mbti")],
+            },
+            &supported,
+        )
+        .expect("package with canonical contract should prepare");
+        assert_eq!(prepared.virtual_mbti_files, [dir.join("pkg.mbti")]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_ignores_dangling_virtual_contract_symlink() -> anyhow::Result<()> {
+        let dir = temp_dir("dangling-virtual-contract");
+        std::fs::write(
+            dir.join("moon.pkg"),
+            "options(\"virtual\": { \"has-default\": false })\n",
+        )?;
+        std::os::unix::fs::symlink(dir.join("missing.mbti"), dir.join("pkg.mbti"))?;
+
+        let module = MoonMod {
+            name: "test/dangling-virtual".into(),
+            ..Default::default()
+        };
+        let source = ModuleSource::from_local_module(&module, &dir)?;
+        let scanned = scan_packages(&[(&source, &dir, &module, true)], false, 1, &mut Vec::new())?;
+        let canonical = std::fs::canonicalize(&dir)?;
+        let root_pkg = scanned[0]
+            .iter()
+            .find(|pkg| pkg.root_path == canonical)
+            .expect("root package should be discovered");
+
+        assert!(root_pkg.virtual_mbti_files.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
     }
 
     #[test]
     fn c_stub_headers_follow_package_file_set_boundaries() -> anyhow::Result<()> {
         let dir = temp_dir("c-stub-headers");
+        std::fs::write(
+            dir.join("moon.pkg"),
+            "options(\"native-stub\": [\"native/stub.c\"])\n",
+        )?;
         std::fs::create_dir_all(dir.join("native/include"))?;
         std::fs::write(dir.join("native/stub.h"), "stub")?;
         std::fs::write(dir.join("native/include/detail.hpp"), "detail")?;
@@ -588,10 +661,23 @@ name = "nested/module"
         std::fs::write(dir.join("nested-package/moon.pkg"), "")?;
         std::fs::write(dir.join("nested-package/foreign.hpp"), "foreign")?;
 
-        let headers = discover_c_stub_headers(&dir)?
-            .into_iter()
+        let module = MoonMod {
+            name: "test/headers".into(),
+            ..Default::default()
+        };
+        let source = ModuleSource::from_local_module(&module, &dir)?;
+        let scanned = scan_packages(&[(&source, &dir, &module, true)], false, 1, &mut Vec::new())?;
+        let canonical = std::fs::canonicalize(&dir)?;
+        let root_pkg = scanned[0]
+            .iter()
+            .find(|pkg| pkg.root_path == canonical)
+            .expect("root package should be discovered");
+
+        let headers = root_pkg
+            .c_stub_header_files
+            .iter()
             .map(|path| {
-                path.strip_prefix(&dir)
+                path.strip_prefix(&canonical)
                     .map(Path::to_path_buf)
                     .map_err(anyhow::Error::from)
             })
@@ -606,5 +692,44 @@ name = "nested/module"
         );
         let _ = std::fs::remove_dir_all(dir);
         Ok(())
+    }
+
+    #[test]
+    fn prepare_package_consumes_supplied_inputs_without_backing_directory() {
+        let missing_dir = PathBuf::from("/nonexistent-moon-rr-prepare-test");
+        let module = MoonMod {
+            name: "test/virtual-in-memory".into(),
+            ..Default::default()
+        };
+        let source = ModuleSource::from_local_module(&module, &missing_dir)
+            .expect("local module source should build");
+        let (manifest, supported_targets_decl) = moonutil::manifest::parse_package(
+            "options(\"virtual\": {\"has-default\": false}, \"native-stub\": [\"stub.c\"])\n",
+            &missing_dir.join("moon.pkg"),
+            &mut Vec::new(),
+        )
+        .expect("in-memory manifest should parse");
+        let supported = TargetBackend::all().iter().copied().collect();
+        let prepared = prepare_package(
+            ModuleId::default(),
+            PackageInput {
+                root_path: missing_dir.clone(),
+                fqn: PackageFQN::new(source, PackagePath::empty()),
+                manifest_format: ManifestFormat::New,
+                manifest,
+                supported_targets_decl,
+                files: vec![missing_dir.join("lib.mbt"), missing_dir.join("pkg.mbti")],
+                c_stub_header_files: vec![missing_dir.join("include/helper.h")],
+                virtual_mbti_files: vec![missing_dir.join("pkg.mbti")],
+            },
+            &supported,
+        )
+        .expect("in-memory package should prepare");
+        assert_eq!(prepared.virtual_mbti_files, [missing_dir.join("pkg.mbti")]);
+        assert_eq!(
+            prepared.c_stub_header_files,
+            [missing_dir.join("include/helper.h")]
+        );
+        assert_eq!(prepared.source_files, [missing_dir.join("lib.mbt")]);
     }
 }

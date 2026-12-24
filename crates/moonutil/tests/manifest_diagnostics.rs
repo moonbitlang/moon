@@ -194,3 +194,92 @@ fn module_warning_spellings_remain_individually_supported() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[test]
+fn parse_module_matches_file_reader_warnings_and_errors() {
+    use moonutil::manifest::{parse_module, read_module_manifest_with_warnings};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moon.mod");
+    let source =
+        "name = \"test/parity\"\noptions(\"warn-list\": \"+a\", deps: {})\nversion = 123\n";
+    std::fs::write(&path, source).unwrap();
+
+    let mut file_warnings = Vec::new();
+    let file_err = read_module_manifest_with_warnings(dir.path(), false, &mut file_warnings)
+        .unwrap_err()
+        .to_string();
+
+    let mut mem_warnings = Vec::new();
+    let mem_err = parse_module(source, &path, &mut mem_warnings)
+        .unwrap_err()
+        .to_string();
+
+    assert_eq!(mem_err, file_err);
+    assert_eq!(
+        mem_warnings
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        file_warnings
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn parse_package_matches_file_reader() {
+    use moonutil::manifest::{
+        SupportedTargetsDeclKind, parse_package,
+        read_package_desc_file_from_path_with_supported_targets_decl,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moon.pkg");
+    let valid = "supported_targets = \"wasm + js\"\n";
+    std::fs::write(&path, valid).unwrap();
+
+    let mut file_warnings = Vec::new();
+    let (_, file_kind) = read_package_desc_file_from_path_with_supported_targets_decl(
+        &path,
+        false,
+        None,
+        &mut file_warnings,
+    )
+    .unwrap();
+    let mut mem_warnings = Vec::new();
+    let (_, mem_kind) = parse_package(valid, &path, &mut mem_warnings).unwrap();
+    assert_eq!(mem_kind, SupportedTargetsDeclKind::Expr);
+    assert_eq!(mem_kind, file_kind);
+    assert!(mem_warnings.is_empty());
+    assert!(file_warnings.is_empty());
+
+    let invalid =
+        "options(\"warn-list\": \"+a\", \"alert-list\": \"+b\")\nimport { \"a/b\" } = 123\n";
+    std::fs::write(&path, invalid).unwrap();
+    let mut file_warnings = Vec::new();
+    let file_err = read_package_desc_file_from_path_with_supported_targets_decl(
+        &path,
+        false,
+        None,
+        &mut file_warnings,
+    )
+    .unwrap_err()
+    .to_string();
+    let mut mem_warnings = Vec::new();
+    let mem_err = parse_package(invalid, &path, &mut mem_warnings)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(mem_err, file_err);
+    assert_eq!(
+        mem_warnings
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        file_warnings
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    );
+}

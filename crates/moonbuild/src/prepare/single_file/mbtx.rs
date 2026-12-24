@@ -56,7 +56,13 @@ pub(super) fn read_mbtx_config(
 ) -> anyhow::Result<FrontMatterConfig> {
     let header = MbtxFrontMatter::from_file(file)?;
     let registry = RegistryClient::configured(user_log);
+    resolve_mbtx_config(header, &registry)
+}
 
+pub(super) fn resolve_mbtx_config(
+    header: MbtxFrontMatter,
+    registry: &impl Registry,
+) -> anyhow::Result<FrontMatterConfig> {
     let mut deps = IndexMap::new();
     let mut module_versions: IndexMap<String, (String, &SourceLocation)> = IndexMap::new();
     let mut imports = header.imports;
@@ -69,7 +75,7 @@ pub(super) fn read_mbtx_config(
             .expect("script imports have a source")
             .location;
         let (module, version, package) =
-            split_mbtx_import_path(&path.text, &registry).map_err(|err| {
+            split_mbtx_import_path(&path.text, registry).map_err(|err| {
                 // Unversioned paths can fail because the local registry is unavailable.
                 if path.text.contains('@') {
                     import_error(location, &path.text, format!("{err:#}")).into()
@@ -160,25 +166,68 @@ if version is omitted, the module path must be resolvable from local registry in
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::{collections::BTreeMap, path::Path};
 
-    use super::{FrontMatterConfig, read_mbtx_config, split_mbtx_import_path};
-    use mooncake::registry::RegistryClient;
-    use moonutil::package::Import;
-    use moonutil::resolution::DEFAULT_VERSION;
-    use moonutil::user_log::{UserLog, user_log_level};
+    use super::{FrontMatterConfig, read_mbtx_config, resolve_mbtx_config, split_mbtx_import_path};
+    use mooncake::registry::{Registry, RegistryVersionInfo, VersionReader};
+    use moonutil::{
+        front_matter::MbtxFrontMatter, manifest::ManifestFieldError, module_name::ModuleName,
+        package::Import, resolution::DEFAULT_VERSION, user_log::UserLog,
+    };
+    use semver::Version;
+
+    struct FixtureRegistry {
+        latest: BTreeMap<String, Version>,
+    }
+
+    impl FixtureRegistry {
+        fn new(entries: impl IntoIterator<Item = (&'static str, &'static str)>) -> Self {
+            Self {
+                latest: entries
+                    .into_iter()
+                    .map(|(name, ver)| (name.to_owned(), Version::parse(ver).unwrap()))
+                    .collect(),
+            }
+        }
+    }
+
+    struct UnusedReader;
+
+    impl VersionReader for UnusedReader {
+        async fn read_version(
+            &self,
+            _: &ModuleName,
+            _: &Version,
+        ) -> anyhow::Result<RegistryVersionInfo> {
+            unreachable!("script import resolution does not fetch version metadata")
+        }
+    }
+
+    impl Registry for FixtureRegistry {
+        fn version_reader(&self) -> impl VersionReader + 'static {
+            UnusedReader
+        }
+
+        fn version_info(&self, _: &ModuleName, _: &Version) -> anyhow::Result<RegistryVersionInfo> {
+            unreachable!("script import resolution does not fetch version metadata")
+        }
+
+        fn cached_latest_version(&self, name: &ModuleName) -> anyhow::Result<Option<Version>> {
+            Ok(self.latest.get(&name.to_string()).cloned())
+        }
+
+        fn query_latest_version(&self, _: &ModuleName, _: &UserLog) -> anyhow::Result<Version> {
+            unreachable!("script import resolution must not refresh registry metadata")
+        }
+    }
 
     fn parse_imports_from_header(header: &str) -> anyhow::Result<FrontMatterConfig> {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let suffix = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "moon-mbtx-parse-test-{}-{suffix}.mbtx",
-            std::process::id()
-        ));
-        std::fs::write(&path, format!("---\n{header}\n---\nfn main {{}}\n"))?;
-        let parsed = read_mbtx_config(&path, &UserLog::new(user_log_level(false, true)));
-        let _ = std::fs::remove_file(&path);
-        parsed
+        let registry = FixtureRegistry::new([]);
+        let parsed = MbtxFrontMatter::parse(
+            &format!("---\n{header}\n---\nfn main {{}}\n"),
+            Path::new("script.mbtx"),
+        )?;
+        resolve_mbtx_config(parsed, &registry)
     }
 
     #[test]
@@ -255,7 +304,7 @@ import { "example/lib@1.2.3/second" @second }"#,
 
     #[test]
     fn split_mbtx_import_path_supports_module_package() {
-        let registry = RegistryClient::configured(&UserLog::new(user_log_level(false, true)));
+        let registry = FixtureRegistry::new([]);
         let (module, version, package) =
             split_mbtx_import_path("path/module@0.4.38/package/path", &registry)
                 .expect("module package import should parse");
@@ -266,7 +315,7 @@ import { "example/lib@1.2.3/second" @second }"#,
 
     #[test]
     fn split_mbtx_import_path_normalizes_relative_package_with_module_prefix() {
-        let registry = RegistryClient::configured(&UserLog::new(user_log_level(false, true)));
+        let registry = FixtureRegistry::new([]);
         let (module, version, package) = split_mbtx_import_path("a/b@version/c/d/e", &registry)
             .expect("module package import should parse");
         assert_eq!(module, "a/b");
@@ -276,7 +325,7 @@ import { "example/lib@1.2.3/second" @second }"#,
 
     #[test]
     fn split_mbtx_import_path_supports_module_root() {
-        let registry = RegistryClient::configured(&UserLog::new(user_log_level(false, true)));
+        let registry = FixtureRegistry::new([]);
         let (module, version, package) = split_mbtx_import_path("path/module@0.4.38", &registry)
             .expect("module root import should parse");
         assert_eq!(module, "path/module");
@@ -286,18 +335,68 @@ import { "example/lib@1.2.3/second" @second }"#,
 
     #[test]
     fn split_mbtx_import_path_rejects_three_segment_module_with_version() {
-        let registry = RegistryClient::configured(&UserLog::new(user_log_level(false, true)));
+        let registry = FixtureRegistry::new([]);
         assert!(split_mbtx_import_path("moonbitlang/x/fs@0.4.39/path", &registry).is_err());
     }
 
     #[test]
     fn split_mbtx_import_path_supports_core_without_version() {
-        let registry = RegistryClient::configured(&UserLog::new(user_log_level(false, true)));
+        let registry = FixtureRegistry::new([]);
         let (module, version, package) = split_mbtx_import_path("moonbitlang/core/env", &registry)
             .expect("core import without version should parse");
         assert_eq!(module, "moonbitlang/core");
         assert_eq!(version, DEFAULT_VERSION.to_string());
         assert_eq!(package, "moonbitlang/core/env");
+    }
+
+    #[test]
+    fn resolves_unversioned_imports_from_fixture_registry() {
+        let registry = FixtureRegistry::new([("moonbitlang/x", "0.4.39")]);
+        let header = MbtxFrontMatter::parse(
+            "---\nimport { \"moonbitlang/x/fs\" @xfs }\n---\nfn main {}\n",
+            Path::new("script.mbtx"),
+        )
+        .unwrap();
+        let config = resolve_mbtx_config(header, &registry).unwrap();
+        assert_eq!(config.imports.len(), 1);
+        assert_eq!(config.imports[0].get_path(), "moonbitlang/x/fs");
+        assert!(matches!(
+            &config.imports[0],
+            Import::Alias { alias: Some(alias), .. } if alias == "xfs"
+        ));
+        assert_eq!(
+            config
+                .deps
+                .get("moonbitlang/x")
+                .unwrap()
+                .version()
+                .unwrap()
+                .to_string(),
+            "0.4.39"
+        );
+    }
+
+    #[test]
+    fn conflicting_versions_preserve_both_source_locations() {
+        let registry = FixtureRegistry::new([]);
+        let source = "---\nimport {\n  \"example/lib@1.0.0/a\",\n  \"example/lib@2.0.0/b\",\n}\n---\nfn main {}\n";
+        let header = MbtxFrontMatter::parse(source, Path::new("script.mbtx")).unwrap();
+        let error = match resolve_mbtx_config(header, &registry) {
+            Ok(_) => panic!("conflicting versions should fail"),
+            Err(error) => error,
+        };
+        let diagnostic = ManifestFieldError::in_chain(&error).unwrap();
+        assert!(
+            diagnostic
+                .message
+                .contains("multiple versions specified for module 'example/lib'"),
+            "{}",
+            diagnostic.message
+        );
+        let locations: Vec<_> = diagnostic.locations().collect();
+        assert_eq!(locations.len(), 2);
+        assert_eq!(locations[0].1.start.line, 4);
+        assert_eq!(locations[1].1.start.line, 3);
     }
 
     #[test]

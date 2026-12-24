@@ -16,25 +16,19 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-//! Build-specific interpretation and additional filesystem inputs. Formatting
+//! Build-specific interpretation of scanned package inputs. Formatting
 //! stops at the shared scan and does not call this module.
 
 use super::{DiscoverError, DiscoveredPackage, resolve_prebuild_path, scan::PackageInput};
 use crate::special_cases::{CORE_MODULE_TUPLE, add_prelude_as_import_for_core};
 use indexmap::IndexSet;
 use moonutil::{
-    constants::{
-        MBTI_USER_WRITTEN, MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON, PackageSourceFileKind,
-        is_ignored_directory_name, package_source_file_kind,
-    },
+    constants::{MOON_PKG, MOON_PKG_JSON, PackageSourceFileKind, package_source_file_kind},
     manifest::ManifestFormat,
-    package::MoonPkg,
     resolution::{ModuleId, ModuleSourceKind},
     target::TargetBackend,
 };
 use relative_path::RelativePath;
-use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
 
 #[tracing::instrument(level = "debug", skip_all, fields(package = %input.fqn))]
 pub(super) fn prepare_package(
@@ -49,6 +43,8 @@ pub(super) fn prepare_package(
         manifest,
         supported_targets_decl,
         files,
+        c_stub_header_files,
+        virtual_mbti_files,
     } = input;
     let abs = root_path.as_path();
     let m = fqn.module();
@@ -117,15 +113,9 @@ pub(super) fn prepare_package(
     let c_stub_headers = if c_stubs.is_empty() {
         Vec::new()
     } else {
-        discover_c_stub_headers(abs).map_err(|inner| DiscoverError::CantListPackageDir {
-            module: m.clone(),
-            package: fqn.package().clone(),
-            path: abs.to_owned(),
-            inner,
-        })?
+        c_stub_header_files
     };
 
-    let virtual_mbti_files = discover_virtual_mbti_files(&pkg_json, abs);
     let manifest_path = abs.join(match manifest_format {
         ManifestFormat::New => MOON_PKG,
         ManifestFormat::Legacy => MOON_PKG_JSON,
@@ -147,48 +137,4 @@ pub(super) fn prepare_package(
         virtual_mbti_files,
         is_stdlib: pkg_is_stdlib,
     })
-}
-
-pub(super) fn discover_c_stub_headers(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    let mut headers = Vec::new();
-    let mut entries = WalkDir::new(root).sort_by_file_name().into_iter();
-    while let Some(entry) = entries.next() {
-        let entry = entry?;
-        if entry.depth() != 0 && entry.file_type().is_dir() {
-            if is_ignored_directory_name(entry.file_name()) {
-                entries.skip_current_dir();
-                continue;
-            }
-
-            let path = entry.path();
-            if [MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON]
-                .iter()
-                .any(|manifest| path.join(manifest).exists())
-            {
-                entries.skip_current_dir();
-                continue;
-            }
-        }
-
-        if (entry.file_type().is_file() || entry.file_type().is_symlink())
-            && entry.path().extension().is_some_and(|extension| {
-                matches!(extension.to_str(), Some("h" | "hh" | "hpp" | "hxx"))
-            })
-        {
-            headers.push(entry.into_path());
-        }
-    }
-    headers.sort();
-    Ok(headers)
-}
-
-pub(super) fn discover_virtual_mbti_files(pkg_json: &MoonPkg, abs: &Path) -> Vec<PathBuf> {
-    if pkg_json.virtual_pkg.is_some() {
-        [abs.join(MBTI_USER_WRITTEN)]
-            .into_iter()
-            .filter(|path| path.exists())
-            .collect()
-    } else {
-        Vec::new()
-    }
 }

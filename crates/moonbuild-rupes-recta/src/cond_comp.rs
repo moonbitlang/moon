@@ -203,7 +203,7 @@ mod tests {
     fn native_filenames_match_llvm_in_selection_and_metadata() {
         use TargetBackend::{Js, LLVM, Native};
 
-        let pkg = parse_package("", Path::new("moon.pkg"), &mut Vec::new())
+        let (pkg, _) = parse_package("", Path::new("moon.pkg"), &mut Vec::new())
             .expect("empty package should parse");
 
         for (filename, expected_backends) in [

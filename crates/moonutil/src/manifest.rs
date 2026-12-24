@@ -320,6 +320,18 @@ pub fn read_module_from_dsl(path: &Path) -> anyhow::Result<MoonMod> {
     read_module_dsl_file(path, path, &mut Vec::new())
 }
 
+/// Decode a `moon.mod` manifest from source text without accessing the filesystem.
+///
+/// `path` identifies the source in diagnostics; it need not exist. Warnings are
+/// appended in declaration-processing order, including those found before a later error.
+pub fn parse_module(
+    source: &str,
+    path: &Path,
+    warnings: &mut Vec<ModuleManifestWarning>,
+) -> anyhow::Result<MoonMod> {
+    decode_module_dsl(path, &SourceText::shared(source), warnings)
+}
+
 fn read_module_dsl_file(
     path: &Path,
     display_path: &Path,
@@ -859,9 +871,7 @@ pub fn read_package_desc_file_from_path_with_supported_targets_decl(
             }
             std::fs::read_to_string(path)
                 .map_err(anyhow::Error::from)
-                .and_then(|source| {
-                    package::parse_package_json_with_supported_targets_decl(&source, path, warnings)
-                })
+                .and_then(|source| package::parse_package_json(&source, path, warnings))
                 .context(format!("Failed to load {:?}", path))
         }
         _ => bail!(

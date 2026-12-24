@@ -26,7 +26,10 @@ use std::{
 
 use ignore::{WalkBuilder, WalkState};
 use moonutil::{
-    constants::{MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON, is_ignored_directory_name},
+    constants::{
+        MBTI_USER_WRITTEN, MOON_MOD, MOON_MOD_JSON, MOON_PKG, MOON_PKG_JSON,
+        is_ignored_directory_name,
+    },
     manifest::{
         ManifestFormat, ManifestSources, MoonMod, PackageManifestWarning,
         preferred_manifest_in_dir, read_package_desc_file_from_path_with_supported_targets_decl,
@@ -53,6 +56,17 @@ pub(crate) struct PackageInput {
     /// Immediate regular files and symlinks, sorted by path. Subdirectories are
     /// traversed separately. Source classification reuses this enumeration.
     pub files: Vec<PathBuf>,
+    /// C/C++ headers owned by this package when its manifest declares C stubs,
+    /// sorted by path and excluding ignored directories and nested packages.
+    pub c_stub_header_files: Vec<PathBuf>,
+    /// Existing canonical virtual contract (`pkg.mbti`) when declared as a
+    /// virtual package. Follows symlinks via `Path::exists`, excluding dangling links.
+    pub virtual_mbti_files: Vec<PathBuf>,
+}
+
+fn is_c_header(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| matches!(extension.to_str(), Some("h" | "hh" | "hpp" | "hxx")))
 }
 
 pub(super) fn package_name_is_ambiguous(package: &PackageFQN) -> bool {
@@ -261,8 +275,42 @@ pub(super) fn scan_packages(
     // A directory's entries can be visited by different workers. Associate
     // files after joining, and discard files outside a declared package.
     for (index, path) in batches.into_iter().flat_map(|batch| batch.files) {
-        if let Some(package) = packages[index].get_mut(path.parent().expect("entry has a parent")) {
+        let mut dir = path.parent();
+        let header = is_c_header(&path);
+        if let Some(parent) = dir
+            && let Some(package) = packages[index].get_mut(parent)
+        {
+            if header
+                && package
+                    .manifest
+                    .native_stub
+                    .as_ref()
+                    .is_some_and(|stubs| !stubs.is_empty())
+            {
+                package.c_stub_header_files.push(path.clone());
+            }
             package.files.push(path);
+            continue;
+        }
+        if !header {
+            continue;
+        }
+        // Associate nested C headers with the nearest enclosing package whose
+        // manifest declares native stubs; nested modules and ignored directories
+        // were already skipped by WalkBuilder.
+        while let Some(parent) = dir {
+            if let Some(package) = packages[index].get_mut(parent) {
+                if package
+                    .manifest
+                    .native_stub
+                    .as_ref()
+                    .is_some_and(|stubs| !stubs.is_empty())
+                {
+                    package.c_stub_header_files.push(path);
+                }
+                break;
+            }
+            dir = parent.parent();
         }
     }
     Ok(packages
@@ -272,6 +320,7 @@ pub(super) fn scan_packages(
             packages.sort_unstable_by(|a, b| a.root_path.cmp(&b.root_path));
             for package in &mut packages {
                 package.files.sort();
+                package.c_stub_header_files.sort();
             }
             packages
         })
@@ -333,6 +382,14 @@ fn read_package_manifest(
             .map(|warning| (path.clone(), warning)),
     );
     let (manifest, supported_targets_decl) = result?;
+    let virtual_mbti_files = if manifest.virtual_pkg.is_some() {
+        [dir.join(MBTI_USER_WRITTEN)]
+            .into_iter()
+            .filter(|path| path.exists())
+            .collect()
+    } else {
+        Vec::new()
+    };
     Ok(Some(PackageInput {
         root_path: dir.to_owned(),
         fqn: PackageFQN::new(source.clone(), package),
@@ -340,6 +397,8 @@ fn read_package_manifest(
         manifest,
         supported_targets_decl,
         files: Vec::new(),
+        c_stub_header_files: Vec::new(),
+        virtual_mbti_files,
     }))
 }
 

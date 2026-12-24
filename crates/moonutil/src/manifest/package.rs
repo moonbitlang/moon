@@ -117,20 +117,12 @@ pub fn parse_package(
     source: &str,
     path: &Path,
     warnings: &mut Vec<PackageManifestWarning>,
-) -> anyhow::Result<MoonPkg> {
-    Ok(parse_package_dsl(SourceText::shared(source), path, warnings)?.0)
+) -> anyhow::Result<(MoonPkg, SupportedTargetsDeclKind)> {
+    parse_package_dsl(SourceText::shared(source), path, warnings)
 }
 
 /// Decode a legacy `moon.pkg.json`, retaining warnings even if decoding fails.
 pub fn parse_package_json(
-    source: &str,
-    path: &Path,
-    warnings: &mut Vec<PackageManifestWarning>,
-) -> anyhow::Result<MoonPkg> {
-    Ok(parse_package_json_with_supported_targets_decl(source, path, warnings)?.0)
-}
-
-pub(super) fn parse_package_json_with_supported_targets_decl(
     source: &str,
     path: &Path,
     warnings: &mut Vec<PackageManifestWarning>,
