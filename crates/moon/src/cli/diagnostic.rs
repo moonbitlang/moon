@@ -64,12 +64,23 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
                 directory: Some(directory),
                 inner,
                 ..
-            } if inner.kind() == std::io::ErrorKind::NotFound => located_diagnostic(
-                INVALID_MOON_MOD_CONFIG,
-                directory.location.as_deref()?,
-                ManifestFieldLabel::Syntax,
-                format!("Source directory `{}` does not exist", directory.text),
-            ),
+            } => {
+                let message = match inner.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        format!("Source directory `{}` does not exist", directory.text)
+                    }
+                    std::io::ErrorKind::NotADirectory => {
+                        format!("Source path `{}` is not a directory", directory.text)
+                    }
+                    _ => return None,
+                };
+                located_diagnostic(
+                    INVALID_MOON_MOD_CONFIG,
+                    directory.location.as_deref()?,
+                    ManifestFieldLabel::Syntax,
+                    message,
+                )
+            }
             _ => return None,
         };
         failures.diagnostics.push(diagnostic);
