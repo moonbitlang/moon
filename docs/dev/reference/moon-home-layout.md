@@ -57,12 +57,10 @@ $MOON_HOME/
   `MOON_HOME`, so this directory additionally contains toolchain executables.
   Package-managed toolchains separate those roles by selecting another
   toolchain root.
-- `cache/build` and `cache/deps` are the default Moon-owned global cache roots.
-  `MOON_BUILD_CACHE` and `MOON_DEP_CACHE` may replace or disable those roots.
-  Each initialized root contains a `.moon-cache` ownership marker. The build
-  cache has no artifact layout yet. The dependency cache uses one root lock
-  and stores immutable source trees below `v1/sources`; `/` in a module's
-  unqualified name is encoded as `+` there.
+- [Global caches](#global-cache-controls) hold dependency sources, registry
+  metadata and a reserved build-cache root. The dependency cache uses one
+  root lock and stores immutable source trees under `v1/sources`. A `/` in
+  a module's unqualified name is encoded as `+` there.
 - `registry/index` is the local Git checkout of the registry index. New clones
   are shallow and exclude tags. Updates fetch `main` with depth 1 and reset the
   tracked checkout to the fetched commit, reusing cached Git objects without
@@ -98,14 +96,9 @@ $MOON_HOME/
   including repeated queries on the same client. Reading a persisted latest
   pointer cannot suppress a current query.
   Locally-known-latest executable selectors deliberately prefer a cached pointer.
-- `MOON_REGISTRY_CACHE` selects an absolute HTTP metadata cache root, or `off`
-  to disable persistence while retaining in-process reuse. A relative path is
-  rejected. The default root has a `.moon-cache` ownership marker, as do custom
-  roots. Initialization rejects unrecognized non-empty roots.
-- `moon clean --registry-cache` removes the selected HTTP metadata cache.
-  Git indexes, source archives, downloaded executables and credentials
-  remain untouched. Ordinary `moon clean` leaves this cache alone. As with the
-  other global caches, explicit cleanup is not coordinated with active users.
+- Disabling the [registry metadata cache](#global-cache-controls) retains
+  in-process reuse. Cleaning it leaves Git indexes, source archives,
+  downloaded executables and credentials intact.
 - In API mode, `moon update` resolves the selected module or entire workspace,
   refreshes advisory status for each selected exact registry version, and queries
   each module identity's current latest version. It reports available updates
@@ -196,18 +189,51 @@ $MOON_HOME/
   checksum selected by metadata, with private access checked before reuse.
   Prebuilt private Wasm artifacts are not supported.
 
-The layout deliberately records current behavior rather than claiming every
-choice is ideal. In particular, it makes three asymmetries visible for future
-design work:
+## Global cache controls
 
-- registry source archives and executable artifacts use different nesting and
-  lock scopes;
-- the dependency source cache encodes nested module names with `+`, while the
-  registry cache represents them as path segments; and
-- registry source downloads and downloaded Wasm executables share one `registry/cache` tree.
+[Cache roots](../../../crates/moonutil/src/cache.rs) default to paths under
+`MOON_HOME`. For each root, an absolute override selects another location,
+`off` disables it and a relative path is rejected.
 
-This refactor does not change those paths. Changes to them require a migration
-and compatibility decision rather than an incidental `PathBuf::join` edit.
+| Variable | Default under `MOON_HOME` | Explicit cleanup |
+| --- | --- | --- |
+| `MOON_DEP_CACHE` | `cache/deps` | `moon clean --dep-cache` |
+| `MOON_BUILD_CACHE` | `cache/build` | `moon clean --build-cache` |
+| `MOON_REGISTRY_CACHE` | `cache/registry/metadata` | `moon clean --registry-cache` |
+
+[`moon clean`](../../../crates/moon/src/cli/clean.rs) normally cleans the
+project's build directory. Any combination of cache flags selects only the
+named global roots and works outside a project. Disabled or absent roots
+succeed without changes. Cleaning takes no lease on active readers. Running
+it alongside a command using that cache can make the command fail.
+
+Initialization and cleaning reject symlinks and nonempty roots without the
+matching `.moon-cache` ownership marker. Initialization claims empty roots
+by creating the marker exclusively before writing other files, so concurrent
+initializers can validate the same marker. Cleaning can remove empty roots.
+
+### Standalone dependency sources
+
+The dependency cache serves registry dependencies of standalone
+[`moon run`](../../../crates/moon/src/cli/run.rs) inputs (including stdin and
+`-e`), [`moon build` for `.mbtx`](../../../crates/moon/src/cli/build.rs)
+and the [standalone Wasm builder](../../../crates/moonbuild/src/compile/standalone.rs)
+used by `moonx` scripts and `.mbtx` prebuilds. Disabling it preserves
+dependency resolution and uses private sources. Single-file check and test
+also use private dependencies. Private `.mooncakes` directories live under
+the per-script build root and follow `--target-dir`. Ordinary projects and
+workspaces use project-local dependencies.
+
+[Shared sources](../../../crates/mooncake/src/dependency_source/global.rs)
+are keyed by module and version. Reuse validates the manifest and requires
+`.moon-source-archive-checksum` to match the registry index's SHA-256.
+A different checksum for a published version requires explicit cleanup.
+Moon never silently replaces a shared source. Prebuild scripts can still
+write in their working directory and must treat shared sources as read-only.
+
+The build-cache root supports configuration and cleaning. Compiler outputs
+stay in the build directory. See [cache design](../design/global-build-cache.md)
+for the proposed artifact cache and its identity requirements.
 
 ## Code ownership
 
