@@ -1775,6 +1775,20 @@ fn source_file_points_to_the_written_directory_alias() {
 }
 
 #[test]
+fn escaping_native_stub_points_to_the_offending_path() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/app\"\n").unwrap();
+    let path = dir.join("moon.pkg");
+    std::fs::write(&path, r#"options("native-stub": ["ok.c", "../bad.c"])"#).unwrap();
+    assert_manifest_error(
+        moon_cmd(&dir).arg("check"),
+        &path,
+        "1:33-1:43",
+        "Native stub `../bad.c` must be inside the package directory",
+    );
+}
+
+#[test]
 fn module_metadata_errors_preserve_the_written_key() {
     let dir = TestDir::new_empty();
     let path = dir.join("moon.mod");

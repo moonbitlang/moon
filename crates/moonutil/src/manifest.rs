@@ -49,12 +49,19 @@ pub use crate::package::{MoonPkg, MoonPkgJSON, SupportedTargetsDeclKind};
 
 /// A string whose validity depends on information available only after parsing.
 /// Preserve the written value's location without changing the serialized manifest.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(transparent)]
 pub struct ManifestString {
     pub text: String,
     #[serde(skip)]
     pub location: Option<Arc<SourceLocation>>,
+}
+
+// A manifest dump should not repeat the full source file for each value.
+impl fmt::Debug for ManifestString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.text, f)
+    }
 }
 
 impl From<String> for ManifestString {

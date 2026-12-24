@@ -29,7 +29,7 @@ use anyhow::Context;
 use serde::Deserialize;
 use serde_json_lenient::{Map, Value};
 
-use super::{ManifestFieldError, ManifestOptions, unknown_field_paths};
+use super::{ManifestFieldError, ManifestOptions, ManifestString, unknown_field_paths};
 use crate::{
     diagnostic::ManifestFix,
     module::{MoonModRule, duplicate_rule},
@@ -751,8 +751,16 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
                 "a backend expression string or an array of backend names",
             )
         })?;
-    let native_stub =
+    let location = |span: &Span| SourceLocation {
+        file: path.to_owned(),
+        span: Some(span.clone()),
+        source_text: Some(Arc::clone(source)),
+    };
+    let mut native_stub: Option<Vec<ManifestString>> =
         options.read_located_package_field("native_stub", "an array of file paths", path, dsl)?;
+    for (stub, span) in native_stub.iter_mut().flatten().zip(&dsl.native_stubs) {
+        stub.location = Some(Arc::new(location(span)));
+    }
     let virtual_pkg = options.read_package_object("virtual_pkg", path, dsl)?;
     let mut implement: Option<ImportPath> =
         options.read_located_package_field("implement", "a string", path, dsl)?;
@@ -760,11 +768,7 @@ fn convert_pkg_dsl_to_package_with_supported_targets_decl(
         options.read_located_package_field("overrides", "an array of package names", path, dsl)?;
     let reference = |span: &Span| {
         Arc::new(ImportSource {
-            location: SourceLocation {
-                file: path.to_owned(),
-                span: Some(span.clone()),
-                source_text: Some(Arc::clone(source)),
-            },
+            location: location(span),
             alias: None,
         })
     };
@@ -925,7 +929,9 @@ fn convert_pkg_json_to_package_with_supported_targets_decl(
         targets: j.targets,
         pre_build: j.pre_build,
         supported_targets: supported_backends,
-        native_stub: j.native_stub,
+        native_stub: j
+            .native_stub
+            .map(|stubs| stubs.into_iter().map(Into::into).collect()),
         virtual_pkg: j.virtual_pkg,
         implement: j.implement.map(Into::into),
         overrides: j

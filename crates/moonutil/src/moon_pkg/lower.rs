@@ -210,6 +210,12 @@ pub(crate) fn lower_declarations(
                             .find(|field| field.key.inner == name)
                             .map(|field| &field.value.inner)
                     };
+                    if let Some(Expr::Array(stubs)) =
+                        option("native-stub").or_else(|| option("native_stub"))
+                    {
+                        dsl.native_stubs
+                            .extend(stubs.iter().map(|stub| stub.span.clone()));
+                    }
                     if let Some(Expr::Object(backends)) = option("link") {
                         for backend in backends {
                             if let Expr::Object(settings) = &backend.value.inner

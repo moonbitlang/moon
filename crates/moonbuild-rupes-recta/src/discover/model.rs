@@ -504,6 +504,7 @@ pub enum DiscoverError {
         module: ModuleSource,
         package: PackagePath,
         path: String,
+        location: Option<Arc<SourceLocation>>,
         msg: &'static str,
     },
 

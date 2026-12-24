@@ -56,6 +56,16 @@ pub(super) fn manifest_failures(error: &anyhow::Error) -> Option<ManifestFailure
         .find_map(|cause| cause.downcast_ref::<DiscoverError>())
     {
         let diagnostic = match discovery {
+            DiscoverError::InvalidStubPath {
+                path,
+                location: Some(location),
+                ..
+            } => located_diagnostic(
+                INVALID_MOON_PKG_CONFIG,
+                location,
+                ManifestFieldLabel::Syntax,
+                format!("Native stub `{path}` must be inside the package directory"),
+            ),
             DiscoverError::SingleFileImportNotFound {
                 import,
                 location: Some(location),

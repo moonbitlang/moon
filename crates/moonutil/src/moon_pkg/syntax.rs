@@ -145,6 +145,7 @@ pub struct Dsl {
     pub(crate) field_locations: Vec<FieldLocation>,
     /// Written rule names in decode order, for repeated declarations or a single option array.
     pub(crate) rule_names: Vec<Span>,
+    pub(crate) native_stubs: Vec<Span>,
     /// Written `exports` keys by backend, before link settings are decoded.
     pub(crate) link_exports: std::collections::BTreeMap<String, Span>,
 }

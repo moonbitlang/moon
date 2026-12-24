@@ -23,6 +23,7 @@ use serde_json_lenient::{Map, Value};
 
 use crate::{
     cond_expr::CondExprs,
+    manifest::ManifestString,
     module::MoonModRule,
     target::TargetBackend::{self, Js, LLVM, Native, Wasm, WasmGC},
 };
@@ -642,7 +643,7 @@ pub struct MoonPkg {
 
     pub supported_targets: IndexSet<TargetBackend>,
 
-    pub native_stub: Option<Vec<String>>,
+    pub native_stub: Option<Vec<ManifestString>>,
 
     pub virtual_pkg: Option<VirtualPkg>,
     pub implement: Option<ImportPath>,
