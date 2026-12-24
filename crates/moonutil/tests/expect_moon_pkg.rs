@@ -19,7 +19,12 @@
 use moonutil::manifest::{PackageManifestWarning, parse_package, parse_package_json};
 
 fn parse(source: &str) -> anyhow::Result<moonutil::manifest::MoonPkg> {
-    moonutil::manifest::parse_package(source, std::path::Path::new("moon.pkg"), &mut Vec::new())
+    Ok(moonutil::manifest::parse_package(
+        source,
+        std::path::Path::new("moon.pkg"),
+        &mut Vec::new(),
+    )?
+    .0)
 }
 
 fn run(source: &str) -> String {
@@ -33,7 +38,7 @@ fn in_memory_package_warnings_retain_source_locations() {
     let path = std::path::Path::new("in-memory/moon.pkg");
     let source = "options(link: {}, unknown: true)";
     let mut warnings = Vec::new();
-    let package = parse_package(source, path, &mut warnings).unwrap();
+    let (package, _) = parse_package(source, path, &mut warnings).unwrap();
     assert!(!package.is_main);
     let [
         PackageManifestWarning::UnknownField {
