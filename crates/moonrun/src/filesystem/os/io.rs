@@ -17,12 +17,14 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 //! Native file I/O. Callers own authorization, buffers, and completion state.
-//! Worker reads/writes preserve the mechanisms in native thread_pool.c; the
-//! supplied BlockingIo brackets individual syscalls without owning scheduling.
+//! Unix operations make one syscall. The Job runner decides when to wait
+//! for readiness and retry a sequential read or write.
 
 use std::io;
 
-use super::{BlockingIo, RawFile};
+#[cfg(windows)]
+use super::BlockingIo;
+use super::RawFile;
 use crate::upstream::ported_fns;
 
 ported_fns! {
@@ -50,68 +52,55 @@ ported_fns! {
 }
 
 #[cfg(unix)]
-pub(in crate::filesystem) fn read_blocking(
+pub(in crate::filesystem) fn pread(
     file: RawFile,
     buffer: &mut [u8],
-    position: Option<u64>,
-    blocking: &impl BlockingIo,
+    position: u64,
 ) -> io::Result<usize> {
-    if let Some(position) = position {
-        // Native async waits for positioned Unix I/O without cancellation.
-        let result = unsafe {
-            libc::pread(
-                file,
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-                position as libc::off_t,
-            )
-        };
-        return if result < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(result as usize)
-        };
-    }
-    loop {
-        match blocking.run(|| read(file, buffer)) {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                blocking.run(|| wait_ready(file, libc::POLLIN))?;
-            }
-            result => return result,
-        }
+    let result = unsafe {
+        libc::pread(
+            file,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            position as libc::off_t,
+        )
+    };
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(result as usize)
     }
 }
 
 #[cfg(unix)]
-pub(in crate::filesystem) fn write_blocking(
+pub(in crate::filesystem) fn pwrite(
     file: RawFile,
     buffer: &[u8],
-    position: Option<u64>,
-    blocking: &impl BlockingIo,
+    position: u64,
 ) -> io::Result<usize> {
-    if let Some(position) = position {
-        let result = unsafe {
-            libc::pwrite(
-                file,
-                buffer.as_ptr().cast(),
-                buffer.len(),
-                position as libc::off_t,
-            )
-        };
-        return if result < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(result as usize)
-        };
+    let result = unsafe {
+        libc::pwrite(
+            file,
+            buffer.as_ptr().cast(),
+            buffer.len(),
+            position as libc::off_t,
+        )
+    };
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(result as usize)
     }
-    loop {
-        match blocking.run(|| write(file, buffer)) {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                blocking.run(|| wait_ready(file, libc::POLLOUT))?;
-            }
-            result => return result,
-        }
-    }
+}
+
+#[cfg(unix)]
+pub(in crate::filesystem) fn wait_readable(file: RawFile) -> io::Result<()> {
+    wait_ready(file, libc::POLLIN)
+}
+
+#[cfg(unix)]
+pub(in crate::filesystem) fn wait_writable(file: RawFile) -> io::Result<()> {
+    wait_ready(file, libc::POLLOUT)
 }
 
 #[cfg(unix)]
@@ -321,49 +310,10 @@ pub(in crate::filesystem) fn sync(file: RawFile, _only_data: bool) -> io::Result
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::filesystem::os::{DirectIo, raw_file};
-    use std::io::{Read, Seek, SeekFrom, Write};
 
-    #[test]
-    fn positioned_io_preserves_the_stream_position() {
-        let mut file = tempfile::tempfile().unwrap();
-        file.write_all(b"abcdef").unwrap();
-        file.seek(SeekFrom::Start(1)).unwrap();
-        let raw = raw_file(&file);
-
-        let mut buffer = [0; 2];
-        assert_eq!(
-            read_blocking(raw, &mut buffer, Some(4), &DirectIo).unwrap(),
-            2
-        );
-        assert_eq!(&buffer, b"ef");
-        assert_eq!(file.stream_position().unwrap(), 1);
-        assert_eq!(write_blocking(raw, b"XY", Some(3), &DirectIo).unwrap(), 2);
-        assert_eq!(file.stream_position().unwrap(), 1);
-
-        assert_eq!(
-            read_blocking(raw, &mut buffer[..1], None, &DirectIo).unwrap(),
-            1
-        );
-        assert_eq!(buffer[0], b'b');
-        assert_eq!(write_blocking(raw, b"Z", None, &DirectIo).unwrap(), 1);
-        assert_eq!(file.stream_position().unwrap(), 3);
-        assert_eq!(
-            read_blocking(raw, &mut buffer, Some(6), &DirectIo).unwrap(),
-            0
-        );
-        assert_eq!(file.stream_position().unwrap(), 3);
-
-        file.rewind().unwrap();
-        let mut contents = Vec::new();
-        file.read_to_end(&mut contents).unwrap();
-        assert_eq!(contents, b"abZXYf");
-    }
-
-    #[cfg(unix)]
     #[test]
     fn immediate_io_preserves_would_block_partial_reads_and_eof() {
         use std::os::fd::AsRawFd;
