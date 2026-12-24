@@ -1561,6 +1561,42 @@ fn package_configuration_errors_stop_before_compilation() {
 }
 
 #[test]
+fn deprecated_module_aliases_suggest_top_level_declarations() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.pkg"), "").unwrap();
+    for (option, key, loc, replacement) in [
+        ("deps: {}", "deps", "2:9-2:13", "import { ... }"),
+        (r#""import": []"#, "import", "2:9-2:17", "import { ... }"),
+    ] {
+        std::fs::write(
+            dir.join("moon.mod"),
+            format!("name = \"demo/app\"\noptions({option})\n"),
+        )
+        .unwrap();
+        let output = moon_cmd(&dir)
+            .args(["check", "--quiet", "--json"])
+            .assert()
+            .success()
+            .stderr_eq("");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(report["messages"], serde_json::json!([]));
+        let [warning] = report["diagnostics"].as_array().unwrap().as_slice() else {
+            panic!("expected one warning for {key}: {report}");
+        };
+        assert_eq!(warning["level"], "warning");
+        assert_eq!(warning["error_code"], 27);
+        assert_eq!(warning["loc"], loc);
+        assert_eq!(
+            warning["message"],
+            format!(
+                "`{key}` in `options(...)` is deprecated. Use `{replacement}` at the top level instead."
+            )
+        );
+    }
+}
+
+#[test]
 fn deprecated_module_options_are_located_before_compiling() {
     let dir = TestDir::new_empty();
     let path = dir.join("moon.mod");

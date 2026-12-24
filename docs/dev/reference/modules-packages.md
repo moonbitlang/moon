@@ -104,10 +104,9 @@ the module constraints, supported targets must be valid, and rule names must be
 unique. DSL-specific dependency restrictions and declaration precedence are
 handled by the DSL decoder.
 
-Each module dependency may be declared only once in `moon.mod`. Repeated names
-inside an `import` block, or between that block and `options(deps: ...)`, are
-errors even when the versions agree. Distinct dependencies from the two forms
-are combined.
+In `moon.mod`, use a top-level `import` block. `options(deps: ...)` still
+contributes dependencies and emits W0027. Repeating a dependency is an error
+even when the versions agree.
 
 Supported user inputs are the DSL and legacy JSON. Legacy module JSON uses
 `deps`, `warn-list`, `preferred-target`, and `supported-targets`; `rule` accepts
