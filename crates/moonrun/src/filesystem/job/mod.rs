@@ -520,9 +520,16 @@ impl Job {
                 runner::run_write_job(&request)
             }
             Kind::ReadConsole { file, len, result } => {
-                console::read(filesystem, file, *len, result)
+                let request = console::ReadRequest::prepare(filesystem, file, *len)?;
+                let units = console::read(&request)?;
+                let count = units.len() as i64;
+                *result = Some(units);
+                Ok(count)
             }
-            Kind::WriteConsole { file, data } => console::write(filesystem, file, data),
+            Kind::WriteConsole { file, data } => {
+                let request = console::WriteRequest::prepare(filesystem, file, data)?;
+                console::write(&request)
+            }
             Kind::FileKindByPath {
                 parent,
                 path,
@@ -902,6 +909,25 @@ mod tests {
         failed
             .copy_read_console_result(1, &mut guest, u32::MAX, u32::MAX, u32::MAX)
             .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsupported_console_jobs_release_the_file_and_write_buffer() {
+        use std::sync::Arc;
+
+        let fs = HostFs::default();
+        let file = Arc::new(Resource::invalid());
+        let retained = Arc::downgrade(&file);
+        let mut read = Job::read_console(Arc::clone(&file), 2);
+        let mut write = Job::write_console(file, vec![0xd83d, 0xde00]);
+
+        // The completed Jobs can outlive their inputs, even on an OS error.
+        assert_eq!(read.run(&fs), Err(AsyncHostError::Native(libc::ENOSYS)));
+        assert_eq!(write.run(&fs), Err(AsyncHostError::Native(libc::ENOSYS)));
+        assert!(retained.upgrade().is_none());
+        assert!(matches!(read.kind, Kind::ReadConsole { result: None, .. }));
+        assert!(matches!(write.kind, Kind::WriteConsole { data, .. } if data.capacity() == 0));
     }
 
     #[cfg(unix)]

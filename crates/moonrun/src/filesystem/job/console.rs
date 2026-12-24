@@ -16,6 +16,9 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
+//! Console requests own the open file and count UTF-16 code units throughout.
+//! Check the grant before taking either the file or the guest's write buffer.
+
 use crate::async_host::{AsyncHostError, AsyncHostResult};
 #[cfg(windows)]
 use crate::filesystem::raw_file_handle;
@@ -23,51 +26,76 @@ use crate::filesystem::{FsOperation, HostFs};
 use crate::resource::ResourceRef;
 use crate::upstream::ported_fns;
 
-ported_fns! {
-    #[ported(runtime = "thread_pool.c", original = "read_console_job_worker")]
-    pub(super) fn read(
+pub(super) struct ReadRequest {
+    file: ResourceRef,
+    len: usize,
+}
+
+impl ReadRequest {
+    pub(super) fn prepare(
         filesystem: &HostFs,
         file: &mut Option<ResourceRef>,
         len: u32,
-        result: &mut Option<Vec<u16>>,
-    ) -> AsyncHostResult<i64> {
+    ) -> AsyncHostResult<Self> {
         filesystem.authorize(FsOperation::ReadResource(
             file.as_deref().ok_or(AsyncHostError::Badf)?.file_grant(),
         ))?;
-        let file = file.take().ok_or(AsyncHostError::Badf)?;
+        let len = usize::try_from(len).map_err(|_| AsyncHostError::Fault)?;
+        Ok(Self {
+            file: file.take().ok_or(AsyncHostError::Badf)?,
+            len,
+        })
+    }
+}
 
+pub(super) struct WriteRequest {
+    file: ResourceRef,
+    data: Vec<u16>,
+}
+
+impl WriteRequest {
+    pub(super) fn prepare(
+        filesystem: &HostFs,
+        file: &mut Option<ResourceRef>,
+        data: &mut Vec<u16>,
+    ) -> AsyncHostResult<Self> {
+        filesystem.authorize(FsOperation::WriteResource(
+            file.as_deref().ok_or(AsyncHostError::Badf)?.file_grant(),
+        ))?;
+        Ok(Self {
+            file: file.take().ok_or(AsyncHostError::Badf)?,
+            data: std::mem::take(data),
+        })
+    }
+}
+
+ported_fns! {
+    #[ported(runtime = "thread_pool.c", original = "read_console_job_worker")]
+    pub(super) fn read(request: &ReadRequest) -> AsyncHostResult<Vec<u16>> {
+        let ReadRequest { file, len } = request;
         #[cfg(windows)]
         {
-            let handle = raw_file_handle(&file)?;
-            let mut buffer = vec![0_u16; len as usize];
+            let handle = raw_file_handle(file)?;
+            let mut buffer = vec![0_u16; *len];
             let count = crate::filesystem::os::console::read(
                 handle, &mut buffer, &super::CancellableIo,
             )?;
             buffer.truncate(count);
-            *result = Some(buffer);
-            Ok(count as i64)
+            Ok(buffer)
         }
         #[cfg(not(windows))]
         {
-            let _ = (file, len, result);
+            let _ = (file, len);
             Err(AsyncHostError::Native(libc::ENOSYS))
         }
     }
 
     #[ported(runtime = "thread_pool.c", original = "write_console_job_worker")]
-    pub(super) fn write(
-        filesystem: &HostFs,
-        file: &mut Option<ResourceRef>,
-        data: &[u16],
-    ) -> AsyncHostResult<i64> {
-        filesystem.authorize(FsOperation::WriteResource(
-            file.as_deref().ok_or(AsyncHostError::Badf)?.file_grant(),
-        ))?;
-        let file = file.take().ok_or(AsyncHostError::Badf)?;
-
+    pub(super) fn write(request: &WriteRequest) -> AsyncHostResult<i64> {
+        let WriteRequest { file, data } = request;
         #[cfg(windows)]
         {
-            let handle = raw_file_handle(&file)?;
+            let handle = raw_file_handle(file)?;
             let count = crate::filesystem::os::console::write(
                 handle, data, &super::CancellableIo,
             )?;
