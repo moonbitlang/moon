@@ -22,7 +22,7 @@ use std::{fs::File, io::BufReader};
 
 use serde::Deserialize;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RegistryConfig {
     pub api: String,
     pub index: String,

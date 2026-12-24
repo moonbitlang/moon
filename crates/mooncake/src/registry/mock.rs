@@ -154,7 +154,27 @@ impl Registry for MockRegistry {
         self.clone()
     }
 
-    fn version_info(
+    fn cached_latest_version(&self, name: &ModuleName) -> anyhow::Result<Option<Version>> {
+        Ok(self
+            .modules
+            .get(name)
+            .and_then(|versions| versions.last_key_value())
+            .map(|(version, _)| version.clone()))
+    }
+
+    async fn query_latest_version(
+        &self,
+        name: &ModuleName,
+        _user_log: &UserLog,
+    ) -> anyhow::Result<Version> {
+        // The fixture is the authoritative registry and has no separate cache.
+        self.cached_latest_version(name)?
+            .ok_or_else(|| super::RegistryModuleNotFound(name.clone()).into())
+    }
+}
+
+impl super::VersionReader for MockRegistry {
+    async fn read_version(
         &self,
         name: &ModuleName,
         version: &Version,
@@ -174,42 +194,15 @@ impl Registry for MockRegistry {
             ..Default::default()
         })
     }
-
-    fn cached_latest_version(&self, name: &ModuleName) -> anyhow::Result<Option<Version>> {
-        Ok(self
-            .modules
-            .get(name)
-            .and_then(|versions| versions.last_key_value())
-            .map(|(version, _)| version.clone()))
-    }
-
-    fn query_latest_version(
-        &self,
-        name: &ModuleName,
-        _user_log: &UserLog,
-    ) -> anyhow::Result<Version> {
-        // The fixture is the authoritative registry and has no separate cache.
-        self.cached_latest_version(name)?
-            .ok_or_else(|| super::RegistryModuleNotFound(name.clone()).into())
-    }
-}
-
-impl super::VersionReader for MockRegistry {
-    async fn read_version(
-        &self,
-        name: &ModuleName,
-        version: &Version,
-    ) -> anyhow::Result<RegistryVersionInfo> {
-        Registry::version_info(self, name, version)
-    }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::registry::VersionReader;
 
-    #[test]
-    fn test_mock_registry_add() {
+    #[tokio::test]
+    async fn test_mock_registry_add() {
         let mut registry = MockRegistry::new();
         registry
             .add_module_full("foo/bar", "0.2.0", [])
@@ -219,13 +212,15 @@ mod test {
         for version in ["0.1.0", "0.1.2", "0.2.0"] {
             assert!(
                 registry
-                    .version_info(&name, &version.parse().unwrap())
+                    .read_version(&name, &version.parse().unwrap())
+                    .await
                     .is_ok()
             );
         }
         assert!(
             registry
-                .version_info(&name, &Version::new(0, 1, 1))
+                .read_version(&name, &Version::new(0, 1, 1))
+                .await
                 .unwrap_err()
                 .is::<crate::registry::RegistryVersionNotFound>()
         );

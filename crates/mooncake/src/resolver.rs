@@ -329,27 +329,35 @@ fn warn_deprecated_dependencies<R: Registry>(
     }
 }
 
-#[tracing::instrument(level = "debug", skip_all)]
 pub(crate) fn resolve_modules<R: Registry>(
     config: &ModuleResolutionConfig<'_, R>,
     module_graph: ModuleDependencyGraph,
     user_log: &UserLog,
 ) -> Result<ModuleDependencyGraph, ModuleResolutionErrors> {
-    // The synchronous entry point drives the computation; the solver only
-    // describes it. Source acquisition starts after this boundary returns.
-    // TODO: Move runtime ownership to command orchestration when resolution
-    // and test execution share a runtime.
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    resolve_modules_on(&resolution_runtime()?, config, module_graph, user_log)
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) fn resolve_modules_on<R: Registry>(
+    runtime: &tokio::runtime::Runtime,
+    config: &ModuleResolutionConfig<'_, R>,
+    module_graph: ModuleDependencyGraph,
+    user_log: &UserLog,
+) -> Result<ModuleDependencyGraph, ModuleResolutionErrors> {
+    // Scope the solver's non-Send tasks to resolution, even when the caller
+    // reuses the runtime for downloads.
+    tokio::task::LocalSet::new().block_on(
+        runtime,
+        resolve_modules_with_solver(config, &mut MvsSolver, module_graph, user_log),
+    )
+}
+
+pub(crate) fn resolution_runtime() -> Result<tokio::runtime::Runtime, ModuleResolutionErrors> {
+    tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
-        .map_err(|error| {
-            ModuleResolutionErrors(vec![ModuleResolutionError::Other(error.into())])
-        })?;
-    tokio::task::LocalSet::new().block_on(
-        &runtime,
-        resolve_modules_with_solver(config, &mut MvsSolver, module_graph, user_log),
-    )
+        .map_err(|error| ModuleResolutionErrors(vec![ModuleResolutionError::Other(error.into())]))
 }
 
 #[cfg(test)]

@@ -412,27 +412,16 @@ See details in [Modules and packages](modules-packages.md).
 
 Registry configuration follows these rules.
 
-- `RegistryClient` selects either `GitIndex` or `HttpMetadata` for metadata
-  queries. HTTP storage is encapsulated by its internal `MetadataCache`, while
-  Git keeps its parsed index cache. The client also
-  searches the remote service and downloads and verifies package archives and
-  prebuilt wasm assets. Resolver code sees only the narrower `Registry`
-  capability.
-- The public `Registry` trait exposes exact-version metadata and two distinct
-  latest operations. `cached_latest_version` reads the locally known answer
-  without network access; `None` means no cached answer, not remote absence.
-  `query_latest_version` contacts the registry and retains the answer; it must
-  not silently fall back to a stale version. The Git client implements the
-  latter by synchronizing its index before reading it. Metadata refreshes do
-  not update `symbols.zip`; Git-mode `moon update` explicitly synchronizes the
-  index and symbols separately. A symbols failure warns without failing the
-  index update. MVS and deprecation checks read exact releases.
-  `resolve_cached_unversioned_path` resolves import
-  paths using cached latest answers only. The complete Git version map is an
-  internal cache, not a public cache trait. Queries preserve registry read
-  failures instead of reporting them as missing modules or cache misses.
-  Package source acquisition remains on `RegistryClient`; dependency-source
-  tests replace it through a crate-private seam.
+- `RegistryClient` uses the Git index by default. `MOON_REGISTRY_API=1` selects
+  HTTP metadata for every module, including those present in the index.
+- MVS reads exact releases through `Registry::version_reader`.
+  `cached_latest_version` and `resolve_cached_unversioned_path` only read local
+  records. A cache miss leaves the remote version unknown. Callers await
+  `query_latest_version` for a fresh answer and decide whether to use cached
+  data on failure.
+- In Git mode, a refresh synchronizes the index. Only `moon update` also
+  refreshes `symbols.zip`. A symbols failure warns without failing the index
+  update.
 - Command inputs become a `ModuleRequest::Versioned` or `Unversioned` request.
   Commands separately decide whether remote access is allowed; an unversioned
   request does not itself choose current or cached latest.
@@ -470,19 +459,10 @@ Registry configuration follows these rules.
 - Dynamic registry API reads share optional Bearer authentication from the
   saved login bound to that API base URL, regardless of module visibility.
   Download clients remain anonymous. See [Moon home layout](./moon-home-layout.md)
-  for credential compatibility and redirect boundaries. This does not add
-  authenticated metadata fallback to the local-index resolver.
+  for credentials, redirects, caching and frozen behavior.
 - Existing `registry`-format configurations and `MOONCAKES_REGISTRY` retain
   their former combined endpoint layout while users migrate to the split
   configuration.
-- MVS requests every declared dependency's exact version through
-  `Registry::version_info`, without constructing transport URLs or enumerating
-  version histories. The default adapter still reads the local Git index.
-  `MOON_REGISTRY_API=1` enables the experimental HTTP metadata adapter globally,
-  including modules already present in that index. The initial HTTP adapter
-  accepts public metadata only and sends no login credentials for resolver
-  requests. The configured server must support public metadata.
-  See [Moon home layout](./moon-home-layout.md) for caching and frozen behavior.
 
 [semver]: https://semver.org/
 [mvs]: https://go.dev/ref/mod#minimal-version-selection

@@ -242,6 +242,47 @@ mod tests {
     }
 
     #[test]
+    fn serial_and_parallel_extraction_publish_the_matching_sources() {
+        let registry = TestRegistry::new(false);
+        let (mut resolved, first) = test_env();
+        let version = Version::new(1, 0, 0);
+        let second = resolved.add_module(
+            ModuleSource::from_version("test/other".into(), version.clone()).unwrap(),
+            Arc::new(MoonMod {
+                name: "test/other".into(),
+                version: Some(version),
+                ..Default::default()
+            }),
+        );
+
+        for jobs in [1, 2] {
+            let sandbox = tempfile::TempDir::new().unwrap();
+            for cache in [
+                CacheRoot::Disabled,
+                global_cache(&sandbox.path().join("cache")),
+            ] {
+                let source = select(
+                    sandbox.path().join(".mooncakes"),
+                    &cache,
+                    &resolved,
+                    Some(jobs),
+                )
+                .unwrap();
+                let paths = source
+                    .ensure(&registry, &resolved, false, &user_log())
+                    .unwrap();
+                for id in [first, second] {
+                    let manifest =
+                        moonutil::manifest::read_dependency_module_manifest(&paths[id]).unwrap();
+                    let module = resolved.module_source(id);
+                    assert_eq!(manifest.name, module.name().to_string());
+                    assert_eq!(manifest.version.as_ref(), Some(module.version()));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn postadd_sources_are_cached_without_executing_hooks() {
         let sandbox = tempfile::TempDir::new().unwrap();
         let cache_dir = sandbox.path().join("cache");

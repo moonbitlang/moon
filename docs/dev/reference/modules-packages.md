@@ -402,21 +402,10 @@ available or required elsewhere in the graph; it is not silently substituted.
 This keeps publishing an unrelated release from changing an existing dependency
 graph, provided published versions and their metadata remain immutable.
 
-Registry traversal spawns each distinct exact-version query as it is discovered,
-without an application-level concurrency cap, and expands each completed result
-without waiting for its siblings. MVS exposes an asynchronous computation, awaited
-within a caller-owned Tokio runtime and `LocalSet`. The synchronous module-resolution
-entry point creates and drives that runtime; MVS does not configure or drive an
-executor. Its HTTP reader and connection pool live only during traversal. Version
-selection and final graph construction then compute directly from the gathered
-manifests. Source acquisition starts after module resolution returns.
-
-The resolution runtime uses Tokio's default blocking-pool limit. Git queries read
-module files from the complete local index on Tokio's blocking pool; parsed records
-are reused by subsequent synchronous queries, including checksum lookup. HTTP
-readers use asynchronous network I/O and run complete cache reads and publications
-on the blocking pool, sharing that cache with synchronous registry operations.
-These backend details remain outside MVS.
+MVS starts each distinct exact-version query on discovery, without a fixed
+concurrency cap. It expands results as they arrive. The caller owns the runtime.
+`sync_roots` reuses one I/O runtime for resolution and downloads. ZIP extraction
+runs separately after downloads finish.
 
 Manifests specify full version numbers, not version ranges. After traversal,
 MVS selects the highest version actually required in each compatibility bucket:

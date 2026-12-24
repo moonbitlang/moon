@@ -249,20 +249,19 @@ pub(super) fn install_binary(
     output: &CommandOutput,
 ) -> anyhow::Result<i32> {
     let user_log = output.user_log();
-    let registry = RegistryClient::configured(user_log);
-    let allow_remote = true;
-    let module = registry_queries::resolve_module(
-        &registry,
-        path.module_request()?,
-        allow_remote,
-        user_log,
-    )?;
-    user_log.info(format!("Installing {}@{}", module.name(), module.version()));
+    let (module, archive) = super::runtime::run_http(async {
+        let registry = RegistryClient::configured(user_log);
+        let module =
+            registry_queries::resolve_module(&registry, path.module_request()?, true, user_log)
+                .await?;
+        user_log.info(format!("Installing {}@{}", module.name(), module.version()));
 
+        let archive = registry.download_source(&module, user_log).await?;
+        Ok((module, archive))
+    })?;
     let tmp_dir = tempfile::TempDir::new().context("Failed to create temporary directory")?;
     let module_dir = tmp_dir.path();
-
-    registry.materialize_source_to(&module, module_dir, user_log)?;
+    archive.extract_to(module_dir)?;
     let manifest = moonutil::manifest::read_module_desc_file_in_dir(module_dir)?;
     legacy_postadd::warn_skipped(&manifest, user_log);
 

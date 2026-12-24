@@ -36,7 +36,7 @@ use moonutil::{
 use super::prepare::prepare_build_modules;
 use crate::{
     dependency_source, registry,
-    resolver::{ModuleResolutionConfig, resolve_modules},
+    resolver::{ModuleResolutionConfig, resolution_runtime, resolve_modules_on},
 };
 
 /// Policy for module resolution and dependency source acquisition.
@@ -109,7 +109,8 @@ pub fn sync_roots(
         warn_deprecated: true,
     };
 
-    let res = resolve_modules(&module_resolution_config, module_graph, user_log)?;
+    let runtime = resolution_runtime()?;
+    let res = resolve_modules_on(&runtime, &module_resolution_config, module_graph, user_log)?;
     let dependency_user_log = if options.quiet {
         user_log.with_level(log::LevelFilter::Error)
     } else {
@@ -117,8 +118,32 @@ pub fn sync_roots(
     };
     let dependency_source =
         dependency_source::select(mooncakes_dir, source_cache, &res, options.jobs)?;
+    let downloads = SourceDownloads { registry, runtime };
     let dependency_paths =
-        dependency_source.ensure(&registry, &res, options.frozen, &dependency_user_log)?;
+        dependency_source.ensure(&downloads, &res, options.frozen, &dependency_user_log)?;
 
     Ok((res, dependency_paths))
+}
+
+/// Drive registry I/O on the resolution runtime. The source stores hold their
+/// directory locks across these calls and start extraction outside the runtime.
+struct SourceDownloads {
+    registry: registry::RegistryClient,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl registry::RegistrySource for SourceDownloads {
+    fn source_archive_checksum(&self, module: &ModuleSource) -> anyhow::Result<String> {
+        self.runtime
+            .block_on(self.registry.source_archive_checksum(module))
+    }
+
+    fn download_archives(
+        &self,
+        sources: &[registry::SourceRequest],
+        user_log: &UserLog,
+    ) -> anyhow::Result<Vec<std::fs::File>> {
+        self.runtime
+            .block_on(self.registry.download_archives(sources, user_log))
+    }
 }
