@@ -24,7 +24,7 @@ use std::io;
 
 ported_fns! {
     #[ported(source = "src/fs/watch_kqueue.c", original = "moonbitlang_async_kqueue_watcher_create")]
-    pub(crate) fn create() -> io::Result<RawFile> {
+    pub(in crate::filesystem) fn create() -> io::Result<RawFile> {
         let kqueue = unsafe { libc::kqueue() };
         if kqueue < 0 {
             return Err(io::Error::last_os_error());

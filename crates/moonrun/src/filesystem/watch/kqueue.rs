@@ -16,16 +16,19 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use super::os::{RawFile, watch};
+use super::os::watch;
 use crate::async_host::{AsyncHostError, AsyncHostResult};
 use crate::filesystem::{FsOperation, FsTarget, HostFs};
 use crate::resource::Resource;
 use crate::upstream::ported_fns;
 use std::os::fd::AsRawFd;
-pub(crate) use watch::create;
 
 const EVENT_COUNT: usize = 1024;
 const EVENT_SIZE: usize = std::mem::size_of::<libc::kevent>();
+
+pub(crate) fn create() -> AsyncHostResult<Resource> {
+    Ok(Resource::new(watch::create()?))
+}
 
 ported_fns! {
     #[ported(
@@ -58,10 +61,11 @@ ported_fns! {
         original = "moonbitlang_async_kqueue_watcher_fetch_event"
     )]
     pub(crate) fn fetch_event(
-        kqueue: RawFile,
+        kqueue: &Resource,
         buffer: &mut [u8],
         len: u32,
     ) -> AsyncHostResult<i32> {
+        let kqueue = kqueue.as_fd()?.as_raw_fd();
         let len = usize::try_from(len).map_err(|_| AsyncHostError::Fault)?;
         let buffer = buffer.get_mut(..len).ok_or(AsyncHostError::Fault)?;
         let event_count = buffer.len() / EVENT_SIZE;
@@ -114,41 +118,31 @@ mod tests {
 
     #[test]
     fn extending_a_file_reports_only_the_write_event() {
-        let kqueue = Resource::new(create().unwrap());
+        let kqueue = create().unwrap();
         let mut file = tempfile::tempfile().unwrap();
         let watched = Resource::from_file(file.try_clone().unwrap(), FileGrant::UNTRACKED);
         add_file(&HostFs::default(), &kqueue, &watched, 7).unwrap();
 
         file.write_all(b"extended").unwrap();
         let mut buffer = vec![0; buffer_size() as usize];
-        assert_eq!(
-            fetch_event(
-                kqueue.as_fd().unwrap().as_raw_fd(),
-                &mut buffer,
-                buffer_size()
-            ),
-            Ok(1)
-        );
+        assert_eq!(fetch_event(&kqueue, &mut buffer, buffer_size()), Ok(1));
         assert_eq!(event_get_fd(&buffer, 0), Ok(7));
         assert_eq!(event_has_modify(&buffer, 0), Ok(true));
         assert_eq!(event_at(&buffer, 0).unwrap().fflags, libc::NOTE_WRITE);
 
-        assert_eq!(
-            fetch_event(
-                kqueue.as_fd().unwrap().as_raw_fd(),
-                &mut buffer,
-                buffer_size()
-            ),
-            Ok(0)
-        );
+        assert_eq!(fetch_event(&kqueue, &mut buffer, buffer_size()), Ok(0));
     }
 
     #[test]
     fn invalid_buffer_lengths_are_rejected_before_native_reads() {
-        assert_eq!(fetch_event(-1, &mut [], 1), Err(AsyncHostError::Fault));
+        let watcher = create().unwrap();
         assert_eq!(
-            fetch_event(-1, &mut [], 0),
-            Err(AsyncHostError::Native(libc::EBADF))
+            fetch_event(&watcher, &mut [], 1),
+            Err(AsyncHostError::Fault)
+        );
+        assert_eq!(
+            fetch_event(&Resource::invalid(), &mut [], 0),
+            Err(AsyncHostError::Badf)
         );
     }
 }

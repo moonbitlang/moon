@@ -39,6 +39,7 @@ use std::sync::Arc;
 use slotmap::{Key, KeyData};
 
 use crate::filesystem::HostFs;
+#[cfg(windows)]
 use crate::filesystem::RawFile as RawFd;
 use crate::guest_memory::{GuestMemory, GuestMemoryError};
 use crate::network::HostNetwork;
@@ -909,10 +910,9 @@ impl AsyncHost {
     }
 
     #[cfg(unix)]
-    pub(crate) fn insert_file_resource(&self, raw_fd: RawFd) -> HostHandle {
-        self.resources
-            .borrow_mut()
-            .insert_resource(Resource::new(raw_fd))
+    pub(crate) fn create_file_watcher(&self) -> AsyncHostResult<HostHandle> {
+        let watcher = crate::filesystem::watch::create()?;
+        Ok(self.resources.borrow_mut().insert_resource(watcher))
     }
 
     #[cfg(target_os = "macos")]
@@ -3782,7 +3782,7 @@ mod tests {
             .unwrap();
         host.run_job(open_job).unwrap();
         let file_handle = host.open_job_get_fd(open_job).unwrap();
-        let kqueue_handle = host.insert_file_resource(crate::filesystem::watch::create().unwrap());
+        let kqueue_handle = host.create_file_watcher().unwrap();
 
         assert_eq!(
             host.kqueue_watcher_add_file(kqueue_handle, file_handle),
