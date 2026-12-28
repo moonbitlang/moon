@@ -1265,7 +1265,7 @@ mod tests {
             let chunks = buffer.chunks_exact(2);
             assert!(chunks.remainder().is_empty());
             let units = chunks
-                .map(|bytes| u16::from_ne_bytes([bytes[0], bytes[1]]))
+                .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
                 .collect::<Vec<_>>();
             assert_eq!(units.last(), Some(&0));
             OsString::from_wide(&units[..units.len() - 1])

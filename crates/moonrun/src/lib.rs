@@ -37,6 +37,7 @@ mod guest_memory;
 pub mod ipc;
 mod memory_sanitizer;
 mod native_stack;
+mod native_string;
 mod network;
 mod policy;
 mod poll;

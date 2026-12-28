@@ -38,5 +38,5 @@ V8 and Wasmtime share [registration](../../src/core_api/registry.rs) of
    or raise a host-import exception.
 3. Release every successful Handle through `c_buffer/free`.
 
-See [origin tests](../../src/runtime/executable.rs), [native encoding](../../src/core_api.rs),
+See [origin tests](../../src/runtime/executable.rs), [native encoding](../../src/native_string.rs),
 [guest errors](../../tests/numeric_host_imports.rs) and the [MoonBit fixture](../../tests/test_cases/test_current_exe.in/main/main_test.mbt).

@@ -18,6 +18,7 @@
 
 use crate::async_host::{AsyncHostError, AsyncHostResult};
 use crate::guest_memory::GuestMemory;
+use crate::native_string;
 #[cfg(unix)]
 use crate::network::os::dns;
 use crate::network::os::{address, interface};
@@ -472,22 +473,7 @@ pub(super) fn if_nametoindex(context: &mut ImportContext<'_>, name: u32, name_le
 #[ported(source = "src/socket/socket.c")]
 pub(super) fn if_indextoname(context: &mut ImportContext<'_>, index: u32) -> u64 {
     match interface::if_indextoname(index) {
-        Ok(name) => {
-            #[cfg(unix)]
-            let bytes = {
-                use std::os::unix::ffi::OsStringExt;
-                let mut bytes = name.into_vec();
-                bytes.push(0);
-                bytes
-            };
-            #[cfg(windows)]
-            let bytes = {
-                use std::os::windows::ffi::OsStrExt;
-                name.encode_wide().chain(std::iter::once(0))
-                    .flat_map(u16::to_le_bytes).collect::<Vec<_>>()
-            };
-            context.host.buffers().publish(bytes.into_boxed_slice())
-        },
+        Ok(name) => context.host.buffers().publish(native_string::nul_terminated(name.into())),
         Err(error) => {
             context.host.record_error(error.into());
             crate::runtime::null_handle()
