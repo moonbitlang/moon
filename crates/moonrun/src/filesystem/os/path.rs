@@ -21,11 +21,22 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 use super::path_to_cstring;
 #[cfg(windows)]
 use super::path_to_wide;
+
+/// Keep the native path representation for comparisons. The guest-facing
+/// `realpath` operation can shorten Windows path prefixes.
+pub(crate) fn canonicalize(path: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(path)
+}
+
+pub(in crate::filesystem) fn is_symlink(path: &Path) -> io::Result<bool> {
+    std::fs::symlink_metadata(path).map(|metadata| metadata.is_symlink())
+}
 
 pub(in crate::filesystem) enum AccessMode {
     Exists,

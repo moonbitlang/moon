@@ -82,10 +82,10 @@ fn relative_path(directory: &Directory, path: &Path) -> Result<PathBuf, FsError>
         base.to_owned()
     } else if let Some(name) = host_path.file_name() {
         let parent = host_path.parent().ok_or(FsError::Denied)?;
-        fs::canonicalize(parent)?.join(name)
+        os::path::canonicalize(parent)?.join(name)
     } else {
         // A terminal `..` names a directory, not a removable entry.
-        fs::canonicalize(&host_path)?
+        os::path::canonicalize(&host_path)?
     };
     let relative = resolved
         .strip_prefix(base)

@@ -36,7 +36,7 @@ pub(in crate::filesystem) fn directory_path(handle: os::RawFile) -> Result<PathB
 
 pub(super) fn canonicalize_existing_prefix(path: &Path) -> Result<PathBuf, FsError> {
     for ancestor in path.ancestors() {
-        match std::fs::canonicalize(ancestor) {
+        match os::path::canonicalize(ancestor) {
             Ok(prefix) => {
                 let suffix = path.strip_prefix(ancestor).map_err(|_| FsError::Denied)?;
                 // Lexically cancelling a missing component with `..` could
@@ -53,7 +53,7 @@ pub(super) fn canonicalize_existing_prefix(path: &Path) -> Result<PathBuf, FsErr
         // link can redirect creation outside the authorized prefix. Strip a
         // directory suffix so lstat inspects the entry rather than following it.
         let entry: PathBuf = ancestor.components().collect();
-        match std::fs::symlink_metadata(entry) {
+        match os::path::is_symlink(&entry) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             _ => return Err(FsError::Denied),
         }
@@ -76,12 +76,12 @@ pub(crate) fn entry_before_directory_suffix(path: &Path) -> Option<PathBuf> {
 
 pub(super) fn canonicalize_entry_path(path: &Path) -> Result<PathBuf, FsError> {
     if let Some(entry) = entry_before_directory_suffix(path) {
-        if let Ok(resolved) = std::fs::canonicalize(path) {
+        if let Ok(resolved) = os::path::canonicalize(path) {
             return Ok(resolved);
         }
         // A dangling link is not a missing directory entry. Prefix fallback
         // would authorize the link's name while mkdir/rename may create its target.
-        if std::fs::symlink_metadata(entry).is_ok_and(|metadata| metadata.is_symlink()) {
+        if let Ok(true) = os::path::is_symlink(&entry) {
             return Err(FsError::Denied);
         }
         return canonicalize_existing_prefix(path);

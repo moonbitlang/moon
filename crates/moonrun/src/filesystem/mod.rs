@@ -41,6 +41,7 @@ pub(crate) use job::Job;
 pub(crate) use os::RawFile;
 pub(crate) use os::lock::errno_is_lock_violation;
 pub(crate) use os::openat::{Access as OpenAccess, CreateMode};
+pub(crate) use os::path::canonicalize;
 pub(crate) use os::pipe::pipe;
 #[cfg(unix)]
 pub(crate) use os::pipe::set_cloexec;

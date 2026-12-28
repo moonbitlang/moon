@@ -33,9 +33,7 @@ impl HostFs {
     pub(crate) fn remove_directory_all(&self, path: &Path) -> Result<(), FsError> {
         // Unix remove_dir_all also accepts a symlink as its root and unlinks it.
         #[cfg(unix)]
-        if std::fs::symlink_metadata(self.resolve_path(path.as_os_str()))
-            .is_ok_and(|metadata| metadata.is_symlink())
-        {
+        if let Ok(true) = os::path::is_symlink(Path::new(&self.resolve_path(path.as_os_str()))) {
             return self.unlink_file(path);
         }
 
