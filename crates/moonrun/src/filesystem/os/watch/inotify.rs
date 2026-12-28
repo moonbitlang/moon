@@ -24,7 +24,7 @@ use std::{ffi::OsStr, io};
 
 ported_fns! {
     #[ported(source = "src/fs/watch_inotify.c", original = "moonbitlang_async_inotify_create")]
-    pub(crate) fn create() -> io::Result<RawFile> {
+    pub(in crate::filesystem) fn create() -> io::Result<RawFile> {
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if fd < 0 {
             Err(io::Error::last_os_error())
@@ -55,7 +55,7 @@ ported_fns! {
     }
 
     #[ported(source = "src/fs/watch_inotify.c", original = "moonbitlang_async_inotify_remove_file")]
-    pub(crate) fn remove_file(inotify: RawFile, wd: i32) -> io::Result<()> {
+    pub(in crate::filesystem) fn remove_file(inotify: RawFile, wd: i32) -> io::Result<()> {
         if unsafe { libc::inotify_rm_watch(inotify, wd) } < 0 {
             Err(io::Error::last_os_error())
         } else {

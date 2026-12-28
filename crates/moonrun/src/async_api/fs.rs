@@ -29,6 +29,33 @@ use super::context::ImportContext;
 use super::os_string::encode_guest_units;
 use super::provenance::ported_imports;
 
+#[cfg(unix)]
+fn create_watcher(context: &ImportContext<'_>) -> u64 {
+    match context.host.create_file_watcher() {
+        Ok(handle) => handle,
+        Err(error) => {
+            context.host.record_error(error);
+            context.host.invalid_fd()
+        }
+    }
+}
+
+#[cfg(unix)]
+fn fetch_watch_event(context: &ImportContext<'_>, watcher: u64, buffer: u64, len: u32) -> i32 {
+    let result = context.host.with_resource(watcher, |watcher| {
+        context.host.buffers().with_buffer_mut(buffer, |buffer| {
+            crate::filesystem::watch::fetch_event(watcher, buffer, len)
+        })
+    });
+    match result {
+        Ok(n) => n,
+        Err(error) => {
+            context.host.record_error(error);
+            -1
+        }
+    }
+}
+
 ported_imports! {
 pub(super) fn get_tmp_path_len(context: &mut ImportContext<'_>) -> i32 {
     match context
@@ -162,13 +189,7 @@ pub(super) fn dir_entry_file_id(
 )]
 #[cfg(target_os = "linux")]
 pub(super) fn inotify_create(context: &mut ImportContext<'_>) -> u64 {
-    match watch_inotify::create() {
-        Ok(fd) => context.host.insert_file_resource(fd),
-        Err(error) => {
-            context.host.record_error(error.into());
-            context.host.invalid_fd()
-        }
-    }
+    create_watcher(context)
 }
 
 #[ported(
@@ -181,13 +202,9 @@ pub(super) fn inotify_remove_file(
     watcher: u64,
     wd: u64,
 ) -> i32 {
-    use std::os::fd::AsRawFd;
-
     let result = (|| {
         let wd = i32::try_from(wd).map_err(|_| AsyncHostError::Inval)?;
-        context.host.with_resource(watcher, |watcher| {
-            watch_inotify::remove_file(watcher.as_fd()?.as_raw_fd(), wd).map_err(Into::into)
-        })
+        context.host.with_resource(watcher, |watcher| watch_inotify::remove_file(watcher, wd))
     })();
     zero_or_minus_one(context, result)
 }
@@ -212,21 +229,7 @@ pub(super) fn inotify_fetch_event(
     buffer: u64,
     len: u32,
 ) -> i32 {
-    use std::os::fd::AsRawFd;
-
-    let result = (|| {
-        let watcher = context.host.acquire_resource(watcher)?;
-        context.host.buffers().with_buffer_mut(buffer, |buffer| {
-            watch_inotify::fetch_event(watcher.as_fd()?.as_raw_fd(), buffer, len)
-        })
-    })();
-    match result {
-        Ok(n) => n,
-        Err(error) => {
-            context.host.record_error(error);
-            -1
-        }
-    }
+    fetch_watch_event(context, watcher, buffer, len)
 }
 
 #[ported(
@@ -312,13 +315,7 @@ pub(super) fn inotify_event_has_ignore(
 )]
 #[cfg(target_os = "macos")]
 pub(super) fn kqueue_watcher_create(context: &mut ImportContext<'_>) -> u64 {
-    match watch_kqueue::create() {
-        Ok(fd) => context.host.insert_file_resource(fd),
-        Err(error) => {
-            context.host.record_error(error.into());
-            context.host.invalid_fd()
-        }
-    }
+    create_watcher(context)
 }
 
 #[ported(
@@ -359,21 +356,7 @@ pub(super) fn kqueue_watcher_fetch_event(
     buffer: u64,
     len: u32,
 ) -> i32 {
-    use std::os::fd::AsRawFd;
-
-    let result = (|| {
-        let kqueue = context.host.acquire_resource(kqueue)?;
-        context.host.buffers().with_buffer_mut(buffer, |buffer| {
-            watch_kqueue::fetch_event(kqueue.as_fd()?.as_raw_fd(), buffer, len)
-        })
-    })();
-    match result {
-        Ok(n) => n,
-        Err(error) => {
-            context.host.record_error(error);
-            -1
-        }
-    }
+    fetch_watch_event(context, kqueue, buffer, len)
 }
 
 #[ported(
@@ -534,4 +517,58 @@ fn zero_or_minus_one(context: &ImportContext<'_>, result: AsyncHostResult<()>) -
     }
 }
 
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[cfg(target_os = "linux")]
+    use super::{inotify_create as create, inotify_fetch_event as fetch};
+    #[cfg(target_os = "macos")]
+    use super::{kqueue_watcher_create as create, kqueue_watcher_fetch_event as fetch};
+    use crate::runtime::{Executable, Runtime, RuntimeConfig};
+
+    #[test]
+    fn watcher_imports_preserve_handle_and_buffer_errors() {
+        let runtime = Runtime::new(
+            RuntimeConfig::default(),
+            Executable::unavailable(),
+            crate::signal_channel().1,
+        )
+        .unwrap();
+        let host = runtime.async_host();
+        let mut context = ImportContext {
+            host,
+            filesystem: runtime.filesystem(),
+            memory: Err(AsyncHostError::Fault),
+            termination_request: &Default::default(),
+        };
+        let watcher = create(&mut context);
+        let buffer = host.buffers().allocate(64).unwrap();
+        assert_eq!(fetch(&mut context, watcher, buffer, 64), 0);
+        assert_eq!(fetch(&mut context, watcher, buffer, 65), -1);
+        assert_eq!(host.get_errno(), libc::EFAULT);
+
+        // Stdio has a valid guest handle but cannot be borrowed as a watcher.
+        // Resolve the buffer handle before that check, and its length after it.
+        let stdin = host.std_handle(0).unwrap();
+        assert_eq!(fetch(&mut context, stdin, buffer, 65), -1);
+        assert_eq!(host.get_errno(), libc::EINVAL);
+        host.buffers().free(buffer).unwrap();
+        assert_eq!(fetch(&mut context, stdin, buffer, 65), -1);
+        assert_eq!(host.get_errno(), libc::EBADF);
+
+        host.close_fd(watcher).unwrap();
+        assert_eq!(
+            host.acquire_resource(watcher).unwrap_err(),
+            AsyncHostError::Badf
+        );
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(inotify_remove_file(&mut context, watcher, u64::MAX), -1);
+            assert_eq!(host.get_errno(), libc::EINVAL);
+            assert_eq!(inotify_remove_file(&mut context, watcher, 0), -1);
+            assert_eq!(host.get_errno(), libc::EBADF);
+        }
+    }
 }

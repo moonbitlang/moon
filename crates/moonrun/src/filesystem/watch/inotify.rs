@@ -16,13 +16,22 @@
 //
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
-use super::os::{RawFile, watch};
+use super::os::watch;
 use crate::async_host::{AsyncHostError, AsyncHostResult};
+use crate::resource::Resource;
 use crate::upstream::ported_fns;
-pub(crate) use watch::{create, remove_file};
+use std::os::fd::AsRawFd;
 
 const EVENT_HEADER_SIZE: usize = std::mem::size_of::<libc::inotify_event>();
 const NAME_MAX: usize = 255;
+
+pub(crate) fn create() -> AsyncHostResult<Resource> {
+    Ok(Resource::new(watch::create()?))
+}
+
+pub(crate) fn remove_file(inotify: &Resource, wd: i32) -> AsyncHostResult<()> {
+    Ok(watch::remove_file(inotify.as_fd()?.as_raw_fd(), wd)?)
+}
 
 ported_fns! {
     #[ported(
@@ -39,10 +48,11 @@ ported_fns! {
         original = "moonbitlang_async_inotify_fetch_event"
     )]
     pub(crate) fn fetch_event(
-        inotify: RawFile,
+        inotify: &Resource,
         buffer: &mut [u8],
         len: u32,
     ) -> AsyncHostResult<i32> {
+        let inotify = inotify.as_fd()?.as_raw_fd();
         let len = usize::try_from(len).map_err(|_| AsyncHostError::Fault)?;
         let buffer = buffer.get_mut(..len).ok_or(AsyncHostError::Fault)?;
         i32::try_from(watch::fetch_event(inotify, buffer)?).map_err(|_| AsyncHostError::Fault)
@@ -122,12 +132,11 @@ fn event_at(buffer: &[u8], offset: u32) -> AsyncHostResult<libc::inotify_event> 
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     #[test]
     fn watching_a_file_preserves_events_and_nonblocking_reads() {
-        let watcher = unsafe { OwnedFd::from_raw_fd(create().unwrap()) };
-        let fd = watcher.as_raw_fd();
+        let watcher = create().unwrap();
+        let fd = watcher.as_fd().unwrap().as_raw_fd();
         assert_ne!(
             unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
             0
@@ -139,29 +148,39 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         let wd = watch::add_file(fd, file.path().as_os_str(), false).unwrap();
         let mut buffer = vec![0; event_buffer_size() as usize];
-        assert_eq!(fetch_event(fd, &mut buffer, event_buffer_size()), Ok(0));
+        assert_eq!(
+            fetch_event(&watcher, &mut buffer, event_buffer_size()),
+            Ok(0)
+        );
 
         file.write_all(b"changed").unwrap();
-        let count = fetch_event(fd, &mut buffer, event_buffer_size()).unwrap();
+        let count = fetch_event(&watcher, &mut buffer, event_buffer_size()).unwrap();
         assert!(count > 0);
         let events = &buffer[..count as usize];
         assert_eq!(event_get_wd(events, 0), Ok(wd));
         assert_eq!(event_has_relevant_event(events, 0), Ok(true));
         assert_eq!(event_get_size(events, 0), Ok(count as u32));
-        assert_eq!(fetch_event(fd, &mut buffer, event_buffer_size()), Ok(0));
+        assert_eq!(
+            fetch_event(&watcher, &mut buffer, event_buffer_size()),
+            Ok(0)
+        );
 
-        remove_file(fd, wd).unwrap();
-        let count = fetch_event(fd, &mut buffer, event_buffer_size()).unwrap();
+        remove_file(&watcher, wd).unwrap();
+        let count = fetch_event(&watcher, &mut buffer, event_buffer_size()).unwrap();
         assert!(count > 0);
         assert_eq!(event_has_ignore(&buffer[..count as usize], 0), Ok(true));
     }
 
     #[test]
     fn invalid_buffer_lengths_are_rejected_before_native_reads() {
-        assert_eq!(fetch_event(-1, &mut [], 1), Err(AsyncHostError::Fault));
+        let watcher = create().unwrap();
         assert_eq!(
-            fetch_event(-1, &mut [], 0),
-            Err(AsyncHostError::Native(libc::EBADF))
+            fetch_event(&watcher, &mut [], 1),
+            Err(AsyncHostError::Fault)
+        );
+        assert_eq!(
+            fetch_event(&Resource::invalid(), &mut [], 0),
+            Err(AsyncHostError::Badf)
         );
     }
 }
