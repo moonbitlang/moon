@@ -46,6 +46,8 @@ use crate::network::HostNetwork;
 #[cfg(windows)]
 use crate::poll;
 use crate::poll::PollTable;
+#[cfg(unix)]
+use crate::process::SpawnOptions;
 use crate::process::{HostProcess, ProcessInputs};
 use crate::resource::{Resource, ResourceClass, ResourcePublication, ResourceRef};
 use crate::run_signal::SignalReceiver;
@@ -1265,12 +1267,15 @@ impl AsyncHost {
     }
 
     #[cfg(unix)]
-    pub(crate) fn thread_pool_child_signal_mask(&self) -> AsyncHostResult<libc::sigset_t> {
-        self.thread_pool_registration
-            .borrow()
-            .is_some()
-            .then_some(self.child_signal_mask)
-            .ok_or(AsyncHostError::Badf)
+    pub(crate) fn unix_spawn_options(&self) -> AsyncHostResult<SpawnOptions> {
+        if self.thread_pool_registration.borrow().is_none() {
+            return Err(AsyncHostError::Badf);
+        }
+        // Pool initialization blocks SIGCHLD on this thread. Children inherit
+        // the Runtime's saved mask.
+        Ok(SpawnOptions {
+            child_signal_mask: self.child_signal_mask,
+        })
     }
 
     #[cfg(windows)]
@@ -2680,7 +2685,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn thread_pool_exposes_its_concrete_child_signal_mask_only_while_active() {
+    fn unix_spawn_options_require_an_active_pool_and_preserve_the_runtime_mask() {
         let mut child_signal_mask = unsafe { std::mem::zeroed::<libc::sigset_t>() };
         assert_eq!(unsafe { libc::sigemptyset(&mut child_signal_mask) }, 0);
         assert_eq!(
@@ -2690,23 +2695,18 @@ mod tests {
 
         let mut host = default_host();
         host.child_signal_mask = child_signal_mask;
-        assert!(matches!(
-            host.thread_pool_child_signal_mask(),
-            Err(AsyncHostError::Badf)
-        ));
+        assert_eq!(host.unix_spawn_options().unwrap_err(), AsyncHostError::Badf);
 
         let poll = host.poll_create().unwrap();
         host.init_thread_pool(poll).unwrap();
 
-        let child = host.thread_pool_child_signal_mask().unwrap();
+        let child = host.unix_spawn_options().unwrap().child_signal_mask;
         assert_eq!(unsafe { libc::sigismember(&child, libc::SIGINT) }, 1);
+        assert_eq!(unsafe { libc::sigismember(&child, libc::SIGCHLD) }, 0);
         assert_eq!(unsafe { libc::sigismember(&child, libc::SIGTERM) }, 0);
 
         host.destroy_thread_pool();
-        assert!(matches!(
-            host.thread_pool_child_signal_mask(),
-            Err(AsyncHostError::Badf)
-        ));
+        assert_eq!(host.unix_spawn_options().unwrap_err(), AsyncHostError::Badf);
     }
 
     #[test]
