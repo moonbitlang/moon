@@ -29,6 +29,7 @@ use super::{
     net::NetRules,
     process::ProcessRules,
 };
+use crate::filesystem;
 use crate::runtime::EnvConfig;
 
 /// One selected file's construction inputs. Only `policy` is inherited;
@@ -95,7 +96,7 @@ fn resolve_fs_rules(rules: Vec<FsRuleConfig>, directory: &Path) -> anyhow::Resul
                     return Ok(FsRule::Any);
                 }
                 let path = directory.join(root);
-                let root = std::fs::canonicalize(&path).with_context(|| {
+                let root = filesystem::canonicalize(&path).with_context(|| {
                     format!(
                         "failed to resolve sandbox filesystem root {}",
                         path.display()
@@ -126,9 +127,10 @@ fn resolve_fs_rules(rules: Vec<FsRuleConfig>, directory: &Path) -> anyhow::Resul
                                 .any(|part| matches!(part, Component::Prefix(_)))),
                     "filesystem glob cannot use a drive-relative or root-relative base"
                 );
-                let base = std::fs::canonicalize(directory.join(&anchor)).with_context(|| {
-                    format!("failed to resolve filesystem glob base for {glob:?}")
-                })?;
+                let base =
+                    filesystem::canonicalize(&directory.join(&anchor)).with_context(|| {
+                        format!("failed to resolve filesystem glob base for {glob:?}")
+                    })?;
                 let pattern = path.strip_prefix(anchor)?;
                 // Glob separators are explicit. Backslash is a native separator on
                 // Windows and a literal filename character on Unix, never an escape.
