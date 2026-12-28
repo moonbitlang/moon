@@ -26,6 +26,7 @@ use std::ffi::OsString;
 use std::io;
 
 use crate::async_host::{AsyncHostError, AsyncHostResult};
+use crate::native_string;
 use crate::resource::{Resource, ResourcePublication, ResourceRef};
 use crate::upstream::ported_fns;
 
@@ -508,21 +509,8 @@ ported_fns! {
         let path = filesystem.resolve_path(&std::mem::take(path));
 
         let resolved = os::path::realpath(&path)?;
-        // The async ABI publishes a NUL-terminated native string as a C buffer.
-        #[cfg(unix)]
-        let bytes = {
-            use std::os::unix::ffi::OsStringExt;
-            let mut bytes = resolved.into_vec();
-            bytes.push(0);
-            bytes
-        };
-        #[cfg(windows)]
-        let bytes = {
-            use std::os::windows::ffi::OsStrExt;
-            resolved.encode_wide().chain(std::iter::once(0))
-                .flat_map(u16::to_ne_bytes).collect::<Vec<_>>()
-        };
-        *result = Some(RealpathJobResult::Unpublished(bytes.into_boxed_slice()));
+        let buffer = native_string::nul_terminated(resolved.into());
+        *result = Some(RealpathJobResult::Unpublished(buffer));
         Ok(0)
     }
 }

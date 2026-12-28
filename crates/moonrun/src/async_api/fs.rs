@@ -24,6 +24,7 @@ use crate::filesystem::watch as watch_inotify;
 use crate::filesystem::watch as watch_kqueue;
 #[cfg(windows)]
 use crate::filesystem::watch as watch_windows;
+use crate::native_string;
 
 use super::context::ImportContext;
 use super::os_string::encode_guest_units;
@@ -91,19 +92,7 @@ pub(super) fn get_tmp_path(context: &mut ImportContext<'_>, ptr: u32, len: u32) 
 // Guests should use fs/get_tmp_path_len and fs/get_tmp_path.
 pub(super) fn get_tmp_path_buffer(context: &mut ImportContext<'_>) -> AsyncHostResult<u64> {
     let path = context.filesystem().temp_dir()?;
-    #[cfg(unix)]
-    let bytes = {
-        use std::os::unix::ffi::OsStringExt;
-        let mut bytes = path.into_vec();
-        bytes.push(0);
-        bytes
-    };
-    #[cfg(windows)]
-    let bytes = {
-        use std::os::windows::ffi::OsStrExt;
-        path.encode_wide().chain([0]).flat_map(u16::to_ne_bytes).collect::<Vec<_>>()
-    };
-    Ok(context.host.buffers().publish(bytes.into_boxed_slice()))
+    Ok(context.host.buffers().publish(native_string::nul_terminated(path.into())))
 }
 
 #[ported(source = "src/internal/fd_util/stub.c")]

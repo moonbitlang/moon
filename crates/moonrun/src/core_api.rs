@@ -27,6 +27,7 @@ pub(crate) use registry::register;
 use std::{ffi::OsStr, path::Path};
 
 use crate::async_host::AsyncHostResult;
+use crate::native_string;
 use crate::runtime::Runtime;
 
 pub(crate) const MOONBIT_CORE_MODULE: &str = "moonbitlang/core";
@@ -62,12 +63,7 @@ fn buffer_to_handle(runtime: &Runtime, buffer: AsyncHostResult<Box<[u8]>>) -> u6
 }
 
 fn path_to_native_string_buffer(path: &Path) -> Box<[u8]> {
-    // Preserve the existing executable-path ABI's native NUL terminator.
-    let mut bytes = native_string_bytes(path.as_os_str());
-    bytes.push(0);
-    #[cfg(windows)]
-    bytes.push(0);
-    bytes.into_boxed_slice()
+    native_string::nul_terminated(path.as_os_str().into())
 }
 
 #[cfg(unix)]
