@@ -19,7 +19,9 @@
 use crate::async_host::{AsyncHostError, AsyncHostResult};
 use crate::filesystem::Job as FilesystemJob;
 use crate::guest_memory::GuestMemory;
-use crate::process::{Job as ProcessJob, SpawnOptions};
+use crate::process::Job as ProcessJob;
+#[cfg(windows)]
+use crate::process::SpawnOptions;
 use crate::resource::{ResourceClass, ResourceRef};
 use crate::thread_pool;
 
@@ -762,9 +764,7 @@ pub(super) fn make_spawn_job_unix(
     let stdin = optional_resource(context, stdin)?;
     let stdout = optional_resource(context, stdout)?;
     let stderr = optional_resource(context, stderr)?;
-    let options = SpawnOptions {
-        child_signal_mask: context.host.thread_pool_child_signal_mask()?,
-    };
+    let options = context.host.unix_spawn_options()?;
     context
         .host
         .insert_job(ProcessJob::spawn_unix(
@@ -795,9 +795,7 @@ pub(super) fn spawn_job_unix(
     let stdin = optional_resource(context, stdin)?;
     let stdout = optional_resource(context, stdout)?;
     let stderr = optional_resource(context, stderr)?;
-    let options = SpawnOptions {
-        child_signal_mask: context.host.thread_pool_child_signal_mask()?,
-    };
+    let options = context.host.unix_spawn_options()?;
     context
         .host
         .insert_job(ProcessJob::spawn_unix(
