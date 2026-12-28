@@ -525,12 +525,9 @@ pub(super) fn recvfrom(
     let host = context.host;
     let result = context.with_memory_mut(|memory| {
         let buf = buf.checked_add(offset).ok_or(AsyncHostError::Fault)?;
-        memory.read_exact(buf, len)?;
-        let mut data = vec![0; usize::try_from(len).map_err(|_| AsyncHostError::Fault)?];
-        let mut addr_data = memory.read_exact(addr, addr_len)?.to_vec();
-        let n = host.recv_from(fd, &mut data, &mut addr_data)?;
-        memory.write_exact(buf, &data[..n])?;
-        memory.write_exact(addr, &addr_data)?;
+        let n = recvfrom_into(memory, buf, len, addr, addr_len, |data, address| {
+            host.recv_from(fd, data, address)
+        })?;
         i32::try_from(n).map_err(|_| AsyncHostError::Fault)
     });
     match result {
@@ -680,4 +677,76 @@ fn zero_or_minus_one(context: &mut ImportContext<'_>, result: AsyncHostResult<()
         }
     }
 }
+}
+
+#[cfg(unix)]
+fn recvfrom_into(
+    memory: &mut [u8],
+    buf: u32,
+    len: u32,
+    addr: u32,
+    addr_len: u32,
+    receive: impl FnOnce(&mut [u8], &mut [u8]) -> AsyncHostResult<usize>,
+) -> AsyncHostResult<usize> {
+    use crate::guest_memory::guest_range;
+    use std::slice::GetDisjointMutError;
+
+    let ranges = [guest_range(buf, len)?, guest_range(addr, addr_len)?];
+    match memory.get_disjoint_mut(ranges) {
+        Ok([data, address]) => receive(data, address),
+        Err(GetDisjointMutError::IndexOutOfBounds) => Err(AsyncHostError::Fault),
+        Err(GetDisjointMutError::OverlappingIndices) => {
+            // The address is both input and output. Preserve the original
+            // address-last write order, including the unused tail.
+            let mut address = memory.read_exact(addr, addr_len)?.to_vec();
+            let n = receive(memory.read_exact_mut(buf, len)?, &mut address)?;
+            memory.write_exact(addr, &address)?;
+            Ok(n)
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recvfrom_borrows_disjoint_guest_buffers() {
+        let mut memory = [0u8; 16];
+        let payload = memory[8..].as_ptr();
+        let address = memory.as_ptr();
+        let n = recvfrom_into(&mut memory, 8, 8, 0, 8, |data, addr| {
+            assert_eq!(data.as_ptr(), payload);
+            assert_eq!(addr.as_ptr(), address);
+            data[..2].copy_from_slice(b"hi");
+            addr[0] = 1;
+            Ok(2)
+        });
+        assert_eq!(n, Ok(2));
+        assert_eq!(&memory[8..11], b"hi\0");
+        assert_eq!(memory[0], 1);
+    }
+
+    #[test]
+    fn recvfrom_checks_both_ranges_before_consuming_a_datagram() {
+        let mut memory = [0u8; 16];
+        for (data, addr) in [(9, 0), (0, 9), (u32::MAX, 0)] {
+            let result = recvfrom_into(&mut memory, data, 8, addr, 8, |_, _| {
+                panic!("an invalid output must not consume a datagram")
+            });
+            assert_eq!(result, Err(AsyncHostError::Fault));
+        }
+    }
+
+    #[test]
+    fn recvfrom_writes_the_whole_address_last_on_overlap() {
+        let mut memory = *b"........";
+        let n = recvfrom_into(&mut memory, 0, 8, 2, 4, |data, addr| {
+            data.copy_from_slice(b"abcdefgh");
+            addr[..2].copy_from_slice(b"IP");
+            Ok(8)
+        });
+        assert_eq!(n, Ok(8));
+        assert_eq!(&memory, b"abIP..gh");
+    }
 }
