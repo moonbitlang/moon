@@ -35,16 +35,14 @@ pub(crate) trait GuestMemory {
     fn bytes_mut(&mut self) -> &mut [u8];
 
     fn read_exact(&self, offset: u32, len: u32) -> GuestMemoryResult<&[u8]> {
-        let (offset, end) = guest_bounds(offset, len)?;
         self.bytes()
-            .get(offset..end)
+            .get(guest_range(offset, len)?)
             .ok_or(GuestMemoryError::OutOfBounds)
     }
 
     fn read_exact_mut(&mut self, offset: u32, len: u32) -> GuestMemoryResult<&mut [u8]> {
-        let (offset, end) = guest_bounds(offset, len)?;
         self.bytes_mut()
-            .get_mut(offset..end)
+            .get_mut(guest_range(offset, len)?)
             .ok_or(GuestMemoryError::OutOfBounds)
     }
 
@@ -75,13 +73,13 @@ pub(crate) trait GuestMemory {
     }
 }
 
-fn guest_bounds(offset: u32, len: u32) -> GuestMemoryResult<(usize, usize)> {
+pub(crate) fn guest_range(offset: u32, len: u32) -> GuestMemoryResult<std::ops::Range<usize>> {
     let offset = usize::try_from(offset).map_err(|_| GuestMemoryError::OutOfBounds)?;
     let len = usize::try_from(len).map_err(|_| GuestMemoryError::OutOfBounds)?;
     let end = offset
         .checked_add(len)
         .ok_or(GuestMemoryError::OutOfBounds)?;
-    Ok((offset, end))
+    Ok(offset..end)
 }
 
 impl GuestMemory for [u8] {
