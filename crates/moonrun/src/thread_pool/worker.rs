@@ -73,7 +73,7 @@ pub(crate) struct CompletedJob {
 #[derive(Debug)]
 // The worker removes its Job from `state` while running it, but cancellation
 // still needs to distinguish an idle worker from an active operation. Most
-// jobs are cancelled through the worker thread; process waits instead retain
+// jobs are cancelled through the worker thread; event-based waits instead retain
 // the job's dedicated cancellation event until that operation returns.
 enum RunningCancellation {
     Idle,
@@ -81,7 +81,7 @@ enum RunningCancellation {
 }
 
 #[cfg(windows)]
-enum WorkerCancellationTarget {
+pub(crate) enum WorkerCancellationTarget {
     Thread,
     Resource(ResourceRef),
 }
@@ -125,7 +125,7 @@ struct WorkerShared {
 // OS thread and follows thread_pool.c's worker state machine: run current job,
 // publish completion, wait until MoonBit either assigns another job or parks it.
 // Joining consumes the Worker.
-pub(super) struct Worker {
+pub(crate) struct Worker {
     shared: Arc<WorkerShared>,
     thread: JoinHandle<()>,
 }
@@ -157,7 +157,7 @@ fn init_worker_signal_handler() {
 ported_fns! {
 impl Worker {
     #[ported(runtime = "thread_pool.c", original = "moonbit_rt_spawn_worker")]
-    pub(super) fn spawn(
+    pub(crate) fn spawn(
         first_job: WorkerJob,
         mut run_job: impl FnMut(&mut WorkerJob) + Send + 'static,
         completed: mpsc::Sender<CompletedJob>,
@@ -317,7 +317,7 @@ impl Worker {
     }
 
     #[cfg(windows)]
-    fn cancellation_target(&self) -> WorkerCancellationTarget {
+    pub(crate) fn cancellation_target(&self) -> WorkerCancellationTarget {
         let state = self.shared.state.lock().unwrap();
         match &state.running_cancel {
             RunningCancellation::Active(Some(cancel)) => {
@@ -332,7 +332,7 @@ impl Worker {
         }
     }
 
-    pub(super) fn cancel(&self) -> AsyncHostResult<CancellationOutcome> {
+    pub(crate) fn cancel(&self) -> AsyncHostResult<CancellationOutcome> {
         #[cfg(unix)]
         self.shared.cancellation.disable_retry();
         self.cancel_inner()
@@ -406,9 +406,12 @@ impl Worker {
             use std::os::windows::io::AsRawHandle;
             use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
             use windows_sys::Win32::System::IO::CancelSynchronousIo;
+            use windows_sys::Win32::System::Threading::SetEvent;
 
             if let WorkerCancellationTarget::Resource(cancel) = self.cancellation_target() {
-                crate::process::cancel_wait(&cancel)?;
+                if unsafe { SetEvent(cancel.as_handle()?.as_raw_handle()) } == 0 {
+                    return Err(AsyncHostError::Native(unsafe { GetLastError() } as i32));
+                }
                 return Ok(CancellationOutcome::NeedWait);
             }
             if unsafe { CancelSynchronousIo(self.thread.as_raw_handle()) } != 0 {
@@ -434,7 +437,7 @@ impl Worker {
 }
 
 /// Stop and reclaim Workers after their guest scheduler can no longer drive cancellation.
-pub(super) fn shutdown_workers(workers: impl IntoIterator<Item = Worker>) -> Vec<WorkerJob> {
+pub(crate) fn shutdown_workers(workers: impl IntoIterator<Item = Worker>) -> Vec<WorkerJob> {
     let workers: Vec<_> = workers.into_iter().collect();
     // Close admission before cancelling: a queued Job must not start later and
     // reset the cancellation state. Keep its ownership for the caller to restore.

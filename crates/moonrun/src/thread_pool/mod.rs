@@ -29,6 +29,8 @@ mod sleep;
 mod types;
 mod worker;
 
+#[cfg(windows)]
+pub(crate) use cancellation::make_cancel_event;
 pub(crate) use cancellation::with_cancellable_region;
 #[cfg(unix)]
 use completion::CancellationRetryNotifier;
@@ -46,6 +48,8 @@ pub(crate) use signal_mask::SignalMask;
 pub(crate) use types::{CancellationOutcome, HostHandle, Job, JobPayload};
 pub(crate) use types::{JobCancellation, JobCancellationOverride};
 pub(crate) use worker::{CompletedJob, WorkerCompletionDestination, WorkerCompletionId, WorkerJob};
+#[cfg(all(test, windows))]
+pub(crate) use worker::{Worker, WorkerCancellationTarget, shutdown_workers};
 
 #[cfg(test)]
 pub(crate) fn ported_symbols() -> Vec<crate::upstream::PortedSymbol> {

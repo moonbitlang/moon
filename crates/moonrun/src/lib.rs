@@ -51,6 +51,7 @@ mod source_map;
 mod sqlite;
 mod thread_pool;
 mod tls;
+mod tty;
 mod unstable_api;
 mod upstream;
 #[cfg(feature = "v8")]

@@ -21,7 +21,7 @@ use super::context::ImportContext;
 use super::provenance::{PortedImport, SourceRoot};
 use super::{
     c_buffer, env_util, event_bus, event_loop, fd_util, fs, io, os_error, os_string, process,
-    random, runtime, signal, socket, stdio, thread_pool, time, tls,
+    random, runtime, signal, socket, stdio, thread_pool, time, tls, tty,
 };
 use crate::async_host::{AsyncHostError, AsyncHostResult};
 use crate::runtime::Runtime;
@@ -1097,6 +1097,18 @@ declare_async_imports! {
 
     helper thread_pool::get_read_result(job: u64, dst: u32, offset: u32, len: u32) -> void => "thread_pool/get_read_result";
 
+    // Controlling terminal (`lib/runtime/tty.c`). On Unix the guest reads the
+    // terminal Handle through the event bus; Windows console input Jobs copy
+    // results with `get_read_console_result`. `tty/open` is host-specific glue
+    // that opens the controlling terminal under the `tty` policy without
+    // exposing its device path to filesystem open.
+    ported thread_pool::make_read_console_input_job(input: u64, len: u32) -> u64 => "thread_pool/make_read_console_input_job";
+    ported thread_pool::read_console_input_job_get_resized(job: u64) -> i32 => "thread_pool/read_console_input_job_get_resized";
+    helper tty::open(dst: u32, len: u32) -> i32 => "tty/open";
+    ported tty::get_state(input: u64, output: u64, dst: u32) -> i32 => "tty/get_state";
+    ported tty::set_state(input: u64, output: u64, src: u32) -> i32 => "tty/set_state";
+    ported tty::size(output: u64) -> i64 => "tty/size";
+
     compat thread_pool::make_file_kind_by_path_job(
         parent: u64,
         path_ptr: u32,
@@ -1408,6 +1420,7 @@ fn async_api_ported_imports() -> Vec<PortedImport> {
     imports.extend_from_slice(signal::PORTED_IMPORTS);
     imports.extend_from_slice(socket::PORTED_IMPORTS);
     imports.extend_from_slice(tls::PORTED_IMPORTS);
+    imports.extend_from_slice(tty::PORTED_IMPORTS);
     imports.extend_from_slice(process::PORTED_IMPORTS);
     imports
 }
@@ -1698,6 +1711,32 @@ mod tests {
                 &[WasmType::I64, WasmType::I32, WasmType::I32, WasmType::I32][..],
                 None,
             ),
+            (
+                "thread_pool/make_read_console_input_job",
+                &[WasmType::I64, WasmType::I32][..],
+                Some(WasmType::I64),
+            ),
+            (
+                "thread_pool/read_console_input_job_get_resized",
+                &[WasmType::I64][..],
+                Some(WasmType::I32),
+            ),
+            (
+                "tty/open",
+                &[WasmType::I32, WasmType::I32][..],
+                Some(WasmType::I32),
+            ),
+            (
+                "tty/get_state",
+                &[WasmType::I64, WasmType::I64, WasmType::I32][..],
+                Some(WasmType::I32),
+            ),
+            (
+                "tty/set_state",
+                &[WasmType::I64, WasmType::I64, WasmType::I32][..],
+                Some(WasmType::I32),
+            ),
+            ("tty/size", &[WasmType::I64][..], Some(WasmType::I64)),
         ] {
             let import = ASYNC_IMPORTS
                 .iter()

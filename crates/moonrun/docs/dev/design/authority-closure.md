@@ -155,7 +155,8 @@ arguments. Compile filesystem globs against the transferred absolute base.
 An exclusion has its own `exclude_glob` variant so the decoder never interprets
 a leading `!` again.
 
-Version 3 requires a nonempty `rule_groups` sequence. Reject unknown versions,
+Version 4 requires a nonempty `rule_groups` sequence, and each group records
+whether it allows the controlling terminal. Reject unknown versions,
 fields, invalid rules and relative roots. Keep wildcard roots explicit.
 Changing a policy file or replacing a root with a symlink cannot redirect
 a grant during decoding. Pathname rules still have the [race limitations](#platform-semantics)
