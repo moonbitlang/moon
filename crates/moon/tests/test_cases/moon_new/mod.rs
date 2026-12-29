@@ -223,14 +223,10 @@ fn test_moon_new_help_uses_the_sdk_generator_for_both_spellings() {
     assert_eq!(get_stdout(&dir, ["help", "new"]), help);
 }
 
-#[test]
-fn test_moon_new_delegates_arguments_and_exit_status() {
-    let dir = TestDir::new_empty();
+fn install_test_generator(dir: &TestDir) -> (PathBuf, PathBuf) {
     let toolchain = dir.join("sdk");
     let bin = toolchain.join("bin");
-    let workdir = dir.join("working directory");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::create_dir(&workdir).unwrap();
     std::fs::write(bin.join("moon_new.wasm"), []).unwrap();
     let runner = dir.join(format!("new-runner{}", std::env::consts::EXE_SUFFIX));
     snapbox::cmd::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
@@ -239,6 +235,44 @@ fn test_moon_new_delegates_arguments_and_exit_status() {
         .arg(&runner)
         .assert()
         .success();
+    (toolchain, runner)
+}
+
+#[test]
+fn test_moon_new_completion_uses_the_sdk_generator() {
+    let dir = TestDir::new_empty();
+    let (toolchain, runner) = install_test_generator(&dir);
+    let generate = |shell, code| {
+        let result = moon_cmd(&dir)
+            .env("MOON_TOOLCHAIN_ROOT", &toolchain)
+            .env("MOONRUN_OVERRIDE", &runner)
+            .env("MOON_NEW_EXIT_CODE", code)
+            .args(["shell-completion", "--shell", shell])
+            .assert()
+            .success();
+        String::from_utf8(result.get_output().stdout.clone()).unwrap()
+    };
+
+    // The fixture uses a spelling unique to the SDK to detect hard-coded options.
+    let zsh = generate("zsh", "0");
+    assert!(zsh.contains("--sdk-template"));
+    assert!(zsh.contains(":PATH:_files -/"));
+    assert!(zsh.contains("--sdk-template=[Select a local template]: :_files -/"));
+    for shell in ["bash", "elvish", "fish", "powershell"] {
+        assert!(generate(shell, "0").contains("sdk-template"));
+    }
+    assert!(!zsh.contains("--completion-spec"));
+    let legacy = generate("zsh", "2");
+    assert!(legacy.contains("_moon"));
+    assert!(!legacy.contains("--sdk-template"));
+}
+
+#[test]
+fn test_moon_new_delegates_arguments_and_exit_status() {
+    let dir = TestDir::new_empty();
+    let (toolchain, runner) = install_test_generator(&dir);
+    let workdir = dir.join("working directory");
+    std::fs::create_dir(&workdir).unwrap();
 
     // A controlled runner checks the SDK artifact, both argument separators,
     // and effective -C directory. Its status and streams must pass through,
