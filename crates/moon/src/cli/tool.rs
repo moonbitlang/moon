@@ -17,6 +17,7 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 pub(super) mod archive;
+pub(super) mod compile_zst_c;
 pub(super) mod demangle;
 pub(super) mod embed;
 pub(super) mod exec;
@@ -28,6 +29,7 @@ pub(super) mod migrate_manifest;
 use crate::cli::UniversalFlags;
 use anyhow::Context;
 use archive::*;
+use compile_zst_c::*;
 use demangle::*;
 use embed::*;
 use format_and_diff::*;
@@ -46,6 +48,8 @@ pub(super) struct ToolSubcommand {
 pub(super) enum ToolSubcommands {
     #[clap(hide = true)]
     Archive(ArchiveSubcommand),
+    #[clap(hide = true)]
+    CompileZstC(CompileZstCSubcommand),
     /// Disassemble a linked Wasm module.
     #[clap(hide = true)]
     PrintWat {
@@ -66,6 +70,7 @@ pub(super) enum ToolSubcommands {
 pub(super) fn run_tool(cli: &UniversalFlags, cmd: ToolSubcommand) -> anyhow::Result<i32> {
     match cmd.subcommand {
         ToolSubcommands::Archive(subcmd) => run_archive(cli, subcmd),
+        ToolSubcommands::CompileZstC(subcmd) => run_compile_zst_c(cli, subcmd),
         ToolSubcommands::PrintWat { input, output } => {
             anyhow::ensure!(!cli.dry_run, "dry-run is not supported for tool print-wat");
             let wat = wasmprinter::print_file(&input)
