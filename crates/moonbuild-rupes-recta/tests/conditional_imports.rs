@@ -386,6 +386,7 @@ import { "example/conditional/helper" } for "test"
             BackendConfig::Native {
                 direct_object_candidate: None,
                 collect_ref_cycle: false,
+                compressed_c: true,
                 allocator: moonutil::compiler_flags::NativeAllocator::System,
                 compiler_paths: moonutil::compiler_flags::CompilerPaths::from_moon_dirs(),
             },

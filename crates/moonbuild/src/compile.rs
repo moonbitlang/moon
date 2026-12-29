@@ -355,6 +355,7 @@ mod tests {
             let backend = BackendConfig::Native {
                 direct_object_candidate: None,
                 collect_ref_cycle: false,
+                compressed_c: true,
                 allocator: NativeAllocator::Default,
                 compiler_paths: CompilerPaths {
                     include_path: include_dir.display().to_string(),

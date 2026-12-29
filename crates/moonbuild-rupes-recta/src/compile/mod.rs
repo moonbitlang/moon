@@ -369,6 +369,7 @@ mod tests {
                     let backend = BackendConfig::Native {
                         direct_object_candidate: candidate,
                         collect_ref_cycle: false,
+                        compressed_c: true,
                         allocator: moonutil::compiler_flags::NativeAllocator::System,
                         compiler_paths: moonutil::compiler_flags::CompilerPaths::from_moon_dirs(),
                     };
@@ -455,7 +456,7 @@ mod tests {
                             .windows(2)
                             .find(|pair| pair[0] == "-o")
                             .expect("link-core should name its output");
-                        assert_eq!(output[1].ends_with(".c"), generated_c, "{args:?}");
+                        assert_eq!(output[1].ends_with(".c.zst"), generated_c, "{args:?}");
                         if !generated_c {
                             assert!(
                                 output[1].ends_with(".o") || output[1].ends_with(".obj"),
@@ -475,7 +476,7 @@ mod tests {
                             && args.iter().any(|arg| {
                                 matches!(
                                     Path::new(arg).file_name().and_then(|name| name.to_str()),
-                                    Some("main.c") if generated_c
+                                    Some("main.c.zst") if generated_c
                                 ) || (!generated_c
                                     && matches!(
                                         Path::new(arg).file_name().and_then(|name| name.to_str()),
@@ -485,6 +486,10 @@ mod tests {
                     })
                     .expect("native executable needs a compiler or linker action");
                 if generated_c {
+                    assert!(
+                        program.iter().any(|arg| arg == "compile-zst-c"),
+                        "compressed generated C must compile through moon tool compile-zst-c: {program:?}"
+                    );
                     assert!(
                         program.iter().any(|arg| arg == "-c" || arg == "/c"),
                         "generated C must compile separately so compiler wrappers can cache it: {program:?}"
@@ -504,7 +509,13 @@ mod tests {
                             })
                         })
                         .expect("executable must have a link action");
-                    assert!(!link.command().args().iter().any(|arg| arg.ends_with(".c")));
+                    assert!(
+                        !link
+                            .command()
+                            .args()
+                            .iter()
+                            .any(|arg| arg.ends_with(".c") || arg.ends_with(".c.zst"))
+                    );
                     assert!(
                         link.command()
                             .args()
@@ -650,6 +661,7 @@ mod tests {
                     let backend = BackendConfig::Native {
                         direct_object_candidate: candidate,
                         collect_ref_cycle,
+                        compressed_c: true,
                         allocator: moonutil::compiler_flags::NativeAllocator::Default,
                         compiler_paths: moonutil::compiler_flags::CompilerPaths {
                             include_path: "/unused/include".into(),

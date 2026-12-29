@@ -3,6 +3,7 @@ mod cc_flags;
 mod compiler_selection;
 #[cfg(unix)]
 mod compiler_wrapper;
+mod compressed_c;
 #[cfg(unix)]
 mod cross_compiler;
 mod integer_semantics;

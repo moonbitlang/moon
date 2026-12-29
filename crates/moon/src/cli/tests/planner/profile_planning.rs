@@ -503,9 +503,9 @@ fn native_run_cli_flags_match_requested_debug_info() {
             // CLI tests cover explicit and preferred backend selection. The
             // RR compile tests inject candidates to guarantee each payload form.
             let link = command_tokens(&graph, "moonc link-core", &["-main"]);
-            let generates_c = link
-                .windows(2)
-                .any(|pair| pair[0] == "-o" && pair[1].ends_with(".c"));
+            let generates_c = link.windows(2).any(|pair| {
+                pair[0] == "-o" && (pair[1].ends_with(".c") || pair[1].ends_with(".c.zst"))
+            });
 
             for (command, filter) in [
                 ("moonc build-package", ["main.mbt"].as_slice()),

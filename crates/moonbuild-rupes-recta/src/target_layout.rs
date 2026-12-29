@@ -1196,7 +1196,9 @@ mod tests {
             ExecutableArtifact::Wasm => LinkedCoreArtifact::Wasm,
             ExecutableArtifact::WasmGC { use_wat } => LinkedCoreArtifact::WasmGC { use_wat },
             ExecutableArtifact::Js => LinkedCoreArtifact::Js,
-            ExecutableArtifact::NativeExecutable => LinkedCoreArtifact::NativeC,
+            ExecutableArtifact::NativeExecutable => {
+                LinkedCoreArtifact::NativeC { compressed: false }
+            }
             ExecutableArtifact::LlvmExecutable => LinkedCoreArtifact::LlvmObject,
         };
         ArtifactPathOptions {
@@ -1745,7 +1747,7 @@ mod tests {
         let module = modules.input_module_ids()[0];
         let options = ArtifactPathOptions {
             executable: ExecutableArtifact::NativeExecutable,
-            linked_core: LinkedCoreArtifact::NativeC,
+            linked_core: LinkedCoreArtifact::NativeC { compressed: false },
         };
 
         assert_eq!(
