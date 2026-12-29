@@ -211,12 +211,14 @@ impl<'a> LoweringContext<'a> {
                 LinkedCoreArtifact::WasmGC { use_wat: *use_wat },
             ),
             BackendConfig::Js => (ExecutableArtifact::Js, LinkedCoreArtifact::Js),
-            BackendConfig::Native { .. } => (
+            BackendConfig::Native { compressed_c, .. } => (
                 ExecutableArtifact::NativeExecutable,
                 if self.plan.backend_plan().direct_object_target().is_some() {
                     LinkedCoreArtifact::NativeObject
                 } else {
-                    LinkedCoreArtifact::NativeC
+                    LinkedCoreArtifact::NativeC {
+                        compressed: *compressed_c,
+                    }
                 },
             ),
             BackendConfig::Llvm { .. } => (

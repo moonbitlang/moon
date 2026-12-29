@@ -73,3 +73,11 @@ kinds of commands.
   executable's [memory options](#wasm-memory). In release builds it receives
   `-wasm-module-name` with the source package name and optional `@version`,
   including when function names are stripped.
+
+## Compressed generated C
+
+`BackendConfig::Native` enables zstd-compressed generated C by default; setting
+`MOON_COMPRESSED_C=0` disables it. When enabled, `moonc link-core` for the
+generated-C native backend targets `<artifact>.c.zst` instead of `<artifact>.c`,
+and `CompileGeneratedC` decodes it through `moon tool compile-zst-c` (see
+[Native C toolchain resolution](native-c-toolchain-resolution.md#what-moon-builds)).

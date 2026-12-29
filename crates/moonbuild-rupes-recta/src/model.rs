@@ -81,6 +81,9 @@ pub enum BackendConfig {
         allocator: NativeAllocator,
         /// Enable cycle collection in the native runtime for either payload form.
         collect_ref_cycle: bool,
+        /// Emit zstd-compressed generated C (`.c.zst`) from `moonc link-core`
+        /// unless disabled with `MOON_COMPRESSED_C=0`.
+        compressed_c: bool,
         compiler_paths: CompilerPaths,
     },
     Llvm {
@@ -90,6 +93,7 @@ pub enum BackendConfig {
 }
 
 pub const ENV_MOONBIT_NEW_NATIVE: &str = "MOONBIT_NEW_NATIVE";
+pub const ENV_MOON_COMPRESSED_C: &str = "MOON_COMPRESSED_C";
 
 /// Debug requirements selected by the caller before backend planning.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

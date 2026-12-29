@@ -79,7 +79,8 @@ The [native executable pipeline](build.md#build-pipeline) uses these actions.
 
 For native backends, `LinkCore` emits:
 
-- a generated C file for the generated-C native backend
+- a zstd-compressed generated C file (`.c.zst`) for the generated-C native
+  backend, or a plain `.c` file when `MOON_COMPRESSED_C=0` is set
 - an object file for the LLVM backend
 - an object file for a direct object native target
 
@@ -87,6 +88,27 @@ Generated C always passes through `CompileGeneratedC`, which provides a
 `GeneratedCObject` consumed by executable linking or foreign-library archiving.
 The compile command takes one C source and emits one `.o` or `.obj`, allowing
 compiler caches to reuse the result independently of final link inputs.
+
+When generated C is compressed (`.c.zst`), `CompileGeneratedC` runs through
+`moon tool compile-zst-c`, which decodes the `.c.zst` stream and forwards it to
+the selected C compiler:
+
+- For stdin-capable drivers (`cc`, `gcc`, `clang`, `tcc`) without
+  `MOON_CC_WRAPPER`, `moon tool compile-zst-c --input <artifact>.c.zst -- <cc> ... -x c -`
+  streams decompressed C over stdin without writing an uncompressed `.c` file
+  to disk, placing `-x c -` after compiler flags so package `cc-flags` (such as
+  `-Werror`) do not trigger unused `-x` warnings.
+- For MSVC-style drivers (`cl`, `clang-cl`), whenever `MOON_CC_WRAPPER` is
+  configured (since `ccache`/`sccache` cannot cache stdin), or when package
+  `cc-flags` contains a literal `--`, lowering passes
+  `--temp-file <pkg_dir>/__moonbit_link_core__/<artifact>.c` so
+  `moon tool compile-zst-c` decompresses to a deterministic temporary `.c` file
+  and removes it after compilation finishes.
+- Lowering records the inner compiler (and compiler wrapper, when set) as
+  explicit action inputs alongside `moon`, and preserves any MSVC command
+  environment.
+- Setting `MOON_COMPRESSED_C=0` emits plain `.c` from `moonc link-core` and
+  invokes the C compiler directly.
 
 Planning resolves and caches `PackageNativeConfig` once per package within a
 build configuration: the selected toolchain, validated allocator, parsed

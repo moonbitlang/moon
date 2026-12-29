@@ -447,6 +447,21 @@ fn add_cc_allocator_flags(cc: &CC, buf: &mut Vec<String>, config: &CCConfig) {
     }
 }
 
+/// How generated C is delivered to `CompileGeneratedC`.
+pub(in crate::build_lower) enum GeneratedCInput<'a> {
+    /// Uncompressed `.c` file compiled directly by the C compiler.
+    Plain(&'a Path),
+    /// Compressed `.c.zst` streamed into the compiler's stdin via `-x c -`.
+    ZstdStdin { input: &'a Path },
+    /// Compressed `.c.zst` decoded into a temporary `.c` file removed on exit.
+    ZstdFile { input: &'a Path, temp: &'a Path },
+}
+
+enum CSourceInput<I> {
+    Files(I),
+    Stdin,
+}
+
 /// Construct one C compiler-driver command from the selected toolchain.
 /// Link-only arguments do not suppress default compiler optimization flags.
 #[allow(clippy::too_many_arguments)]
@@ -462,6 +477,93 @@ pub(in crate::build_lower) fn make_cc_command<S>(
 ) -> BuildCommand
 where
     S: AsRef<str>,
+{
+    make_cc_command_with_input(
+        toolchain,
+        config,
+        cc_flags,
+        link_args,
+        CSourceInput::Files(src),
+        intermediate_dir,
+        dest,
+        paths,
+    )
+}
+
+/// Construct the `CompileGeneratedC` command and any `moon tool compile-zst-c`
+/// wrapper from a single resolved delivery form.
+pub(in crate::build_lower) fn make_generated_c_command<S>(
+    toolchain: &Toolchain,
+    config: CCConfig,
+    cc_flags: &[S],
+    input: GeneratedCInput<'_>,
+    intermediate_dir: &str,
+    dest: &Path,
+    paths: &CompilerPaths,
+) -> BuildCommand
+where
+    S: AsRef<str>,
+{
+    let dest_str = dest.display().to_string();
+    match input {
+        GeneratedCInput::Plain(source) => make_cc_command(
+            toolchain,
+            config,
+            cc_flags,
+            &[],
+            [source.display().to_string()],
+            intermediate_dir,
+            Some(&dest_str),
+            paths,
+        ),
+        GeneratedCInput::ZstdStdin { input } => {
+            debug_assert!(
+                toolchain.can_compile_generated_c_from_stdin(),
+                "stdin C compilation requires a stdin-capable driver without a wrapper"
+            );
+            let command = make_cc_command_with_input(
+                toolchain,
+                config,
+                cc_flags,
+                &[],
+                CSourceInput::Stdin::<std::iter::Empty<String>>,
+                intermediate_dir,
+                Some(&dest_str),
+                paths,
+            );
+            BuildCommand::compile_zst_c(command, input, None)
+        }
+        GeneratedCInput::ZstdFile { input, temp } => {
+            let command = make_cc_command(
+                toolchain,
+                config,
+                cc_flags,
+                &[],
+                [temp.display().to_string()],
+                intermediate_dir,
+                Some(&dest_str),
+                paths,
+            );
+            BuildCommand::compile_zst_c(command, input, Some(temp))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_cc_command_with_input<S, I>(
+    toolchain: &Toolchain,
+    config: CCConfig,
+    cc_flags: &[S],
+    link_args: &[NativeLinkArg],
+    src: CSourceInput<I>,
+    intermediate_dir: &str,
+    dest: Option<&str>,
+    paths: &CompilerPaths,
+) -> BuildCommand
+where
+    S: AsRef<str>,
+    I: IntoIterator,
+    I::Item: Into<String>,
 {
     let cc = toolchain.cc();
     let mut buf = vec![toolchain.cc_command_path()];
@@ -497,17 +599,31 @@ where
         add_library_input(&mut buf, &mut inputs, path);
     }
 
-    // MSVC rejects verbatim source arguments even when the files are short.
-    // Simplify only these complete file arguments; keep output directories
-    // verbatim because the compiler appends intermediate filenames.
-    buf.extend(src.into_iter().map(|s| {
-        let path = s.into();
-        dunce::simplified(Path::new(&path)).display().to_string()
-    }));
+    let is_stdin = match src {
+        CSourceInput::Files(files) => {
+            // MSVC rejects verbatim source arguments even when the files are short.
+            // Simplify only these complete file arguments; keep output directories
+            // verbatim because the compiler appends intermediate filenames.
+            buf.extend(files.into_iter().map(|s| {
+                let path = s.into();
+                dunce::simplified(Path::new(&path)).display().to_string()
+            }));
+            false
+        }
+        CSourceInput::Stdin => true,
+    };
 
     gnu::add_cc_common_libraries(cc, &mut buf, &config);
     buf.extend(cc_flags.iter().map(|s| s.as_ref().to_string()));
     msvc::add_cc_runtime_flags(toolchain, &mut buf);
+    // Place `-x c -` after all compiler flags so `-x c` cannot affect trailing
+    // arguments and no trailing `-x none` is needed (which Clang rejects under
+    // `-Werror -Wunused-command-line-argument`).
+    if is_stdin {
+        buf.push("-x".to_string());
+        buf.push("c".to_string());
+        buf.push("-".to_string());
+    }
     // Finish compiler options before /link; MSVC otherwise ignores linker
     // options such as prebuild-provided /LIBPATH entries.
     msvc::add_cc_linker_flags(cc, &mut buf, &config, &paths.lib_path);

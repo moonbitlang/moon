@@ -21,7 +21,10 @@
 use moonbuild_rupes_recta::BuildConfiguration;
 use moonbuild_rupes_recta::{
     CompileConfig, ResolvedProject, RunMode,
-    model::{BackendConfig, DebugInfoRequest, DirectObjectTarget, ENV_MOONBIT_NEW_NATIVE},
+    model::{
+        BackendConfig, DebugInfoRequest, DirectObjectTarget, ENV_MOON_COMPRESSED_C,
+        ENV_MOONBIT_NEW_NATIVE,
+    },
     target_layout::{ArtifactPathResolver, TargetLayout, stdlib_core_path, stdlib_mi_path},
 };
 use moonutil::{
@@ -74,10 +77,12 @@ pub fn prepare_backend(
                 // An x64 Moon on ARM64 Windows currently selects x64 direct objects.
                 _ => DirectObjectTarget::from_host(std::env::consts::ARCH, std::env::consts::OS),
             };
+            let compressed_c = std::env::var(ENV_MOON_COMPRESSED_C).as_deref() != Ok("0");
             BackendConfig::Native {
                 direct_object_candidate,
                 allocator: compiler_flags::NativeAllocator::from_env()?,
                 collect_ref_cycle,
+                compressed_c,
                 compiler_paths: compiler_flags::CompilerPaths::from_moon_dirs(),
             }
         }

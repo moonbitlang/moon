@@ -56,8 +56,8 @@ use crate::{
 };
 
 use super::compiler::native::{
-    ArchiverConfig, CCConfig, LinkerConfig, OutputType as CCOutputType, lower_link_response_file,
-    make_cc_command, make_linker_command,
+    ArchiverConfig, CCConfig, GeneratedCInput, LinkerConfig, OutputType as CCOutputType,
+    lower_link_response_file, make_cc_command, make_generated_c_command, make_linker_command,
 };
 use super::{
     BuildCommand, LoweringError, compiler,
@@ -1108,11 +1108,16 @@ impl<'a> LoweringContext<'a> {
     /// for package `lib` in a release build with a GCC-like compiler:
     ///
     /// ```text
-    /// cc -o _build/native/release/build/lib/__moonbit_link_core__/lib.o \
-    ///    -I$MOON_HOME/include -c -fwrapv -fno-strict-aliasing -O2 \
-    ///    -DMOONBIT_ALLOCATOR=MOONBIT_ALLOCATOR_MIMALLOC \
-    ///    _build/native/release/build/lib/lib.c
+    /// moon tool compile-zst-c --input _build/native/release/build/lib/lib.c.zst -- \
+    ///   cc -o _build/native/release/build/lib/__moonbit_link_core__/lib.o \
+    ///      -I$MOON_HOME/include -c -fwrapv -fno-strict-aliasing -O2 \
+    ///      -DMOONBIT_ALLOCATOR=MOONBIT_ALLOCATOR_MIMALLOC -x c -
     /// ```
+    ///
+    /// MSVC-style drivers and compiler wrappers (`MOON_CC_WRAPPER`) fall back
+    /// to decompressing into a deterministic temporary `.c` file that is
+    /// removed after compilation. Setting `MOON_COMPRESSED_C=0` emits plain
+    /// `.c` and invokes the compiler directly.
     #[instrument(level = Level::DEBUG, skip(self, artifacts, info))]
     pub(super) fn lower_compile_generated_c(
         &mut self,
@@ -1149,18 +1154,49 @@ impl<'a> LoweringContext<'a> {
             .display()
             .to_string();
 
-        make_cc_command(
-            &info.effective_native_toolchain,
+        let compressed_c = matches!(
+            self.opt.backend(),
+            BackendConfig::Native {
+                compressed_c: true,
+                ..
+            }
+        );
+        let toolchain = &info.effective_native_toolchain;
+        let compiler_paths = self
+            .opt
+            .backend()
+            .compiler_paths()
+            .expect("native lowering requires compiler paths");
+
+        // Fall back to temp-file delivery if user `cc_flags` contains `--`,
+        // since appending `-x c -` after `--` makes GCC/Clang treat `-x` and
+        // `c` as input filenames.
+        let can_stream_stdin = toolchain.can_compile_generated_c_from_stdin()
+            && !info.cc_flags.iter().any(|flag| flag == "--");
+        let temp_source;
+        let input = if !compressed_c {
+            GeneratedCInput::Plain(&source)
+        } else if can_stream_stdin {
+            GeneratedCInput::ZstdStdin { input: &source }
+        } else {
+            temp_source = self
+                .artifact_paths
+                .target_layout()
+                .generated_c_temp_source_of_build_target(self.packages, &target);
+            GeneratedCInput::ZstdFile {
+                input: &source,
+                temp: &temp_source,
+            }
+        };
+
+        make_generated_c_command(
+            toolchain,
             config,
             &info.cc_flags,
-            &[],
-            [source.display().to_string()],
+            input,
             &pkg_dir,
-            Some(&output.display().to_string()),
-            self.opt
-                .backend()
-                .compiler_paths()
-                .expect("native lowering requires compiler paths"),
+            &output,
+            compiler_paths,
         )
     }
 

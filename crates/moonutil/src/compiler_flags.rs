@@ -237,6 +237,14 @@ impl Toolchain {
         self.cc.uses_msvc_cli()
     }
 
+    /// Whether generated C can be streamed over stdin (`-x c -`).
+    ///
+    /// MSVC-style drivers (`cl`, `clang-cl`) require a source path on disk,
+    /// and compiler wrappers (`ccache`, `sccache`) cannot cache stdin inputs.
+    pub fn can_compile_generated_c_from_stdin(&self) -> bool {
+        self.cc.supports_stdin_c_input() && self.cc_wrapper.is_none()
+    }
+
     pub fn msvc_crt_policy(&self) -> Option<MsvcCrtPolicy> {
         self.uses_msvc_abi().then_some(MsvcCrtPolicy::StaticMt)
     }
@@ -609,6 +617,14 @@ impl CC {
     /// Whether the compiler accepts the cl-compatible CLI, including clang-cl.
     pub fn uses_msvc_cli(&self) -> bool {
         matches!(self.cc_kind, CCKind::Msvc | CCKind::ClangCl)
+    }
+
+    /// Whether the compiler driver accepts C source on stdin via `-x c -`.
+    pub fn supports_stdin_c_input(&self) -> bool {
+        matches!(
+            self.cc_kind,
+            CCKind::SystemCC | CCKind::Gcc | CCKind::Clang | CCKind::Tcc
+        )
     }
 
     pub fn is_tcc(&self) -> bool {
