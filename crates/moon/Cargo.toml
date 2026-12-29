@@ -89,6 +89,7 @@ blake3.workspace = true
 percent-encoding.workspace = true
 reqwest.workspace = true
 flate2.workspace = true
+ruzstd.workspace = true
 tar.workspace = true
 url.workspace = true
 
