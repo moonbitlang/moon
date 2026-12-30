@@ -32,7 +32,9 @@ but can increase module size. The same settings apply when running, testing,
 or benchmarking with the release profile.
 The optimizer preserves the module name and the names of surviving functions
 when the linker emitted them.
-Builds that explicitly request `-wide-arithmetic` use the linker output
+Set `MOON_WASM_OPT=0` to disable this optimization step and use the linker
+output directly; unset or any other value keeps it enabled for release builds.
+Builds that explicitly request `-wide-arithmetic` also use the linker output
 because the bundled optimizer cannot read those instructions.
 
 The `--output-wat` flag is deprecated for both `wasm` and `wasm-gc`. Build

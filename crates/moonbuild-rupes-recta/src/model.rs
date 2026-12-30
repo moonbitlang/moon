@@ -69,6 +69,9 @@ pub enum BackendConfig {
         /// recompiles the objects it affects. Planning keeps a whole-program
         /// link for executables that need it.
         separate_compilation: bool,
+        /// Optimize release linear-memory Wasm executables with `moon-wasm-opt`
+        /// unless disabled with `MOON_WASM_OPT=0`.
+        wasm_opt: bool,
     },
     WasmGc {
         use_wat: bool,
@@ -94,6 +97,7 @@ pub enum BackendConfig {
 
 pub const ENV_MOONBIT_NEW_NATIVE: &str = "MOONBIT_NEW_NATIVE";
 pub const ENV_MOON_COMPRESSED_C: &str = "MOON_COMPRESSED_C";
+pub const ENV_MOON_WASM_OPT: &str = "MOON_WASM_OPT";
 
 /// Debug requirements selected by the caller before backend planning.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

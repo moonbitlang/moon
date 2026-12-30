@@ -228,8 +228,10 @@ impl<'a> BuildPlanConstructor<'a> {
     }
 
     fn optimizes_wasm(&self, target: BuildTarget) -> bool {
-        if !matches!(self.config.backend(), BackendConfig::Wasm { .. })
-            || self.config.configuration().profile != OptLevel::Release
+        if !matches!(
+            self.config.backend(),
+            BackendConfig::Wasm { wasm_opt: true, .. }
+        ) || self.config.configuration().profile != OptLevel::Release
         {
             return false;
         }

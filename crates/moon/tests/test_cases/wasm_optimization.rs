@@ -125,3 +125,104 @@ fn explicit_wide_arithmetic_keeps_the_linkers_instructions() {
         std::fs::write(path, original).unwrap();
     }
 }
+
+#[test]
+fn moon_wasm_opt_zero_skips_optimization_in_release_plans() {
+    let dir = Fixture::readonly("wasm_module_name/versioned");
+    for (separate, linker) in [("0", "moonc link-core"), ("1", "moonc wasm-ld")] {
+        for command in ["build", "test"] {
+            let output = get_stdout_with_envs(
+                &dir,
+                [command, "--release", "--target", "wasm", "--dry-run"],
+                [
+                    ("MOON_SEPARATE_COMPILATION", separate),
+                    ("MOON_WASM_OPT", "0"),
+                ],
+            );
+            assert!(!output.contains("moon-wasm-opt"), "{command}: {output}");
+            assert!(!output.contains(".unoptimized.wasm"), "{command}: {output}");
+            if command == "build" {
+                let link = output
+                    .lines()
+                    .last()
+                    .expect("release build should include a link command");
+                assert!(link.starts_with(linker), "{link}");
+                let args = shlex::split(link).unwrap();
+                let executable = &args.windows(2).find(|pair| pair[0] == "-o").unwrap()[1];
+                assert!(
+                    executable.ends_with("/wasm/release/build/app/app.wasm"),
+                    "{link}"
+                );
+            }
+        }
+    }
+
+    // Values other than `0` keep release optimization enabled, and do not enable it for debug.
+    let release_enabled = get_stdout_with_envs(
+        &dir,
+        ["build", "--release", "--target", "wasm", "--dry-run"],
+        [("MOON_WASM_OPT", "1")],
+    );
+    assert!(
+        release_enabled
+            .lines()
+            .any(|line| line.starts_with("moon-wasm-opt ")),
+        "{release_enabled}"
+    );
+    let debug_output = get_stdout_with_envs(
+        &dir,
+        ["build", "--target", "wasm", "--dry-run"],
+        [("MOON_WASM_OPT", "1")],
+    );
+    assert!(!debug_output.contains("moon-wasm-opt"), "{debug_output}");
+}
+
+#[test]
+fn moon_wasm_opt_zero_builds_and_runs_without_optimizer() {
+    let dir = Fixture::readonly("wasm_module_name/versioned");
+    let target_dir = dir.target_dir().unwrap();
+    let missing_opt = target_dir.join("missing-moon-wasm-opt");
+
+    // Opting out must not invoke `moon-wasm-opt`, even for `--output-wat` and test execution.
+    moon_cmd(&dir)
+        .env("MOON_WASM_OPT", "0")
+        .env("MOON_WASM_OPT_OVERRIDE", &missing_opt)
+        .args(["build", "--release", "--target", "wasm", "--output-wat"])
+        .assert()
+        .success();
+    let build_dir = target_dir.join("wasm/release/build/app");
+    let unoptimized_bytes = std::fs::read(build_dir.join("app.wasm")).unwrap();
+    assert!(build_dir.join("app.wat").is_file());
+    assert!(!build_dir.join(".app.unoptimized.wasm").exists());
+
+    moon_cmd(&dir)
+        .env("MOON_WASM_OPT", "0")
+        .env("MOON_WASM_OPT_OVERRIDE", &missing_opt)
+        .args(["test", "--release", "--target", "wasm"])
+        .assert()
+        .success()
+        .stdout_eq("Total tests: 2, passed: 2, failed: 0.\n");
+
+    // Re-enabling optimization in the same target directory rebuilds `app.wasm` through `moon-wasm-opt`,
+    // and opting out again switches back to the linker output cleanly.
+    moon_cmd(&dir)
+        .env_remove("MOON_WASM_OPT")
+        .env_remove("MOON_WASM_OPT_OVERRIDE")
+        .args(["build", "--release", "--target", "wasm"])
+        .assert()
+        .success();
+    assert!(build_dir.join(".app.unoptimized.wasm").is_file());
+    let optimized_bytes = std::fs::read(build_dir.join("app.wasm")).unwrap();
+    assert_ne!(optimized_bytes, unoptimized_bytes);
+
+    moon_cmd(&dir)
+        .env("MOON_WASM_OPT", "0")
+        .env("MOON_WASM_OPT_OVERRIDE", &missing_opt)
+        .args(["build", "--release", "--target", "wasm"])
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(build_dir.join("app.wasm")).unwrap(),
+        unoptimized_bytes
+    );
+}

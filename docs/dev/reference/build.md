@@ -255,8 +255,11 @@ Skipping it shortens builds at the cost of potentially larger modules.
 Binaryen's `-g` preserves the module name in stripped
 whole-program links and the names of surviving functions when available.
 Optimization can discard local variable names even with `--no-strip`.
-An explicit `-wide-arithmetic` in the module or package link flags bypasses
-this action because the shipped Binaryen 125 cannot decode those instructions.
+Setting `MOON_WASM_OPT=0` (captured in `BackendConfig::Wasm`) disables
+`OptimizeWasm` so the linker writes `{artifact}.wasm` directly.
+An explicit `-wide-arithmetic` in the module or package link flags also
+bypasses this action because the shipped Binaryen 125 cannot decode those
+instructions.
 
 When preparing compiler options, Moon warns once per process if `--output-wat`
 is set. For compatibility, `PrintWat` still disassembles the final binary into
