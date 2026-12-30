@@ -64,7 +64,7 @@ pub enum LinkedCoreArtifact {
     Wasm,
     WasmGC { use_wat: bool },
     Js,
-    NativeC,
+    NativeC { compressed: bool },
     NativeObject,
     LlvmObject,
 }
@@ -75,7 +75,7 @@ impl LinkedCoreArtifact {
             Self::Wasm => TargetBackend::Wasm,
             Self::WasmGC { .. } => TargetBackend::WasmGC,
             Self::Js => TargetBackend::Js,
-            Self::NativeC | Self::NativeObject => TargetBackend::Native,
+            Self::NativeC { .. } | Self::NativeObject => TargetBackend::Native,
             Self::LlvmObject => TargetBackend::LLVM,
         }
     }
@@ -85,7 +85,8 @@ impl LinkedCoreArtifact {
             Self::WasmGC { use_wat: true } => ".wat",
             Self::Wasm | Self::WasmGC { .. } => ".wasm",
             Self::Js => ".js",
-            Self::NativeC => ".c",
+            Self::NativeC { compressed: true } => ".c.zst",
+            Self::NativeC { compressed: false } => ".c",
             Self::NativeObject | Self::LlvmObject => object_file_ext(os),
         }
     }
@@ -368,6 +369,23 @@ impl TargetLayout {
             artifact(pkg_fqn, target.kind),
             object_file_ext(self.configuration.target_os)
         ));
+        base_dir
+    }
+
+    /// Returns the deterministic temporary `.c` path used when compiling
+    /// compressed generated C with a compiler or wrapper that requires a
+    /// source file path instead of reading from stdin.
+    ///
+    /// Format: `_build/{backend}/{opt_level}/build/{package_path}/__moonbit_link_core__/{artifact}.c`
+    pub fn generated_c_temp_source_of_build_target(
+        &self,
+        pkg_list: &DiscoverResult,
+        target: &BuildTarget,
+    ) -> PathBuf {
+        let pkg_fqn = &pkg_list.get_package(target.package).fqn;
+        let mut base_dir = self.package_dir(pkg_fqn);
+        base_dir.push(LINKED_CORE_OBJECT_DIR);
+        base_dir.push(format!("{}.c", artifact(pkg_fqn, target.kind)));
         base_dir
     }
 
@@ -1178,7 +1196,9 @@ mod tests {
             ExecutableArtifact::Wasm => LinkedCoreArtifact::Wasm,
             ExecutableArtifact::WasmGC { use_wat } => LinkedCoreArtifact::WasmGC { use_wat },
             ExecutableArtifact::Js => LinkedCoreArtifact::Js,
-            ExecutableArtifact::NativeExecutable => LinkedCoreArtifact::NativeC,
+            ExecutableArtifact::NativeExecutable => {
+                LinkedCoreArtifact::NativeC { compressed: false }
+            }
             ExecutableArtifact::LlvmExecutable => LinkedCoreArtifact::LlvmObject,
         };
         ArtifactPathOptions {
@@ -1727,7 +1747,7 @@ mod tests {
         let module = modules.input_module_ids()[0];
         let options = ArtifactPathOptions {
             executable: ExecutableArtifact::NativeExecutable,
-            linked_core: LinkedCoreArtifact::NativeC,
+            linked_core: LinkedCoreArtifact::NativeC { compressed: false },
         };
 
         assert_eq!(

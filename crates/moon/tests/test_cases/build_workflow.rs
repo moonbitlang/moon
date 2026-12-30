@@ -470,7 +470,11 @@ fn test_strip_debug() {
 #[test]
 fn test_exports_in_native_backend() {
     let dir = TestDir::new("native_exports.in");
-    let _ = get_stdout(&dir, ["build", "--target", "native", "--release"]);
+    let _ = get_stdout_with_envs(
+        &dir,
+        ["build", "--target", "native", "--release"],
+        [("MOON_COMPRESSED_C", "0")],
+    );
     assert!(
         !dir.join(BUILD_DIR)
             .join("native")

@@ -30,9 +30,9 @@ fn independent_programs_and_stubs_keep_their_compiler_choices() {
         .success()
         .stdout_eq(
             snapbox::str![[r#"
-[..]/first-gcc -o [..]/first.o [..] -c [..] [..]/first/first.c
+[..] tool compile-zst-c --input [..]/first/first.c.zst -- [..]/first-gcc -o [..]/first.o [..] -c [..] -x c -
 [..]/first-gcc -o [..]/first/first.exe [..]
-[..]/second-gcc -o [..]/second.o [..] -c [..] [..]/second/second.c
+[..] tool compile-zst-c --input [..]/second/second.c.zst -- [..]/second-gcc -o [..]/second.o [..] -c [..] -x c -
 [..]/second-gcc -o [..]/second/second.exe [..]
 [..]/stub-gcc -o [..]/first/stub.o [..] -c [..] [..]/first/stub.c
 ...
@@ -56,7 +56,7 @@ fn package_cross_compiler_requires_generated_c() {
         .success()
         .stdout_eq(snapbox::str![[r#"
 ...
-[..]moonc link-core[..] -o [..]/main/main.c [..]
+[..]moonc link-core[..] -o [..]/main/main.c.zst [..]
 ...
 "#]]);
 }
@@ -77,7 +77,7 @@ fn dependency_stub_cross_compiler_requires_generated_c() {
         .success()
         .stdout_eq(snapbox::str![[r#"
 ...
-[..]moonc link-core[..] -o [..]/main/main.c [..]
+[..]moonc link-core[..] -o [..]/main/main.c.zst [..]
 ...
 "#]]);
 }

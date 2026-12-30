@@ -65,7 +65,10 @@ fn assert_collection_flags(commands: &[Vec<String>], backend: &str, enabled: boo
             args.get(1).map(String::as_str),
             Some("link-core" | "wasm-ld")
         );
-        let is_c_compile = !is_link && args.iter().any(|arg| arg.ends_with(".c"));
+        let is_c_compile = !is_link
+            && args
+                .iter()
+                .any(|arg| arg.ends_with(".c") || arg.ends_with(".c.zst"));
         links += usize::from(is_link);
         c_compiles += usize::from(is_c_compile);
         assert_eq!(

@@ -655,6 +655,7 @@ mod tests {
             let backend = BackendConfig::Native {
                 direct_object_candidate: Some(DirectObjectTarget::X86_64PcWindowsMsvc),
                 collect_ref_cycle: false,
+                compressed_c: true,
                 allocator: NativeAllocator::Default,
                 compiler_paths: CompilerPaths {
                     include_path: include_dir.display().to_string(),
@@ -910,6 +911,7 @@ mod tests {
             BackendConfig::Native {
                 direct_object_candidate: Some(DirectObjectTarget::Aarch64AppleDarwin),
                 collect_ref_cycle: false,
+                compressed_c: true,
                 allocator: NativeAllocator::Default,
                 compiler_paths: compiler_paths.clone(),
             },

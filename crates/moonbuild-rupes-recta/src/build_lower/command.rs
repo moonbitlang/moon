@@ -24,7 +24,7 @@ use moonutil::{
 };
 
 use super::compiler::{
-    CmdlineAbstraction, MoonArchive,
+    CmdlineAbstraction, MoonArchive, MoonCompileZstC,
     native::{ArchiverConfig, make_archiver_command},
 };
 use super::native_response_file;
@@ -55,6 +55,38 @@ impl BuildCommand {
             commandline: command.into(),
         }
         .with_msvc_env(toolchain)
+    }
+
+    /// Wrap one C compilation in `moon tool compile-zst-c` so compressed
+    /// generated C is decoded into the compiler's stdin or a temporary `.c`
+    /// file removed after compilation.
+    pub(super) fn compile_zst_c(mut command: Self, input: &Path, temp_file: Option<&Path>) -> Self {
+        let wrapped = MoonCompileZstC {
+            input: dunce::simplified(input).into(),
+            temp_file: temp_file.map(|path| dunce::simplified(path).into()),
+            compiler: command.commandline.args(),
+        }
+        .build_command(&*BINARIES.moonbuild);
+        // The real compiler (or compiler wrapper) is no longer argv[0], so
+        // observe it explicitly alongside any underlying compiler already
+        // recorded by `BuildCommand::c_compile`.
+        if let Some(inner_executable) = command.commandline.executable() {
+            let inner_executable = inner_executable.to_owned();
+            if !command
+                .extra_inputs
+                .iter()
+                .any(|path| path == &inner_executable)
+            {
+                command.extra_inputs.push(inner_executable);
+            }
+        }
+        let env = command.commandline.env().to_vec();
+        let cwd = command.commandline.cwd().map(Path::to_path_buf);
+        command.commandline = LoweredCommand::from(wrapped).with_env(env);
+        if let Some(cwd) = cwd {
+            command.commandline = command.commandline.with_cwd(cwd);
+        }
+        command
     }
 
     /// Create the static archive `archive` from exactly `members`.

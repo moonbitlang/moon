@@ -5,8 +5,10 @@ fn native_cc() -> &'static str {
 }
 
 fn command_mentions_c_source(line: &str) -> bool {
-    line.split_whitespace()
-        .any(|arg| arg.trim_matches(['\'', '"']).ends_with(".c"))
+    line.split_whitespace().any(|arg| {
+        let trimmed = arg.trim_matches(['\'', '"']);
+        trimmed.ends_with(".c") || trimmed.ends_with(".c.zst")
+    })
 }
 
 fn assert_debug_uses_direct_object(dir: &TestDir, args: &[&str], new_native: Option<&str>) {

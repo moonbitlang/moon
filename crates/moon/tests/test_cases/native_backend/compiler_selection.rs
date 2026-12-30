@@ -51,7 +51,7 @@ fn assert_msvc_clang_run(dir: &TestDir, env_cc: Option<&str>) {
             .success()
             .stdout_eq(snapbox::str![[r#"
 ...
-[..]moonc[..] link-core[..] -o [..]main.c[..]
+[..]moonc[..] link-core[..] -o [..]main.c.zst[..]
 ...
 "#]]);
         return;
@@ -59,7 +59,7 @@ fn assert_msvc_clang_run(dir: &TestDir, env_cc: Option<&str>) {
     command.assert().success().stdout_eq("1\n");
     let main_dir = dir.join("_build/native/debug/build/main");
     assert!(main_dir.join("__moonbit_link_core__/main.obj").is_file());
-    assert_eq!(main_dir.join("main.c").is_file(), arch != "x86_64");
+    assert_eq!(main_dir.join("main.c.zst").is_file(), arch != "x86_64");
 }
 
 #[test]

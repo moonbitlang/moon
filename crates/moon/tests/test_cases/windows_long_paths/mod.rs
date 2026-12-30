@@ -381,8 +381,9 @@ fn native_commands_reach_the_c_toolchain_with_long_artifacts() {
                 entry
                     .unwrap()
                     .path()
-                    .extension()
-                    .is_some_and(|ext| ext == "c")
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".c") || name.ends_with(".c.zst"))
             }),
             "moonc must produce C before the native toolchain fails"
         );
