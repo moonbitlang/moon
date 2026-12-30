@@ -7,12 +7,17 @@ use super::*;
 ))]
 fn test_generated_c_native_run_preserves_abort_trace() {
     let dir = TestDir::new("native_abort_trace/native_abort_trace.in");
+    // Empty `cc-flags` selects generated C while preserving default debug flags.
+    std::fs::write(
+        dir.join("cmd/main/moon.pkg"),
+        "pkgtype(kind: \"executable\")\noptions(link: { \"native\": { \"cc-flags\": \"\" } })\n",
+    )
+    .unwrap();
     snapbox::cmd::Command::new(moon_bin())
         .with_assert(snapbox::Assert::new().redact_with(
             moon_test_util::stack_trace::stack_trace_redactions(dir.as_ref()),
         ))
         .current_dir(&dir)
-        .env("MOONBIT_NEW_NATIVE", "0")
         .args(["run", "--target", "native", "cmd/main"])
         .assert()
         .code(128 + libc::SIGABRT)
@@ -69,7 +74,6 @@ RUNTIME ERROR: abort() called
     let assert = snapbox::cmd::Command::new(moon_bin())
         .with_assert(snapbox::Assert::new().redact_with(redactions))
         .current_dir(&dir)
-        .env_remove("MOONBIT_NEW_NATIVE")
         .args(["run", "--target", "native", "cmd/main"])
         .assert();
     let expected_code = if exits_via_signal {

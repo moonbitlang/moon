@@ -49,8 +49,18 @@ fn assert_integer_semantics(compiler: &str, profiles: &[&str]) {
 
     for &profile in profiles {
         // Each compiler/profile gets a fresh build, without sharing native
-        // artifacts. Force generated C even for the debug profile.
+        // artifacts. Select generated C for the debug profile without
+        // overriding default compiler flags.
         let dir = TestDir::new("native_backend/integer_semantics");
+        if profile == "--debug" {
+            let pkg = dir.join("main/moon.pkg");
+            let original = std::fs::read_to_string(&pkg).unwrap();
+            std::fs::write(
+                &pkg,
+                format!("{original}\noptions(link: {{ \"native\": {{ \"cc-flags\": \"\" }} }})\n"),
+            )
+            .unwrap();
+        }
         let command = moon_cmd(&dir);
         #[cfg(windows)]
         let command = command.envs(environment.iter().cloned());
@@ -58,7 +68,6 @@ fn assert_integer_semantics(compiler: &str, profiles: &[&str]) {
         command
             .env("MOON_CC", &compiler)
             .env_remove("MOON_AR")
-            .env("MOONBIT_NEW_NATIVE", "0")
             .args(["run", "main", "--target", "native", profile, "--"])
             .args([
                 "2147483647",

@@ -13,12 +13,12 @@ fn c_wrapper_runs_for_each_translation_unit_only() {
         ),
         (
             "native_backend/compiler_wrapper",
-            vec!["run", "main"],
+            vec!["run", "main", "--release"],
             "main.c",
         ),
         (
             "native_backend/compiler_wrapper",
-            vec!["test"],
+            vec!["test", "--release"],
             "main.internal_test.c",
         ),
         (
@@ -58,7 +58,6 @@ exec "$@"
         moon_cmd(&dir)
             .args(&args)
             .args(["--target", "native"])
-            .env("MOONBIT_NEW_NATIVE", "0")
             .env("MOON_CC_WRAPPER", &wrapper)
             .env("WRAPPER_LOG", &log)
             .assert()
@@ -100,7 +99,6 @@ exec "$@"
             moon_cmd(&dir)
                 .args(["build", "--target", "native", "--release"])
                 .env("MOON_CC_WRAPPER", &wrapper)
-                .env("MOONBIT_NEW_NATIVE", "0")
                 .env("WRAPPER_LOG", &log)
                 .assert()
                 .success();
@@ -119,7 +117,6 @@ exec "$@"
             moon_cmd(&dir)
                 .args(["run", "main", "--target", "native", "--release"])
                 .env("MOON_CC_WRAPPER", &wrapper)
-                .env("MOONBIT_NEW_NATIVE", "0")
                 .env("WRAPPER_LOG", &log)
                 .assert()
                 .success()

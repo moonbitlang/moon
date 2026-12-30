@@ -78,7 +78,7 @@ pub enum BackendConfig {
     },
     Js,
     Native {
-        /// Direct object target permitted by the caller's host/environment.
+        /// Direct object target permitted by the caller's host.
         /// Planning may still select generated C based on profile and packages.
         direct_object_candidate: Option<DirectObjectTarget>,
         allocator: NativeAllocator,
@@ -95,7 +95,6 @@ pub enum BackendConfig {
     },
 }
 
-pub const ENV_MOONBIT_NEW_NATIVE: &str = "MOONBIT_NEW_NATIVE";
 pub const ENV_MOON_COMPRESSED_C: &str = "MOON_COMPRESSED_C";
 pub const ENV_MOON_WASM_OPT: &str = "MOON_WASM_OPT";
 

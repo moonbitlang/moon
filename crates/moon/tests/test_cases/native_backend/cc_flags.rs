@@ -111,7 +111,6 @@ fn test_native_backend_cc_flags_with_env_override() {
     let fake_toolchain = dir.join("fake-toolchain");
     let fake_path = fake_toolchain.join("bin").display().to_string();
     let bare_override_env = [
-        ("MOONBIT_NEW_NATIVE", "0"),
         ("MOON_CC", "x86_64-unknown-fake_os-fake_libc-gcc"),
         ("PATH", fake_path.as_str()),
     ];
@@ -149,7 +148,6 @@ fn test_native_backend_cc_flags_with_env_override() {
         .display()
         .to_string();
     let path_override_env = [
-        ("MOONBIT_NEW_NATIVE", "0"),
         ("MOON_CC", compiler.as_str()),
         ("MOON_AR", archiver.as_str()),
     ];
@@ -189,7 +187,6 @@ fn test_moon_cc_override_warning_is_reported_per_package() {
         &dir,
         ["build", "--target", "native", "--dry-run", "--sort-input"],
         [
-            ("MOONBIT_NEW_NATIVE", "0"),
             ("MOON_CC", "x86_64-unknown-fake_os-fake_libc-gcc"),
             ("PATH", fake_path.as_str()),
         ],
@@ -275,44 +272,6 @@ fn test_native_backend_reports_missing_tool_role_during_resolution() {
     assert!(
         archiver_error.contains("native archiver executable `fake-ar`"),
         "unexpected archiver resolution error: {archiver_error}"
-    );
-}
-
-#[test]
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-fn test_native_backend_new_native_with_env_override() {
-    let dir = TestDir::new("native_backend/cc_flags");
-    let fake_toolchain = dir.join("fake-toolchain");
-    let fake_path = fake_toolchain.join("bin").display().to_string();
-    let envs = &[
-        ("MOONBIT_NEW_NATIVE", "1"),
-        ("MOON_CC", "x86_64-unknown-fake_os-fake_libc-gcc"),
-        ("PATH", fake_path.as_str()),
-    ];
-    assert_native_backend_graph(
-        &dir,
-        &["build", "--target", "native", "--dry-run", "--sort-input"],
-        envs,
-        expect_file!["cc_flags/build_native_new_native_env_graph.jsonl.snap"],
-    );
-    assert_native_backend_graph(
-        &dir,
-        &["test", "--target", "native", "--dry-run", "--sort-input"],
-        envs,
-        expect_file!["cc_flags/test_native_new_native_env_graph.jsonl.snap"],
-    );
-    assert_native_backend_graph(
-        &dir,
-        &[
-            "run",
-            "main",
-            "--target",
-            "native",
-            "--dry-run",
-            "--sort-input",
-        ],
-        envs,
-        expect_file!["cc_flags/run_native_new_native_env_graph.jsonl.snap"],
     );
 }
 

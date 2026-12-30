@@ -109,7 +109,6 @@ import {
         .assert()
         .success();
     moon_cmd(&dir)
-        .env("MOONBIT_NEW_NATIVE", "0")
         .args(["build", "--target", "native", "--dry-run"])
         .assert()
         .success();

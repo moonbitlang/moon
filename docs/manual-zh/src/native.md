@@ -3,9 +3,7 @@
 ## 后端选择
 
 对于 `--target native`，macOS AArch64、Linux（AArch64、x86_64）和 Windows x86_64 的 debug
-构建默认由 `moonc` 直接生成目标文件。设置 `MOONBIT_NEW_NATIVE=0` 可切换到
-生成 C 代码的方式。其他值保持默认行为。
-其他平台以及 release 构建使用 C 后端，即使设置 `MOONBIT_NEW_NATIVE=1` 也不例外。
+构建由 `moonc` 直接生成目标文件。其他平台以及 release 构建使用 C 后端。
 如果选中的可执行包配置了 `link.native.cc-flags`，或 `MOON_CC` 指定了面向其他
 目标的编译器，本次构建也会使用 C 后端。
 
@@ -96,7 +94,6 @@ MOON_COLLECT_REF_CYCLE=1 moon test --target wasm
 
 该设置适用于 `build`、`run`、`test` 和 `bench`，包括单文件模式以及 debug 和
 release 构建。原生构建的生成 C 代码后端和机器码后端（直接输出目标文件）均支持
-引用环回收，也都支持两种原生内存分配器。启用回收不会改变原有的后端选择规则，
-包括 `MOONBIT_NEW_NATIVE` 的设置。机器码构建需要支持 trial deletion 的编译器。
+引用环回收，也都支持两种原生内存分配器。启用回收不会改变原有的后端选择规则。机器码构建需要支持 trial deletion 的编译器。
 Wasm 构建需要支持 `-enable-trial-deletion` 的编译器。
 该设置不影响 WasmGC、JavaScript 和 LLVM。

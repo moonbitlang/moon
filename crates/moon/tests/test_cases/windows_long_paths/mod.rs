@@ -365,15 +365,14 @@ fn native_commands_reach_the_c_toolchain_with_long_artifacts() {
     for command in ["build", "test", "run"] {
         let case = LongPathCase::new();
         moon_cmd(&case.dir)
-            .env("MOONBIT_NEW_NATIVE", "0")
-            .args([command, "--target", "native"])
+            .args([command, "--target", "native", "--release"])
             .args((command == "run").then_some(case.package()))
             .assert()
             .failure();
         let action = if command == "test" { "test" } else { "build" };
         let generated = case
             .dir
-            .join("_build/native/debug")
+            .join("_build/native/release")
             .join(action)
             .join(&case.package_rel);
         assert!(

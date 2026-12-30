@@ -11,7 +11,6 @@ fn native_debug_build_dry_run(dir: &TestDir) -> snapbox::cmd::Command {
             "PATH",
             super::unix_graph::prepend_to_path(&dir.join("fake-toolchain/bin")),
         )
-        .env("MOONBIT_NEW_NATIVE", "1")
         .args(["build", "--target", "native", "--debug", "--dry-run"])
 }
 
@@ -106,7 +105,6 @@ const HOST_ONLY_INPUTS: [&str; 6] = [
 
 fn cross_envs(dir: &TestDir) -> Vec<(&'static str, String)> {
     vec![
-        ("MOONBIT_NEW_NATIVE", "1".to_string()),
         ("MOON_CC", "fake-cross-gcc".to_string()),
         ("PATH", dir.join("fake-toolchain/bin").display().to_string()),
     ]

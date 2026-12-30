@@ -6,9 +6,17 @@ use super::unix_graph::{assert_native_backend_graph, prepend_to_path};
 #[test]
 fn test_native_backend_system_cc_fallback() {
     let dir = TestDir::new("native_backend/system_cc_fallback");
+    // Empty `cc-flags` selects generated C while keeping default system-cc flags.
+    let main_pkg = dir.join("main/moon.pkg");
+    let original = std::fs::read_to_string(&main_pkg).unwrap();
+    std::fs::write(
+        &main_pkg,
+        format!("{original}\noptions(link: {{ \"native\": {{ \"cc-flags\": \"\" }} }})\n"),
+    )
+    .unwrap();
     let fake_bin = dir.join("fake-toolchain/bin");
     let fake_path = prepend_to_path(&fake_bin);
-    let envs = &[("MOONBIT_NEW_NATIVE", "0"), ("PATH", fake_path.as_str())];
+    let envs = &[("PATH", fake_path.as_str())];
     assert_native_backend_graph(
         &dir,
         &["build", "--target", "native", "--dry-run", "--sort-input"],
@@ -40,7 +48,6 @@ fn test_native_system_cc_when_moon_spawned_from_other_dir() {
 
     let output = moon_process_cmd(&spawn_dir)
         .env_remove("MOON_CC")
-        .env("MOONBIT_NEW_NATIVE", "0")
         .args([
             "-C",
             "..",
