@@ -30,8 +30,8 @@ checks that the prepared [`BackendConfig`](../../../crates/moonbuild-rupes-recta
 and artifact layout agree with the selection. Command intent expands into
 requested artifacts using those settings.
 
-The command adapter captures the Native direct-object candidate from the host
-and environment. Native payload form is derived inside build planning from that
+The command adapter captures the Native direct-object candidate from the host.
+Native payload form is derived inside build planning from that
 explicit candidate, the profile, and requested packages, then stored in private
 Backend Plan metadata. The selected mode is not a `BackendConfig` input; both
 Native planning and lowering consume the one value stored in the plan.

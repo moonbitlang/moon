@@ -23,7 +23,7 @@ use moonbuild_rupes_recta::{
     CompileConfig, ResolvedProject, RunMode,
     model::{
         BackendConfig, DebugInfoRequest, DirectObjectTarget, ENV_MOON_COMPRESSED_C,
-        ENV_MOON_WASM_OPT, ENV_MOONBIT_NEW_NATIVE,
+        ENV_MOON_WASM_OPT,
     },
     target_layout::{ArtifactPathResolver, TargetLayout, stdlib_core_path, stdlib_mi_path},
 };
@@ -72,12 +72,10 @@ pub fn prepare_backend(
         },
         TargetBackend::Js => BackendConfig::Js,
         TargetBackend::Native => {
-            let direct_object_candidate = match std::env::var(ENV_MOONBIT_NEW_NATIVE).as_deref() {
-                Ok("0") => None,
-                // FIXME: Use the requested architecture once Native has an explicit target.
-                // An x64 Moon on ARM64 Windows currently selects x64 direct objects.
-                _ => DirectObjectTarget::from_host(std::env::consts::ARCH, std::env::consts::OS),
-            };
+            // FIXME: Use the requested architecture once Native has an explicit target.
+            // An x64 Moon on ARM64 Windows currently selects x64 direct objects.
+            let direct_object_candidate =
+                DirectObjectTarget::from_host(std::env::consts::ARCH, std::env::consts::OS);
             let compressed_c = std::env::var(ENV_MOON_COMPRESSED_C).as_deref() != Ok("0");
             BackendConfig::Native {
                 direct_object_candidate,
