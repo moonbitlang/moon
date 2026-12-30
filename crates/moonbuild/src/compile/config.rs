@@ -23,7 +23,7 @@ use moonbuild_rupes_recta::{
     CompileConfig, ResolvedProject, RunMode,
     model::{
         BackendConfig, DebugInfoRequest, DirectObjectTarget, ENV_MOON_COMPRESSED_C,
-        ENV_MOONBIT_NEW_NATIVE,
+        ENV_MOON_WASM_OPT, ENV_MOONBIT_NEW_NATIVE,
     },
     target_layout::{ArtifactPathResolver, TargetLayout, stdlib_core_path, stdlib_mi_path},
 };
@@ -65,6 +65,7 @@ pub fn prepare_backend(
             new_allocator: std::env::var("MOON_WASM_NEW_ALLOCATOR").as_deref() == Ok("1"),
             collect_ref_cycle,
             separate_compilation: std::env::var("MOON_SEPARATE_COMPILATION").as_deref() != Ok("0"),
+            wasm_opt: std::env::var(ENV_MOON_WASM_OPT).as_deref() != Ok("0"),
         },
         TargetBackend::WasmGC => BackendConfig::WasmGc {
             use_wat: output_wat,

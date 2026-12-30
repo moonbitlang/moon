@@ -29,7 +29,9 @@ MOON_WASM_NEW_ALLOCATOR=1 moon build --target wasm
 Moon 还会跳过局部变量合并。对于有大量局部变量的函数，这能缩短构建时间，但可能增大模块体积。
 使用 release 配置运行程序、测试和基准测试时也会应用同样的设置。优化器会保留链接器写入的模块名，
 以及优化后仍然存在的函数的名称。
-对于显式指定 `-wide-arithmetic` 的构建，随工具链分发的优化器暂时无法读取这类指令，Moon 会直接使用链接结果。
+设置 `MOON_WASM_OPT=0` 可关闭该优化步骤并直接使用链接器输出；未设置或设为其他值时，
+release 构建保持默认开启。
+对于显式指定 `-wide-arithmetic` 的构建，随工具链分发的优化器暂时无法读取这类指令，Moon 也会直接使用链接结果。
 
 `wasm` 和 `wasm-gc` 后端均已弃用 `--output-wat`。请在构建时去掉该选项，
 再用 `wasm-tools print` 反汇编生成的二进制文件。
