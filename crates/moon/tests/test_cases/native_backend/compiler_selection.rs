@@ -5,7 +5,6 @@ fn missing_compiler_override_is_not_replaced_by_msvc() {
     let dir = TestDir::new("native_backend/compiler_selection");
     moon_cmd(&dir)
         .env("MOON_CC", "moon-missing-gcc")
-        .env("MOONBIT_NEW_NATIVE", "1")
         .args(["build", "--target", "native", "--debug", "--dry-run"])
         .assert()
         .failure()
@@ -40,7 +39,6 @@ fn assert_msvc_clang_run(dir: &TestDir, env_cc: Option<&str>) {
         .env_remove("MOON_AR")
         .env_remove("MOON_CC_WRAPPER")
         .envs(env_cc.map(|cc| ("MOON_CC", cc)))
-        .env("MOONBIT_NEW_NATIVE", "1")
         .args(["run", "main", "--target", "native", "--debug"]);
     // The SDK libraries match the Moon binary. A Clang with a different target
     // can verify the fallback plan without linking or running a mixed-ABI binary.
@@ -117,7 +115,6 @@ fn bare_clang_cl_overrides_run_the_requested_compiler() {
             .env_remove("MOON_CC")
             .env_remove("MOON_AR")
             .env_remove("MOON_CC_WRAPPER")
-            .env("MOONBIT_NEW_NATIVE", "1")
             .args(["run", "main", "--target", "native"])
     };
 

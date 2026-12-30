@@ -1,16 +1,15 @@
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-use crate::{TestDir, get_stdout_with_envs, moon_cmd};
+use crate::{TestDir, get_stdout, get_stdout_with_envs, moon_cmd};
 
 #[test]
 fn compressed_c_uses_zst_by_default_and_opts_out_with_zero() {
     let dir = TestDir::new("native_backend/new_native_e2e");
 
-    let default_dry_run = get_stdout_with_envs(
+    let default_dry_run = get_stdout(
         &dir,
-        ["build", "--target", "native", "--dry-run"],
-        [("MOONBIT_NEW_NATIVE", "0")],
+        ["build", "--target", "native", "--release", "--dry-run"],
     );
     assert!(
         default_dry_run
@@ -38,8 +37,8 @@ fn compressed_c_uses_zst_by_default_and_opts_out_with_zero() {
 
     let uncompressed_dry_run = get_stdout_with_envs(
         &dir,
-        ["build", "--target", "native", "--dry-run"],
-        [("MOONBIT_NEW_NATIVE", "0"), ("MOON_COMPRESSED_C", "0")],
+        ["build", "--target", "native", "--release", "--dry-run"],
+        [("MOON_COMPRESSED_C", "0")],
     );
     assert!(
         !uncompressed_dry_run.contains("main.c.zst")
@@ -55,25 +54,26 @@ fn compressed_c_uses_zst_by_default_and_opts_out_with_zero() {
 
     // Verify real execution works in both modes.
     moon_cmd(&dir)
-        .env("MOONBIT_NEW_NATIVE", "0")
         .env_remove("MOON_COMPRESSED_C")
-        .args(["run", "main", "--target", "native"])
+        .args(["run", "main", "--target", "native", "--release"])
         .assert()
         .success()
         .stdout_eq("new native run ok\n");
     assert!(
-        dir.join("_build/native/debug/build/main/main.c.zst")
+        dir.join("_build/native/release/build/main/main.c.zst")
             .is_file()
     );
 
     moon_cmd(&dir)
-        .env("MOONBIT_NEW_NATIVE", "0")
         .env("MOON_COMPRESSED_C", "0")
-        .args(["run", "main", "--target", "native"])
+        .args(["run", "main", "--target", "native", "--release"])
         .assert()
         .success()
         .stdout_eq("new native run ok\n");
-    assert!(dir.join("_build/native/debug/build/main/main.c").is_file());
+    assert!(
+        dir.join("_build/native/release/build/main/main.c")
+            .is_file()
+    );
 }
 
 #[cfg(unix)]
@@ -86,11 +86,8 @@ fn compressed_c_falls_back_to_cleaned_temp_file_for_cc_wrapper() {
 
     let dry_run = get_stdout_with_envs(
         &dir,
-        ["build", "--target", "native", "--dry-run"],
-        [
-            ("MOONBIT_NEW_NATIVE", "0"),
-            ("MOON_CC_WRAPPER", wrapper.to_string_lossy().as_ref()),
-        ],
+        ["build", "--target", "native", "--release", "--dry-run"],
+        [("MOON_CC_WRAPPER", wrapper.to_string_lossy().as_ref())],
     );
     assert!(
         dry_run.lines().any(|line| {
@@ -105,18 +102,17 @@ fn compressed_c_falls_back_to_cleaned_temp_file_for_cc_wrapper() {
     );
 
     moon_cmd(&dir)
-        .env("MOONBIT_NEW_NATIVE", "0")
         .env("MOON_CC_WRAPPER", &wrapper)
-        .args(["build", "--target", "native"])
+        .args(["build", "--target", "native", "--release"])
         .assert()
         .success();
 
     assert!(
-        dir.join("_build/native/debug/build/main/main.c.zst")
+        dir.join("_build/native/release/build/main/main.c.zst")
             .is_file()
     );
     assert!(
-        !dir.join("_build/native/debug/build/main/__moonbit_link_core__/main.c")
+        !dir.join("_build/native/release/build/main/__moonbit_link_core__/main.c")
             .exists(),
         "temporary decompressed C file must be removed after compilation"
     );
@@ -141,7 +137,6 @@ fn compressed_c_stdin_works_with_clang_werror_cc_flags() {
     .unwrap();
 
     let dry_run_out = moon_cmd(&dir)
-        .env("MOONBIT_NEW_NATIVE", "0")
         .env("MOON_CC", &cc)
         .env_remove("MOON_COMPRESSED_C")
         .env_remove("MOON_CC_WRAPPER")
@@ -160,7 +155,6 @@ fn compressed_c_stdin_works_with_clang_werror_cc_flags() {
     );
 
     moon_cmd(&dir)
-        .env("MOONBIT_NEW_NATIVE", "0")
         .env("MOON_CC", &cc)
         .env_remove("MOON_COMPRESSED_C")
         .env_remove("MOON_CC_WRAPPER")
@@ -181,7 +175,6 @@ fn compressed_c_stdin_works_with_clang_werror_cc_flags() {
     )
     .unwrap();
     let double_dash_out = moon_cmd(&dir)
-        .env("MOONBIT_NEW_NATIVE", "0")
         .env("MOON_CC", &cc)
         .env_remove("MOON_COMPRESSED_C")
         .env_remove("MOON_CC_WRAPPER")

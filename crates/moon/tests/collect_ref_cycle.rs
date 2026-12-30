@@ -37,7 +37,6 @@ fn moon(dir: &TestDir) -> snapbox::cmd::Command {
         .env_remove("MOON_WASM_NEW_ALLOCATOR")
         .env_remove("MOONBIT_ALLOCATOR")
         .env_remove("MOON_CC")
-        .env("MOONBIT_NEW_NATIVE", "1")
 }
 
 fn commands(dir: &TestDir, command: snapbox::cmd::Command) -> Vec<Vec<String>> {
@@ -187,29 +186,22 @@ options(link: {{ "wasm": {{ "flags": ["-allocator", {allocator:?}] }} }})
 fn collect_ref_cycle_preserves_native_backend_selection() {
     let dir = fixture("native_backend/new_native_e2e");
     for profile in ["--debug", "--release"] {
-        for new_native in ["0", "1"] {
-            let links = |value| {
-                let commands = commands(
-                    &dir,
-                    moon(&dir)
-                        .args(["build", "--target", "native", profile])
-                        .env("MOONBIT_NEW_NATIVE", new_native)
-                        .env("MOON_COLLECT_REF_CYCLE", value),
-                );
-                assert_collection_flags(&commands, "native", value == "1");
-                commands
-                    .into_iter()
-                    .filter(|args| args.get(1).is_some_and(|arg| arg == "link-core"))
-                    .collect::<Vec<_>>()
-            };
-            let disabled = links("0");
-            assert!(!disabled.is_empty());
-            assert_eq!(
-                links("1"),
-                disabled,
-                "profile={profile}, new_native={new_native}"
+        let links = |value| {
+            let commands = commands(
+                &dir,
+                moon(&dir)
+                    .args(["build", "--target", "native", profile])
+                    .env("MOON_COLLECT_REF_CYCLE", value),
             );
-        }
+            assert_collection_flags(&commands, "native", value == "1");
+            commands
+                .into_iter()
+                .filter(|args| args.get(1).is_some_and(|arg| arg == "link-core"))
+                .collect::<Vec<_>>()
+        };
+        let disabled = links("0");
+        assert!(!disabled.is_empty());
+        assert_eq!(links("1"), disabled, "profile={profile}");
     }
 }
 

@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn native_debug_info_is_scoped_to_each_compiler() {
         // These are plans, not cross-compilations. An explicit candidate makes
-        // direct-object coverage independent of the host and MOONBIT_NEW_NATIVE.
+        // direct-object coverage independent of the host.
         for (candidate, c_flags, opt_level, generated_c) in [
             (None, None, OptLevel::Debug, true),
             (

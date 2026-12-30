@@ -11,10 +11,8 @@ fn command_mentions_c_source(line: &str) -> bool {
     })
 }
 
-fn assert_debug_uses_direct_object(dir: &TestDir, args: &[&str], new_native: Option<&str>) {
+fn assert_debug_uses_direct_object(dir: &TestDir, args: &[&str]) {
     let output = moon_process_cmd(dir)
-        .env_remove("MOONBIT_NEW_NATIVE")
-        .envs(new_native.map(|v| ("MOONBIT_NEW_NATIVE", v)))
         .env_remove("MOON_CC")
         .args(args)
         .output()
@@ -41,33 +39,8 @@ fn assert_debug_uses_direct_object(dir: &TestDir, args: &[&str], new_native: Opt
     );
 }
 
-fn assert_debug_uses_generated_c_when_disabled(dir: &TestDir, args: &[&str]) {
-    let output = get_stdout_with_envs(
-        dir,
-        args.iter().copied(),
-        [("MOONBIT_NEW_NATIVE", "0"), ("MOON_CC", native_cc())],
-    );
-
-    assert!(
-        output
-            .lines()
-            .any(|line| line.contains("moonc link-core") && command_mentions_c_source(line)),
-        "disabled new native dry-run did not generate C source:\n{output}"
-    );
-    assert!(
-        !output
-            .lines()
-            .any(|line| line.contains("moonc link-core") && line.contains("__moonbit_link_core__")),
-        "disabled new native dry-run unexpectedly used the direct object backend:\n{output}"
-    );
-}
-
 fn assert_debug_with_cc_flags_uses_generated_c(dir: &TestDir, args: &[&str]) {
-    let output = get_stdout_with_envs(
-        dir,
-        args.iter().copied(),
-        [("MOONBIT_NEW_NATIVE", "1"), ("MOON_CC", native_cc())],
-    );
+    let output = get_stdout_with_envs(dir, args.iter().copied(), [("MOON_CC", native_cc())]);
 
     assert!(
         output
@@ -92,11 +65,7 @@ fn assert_debug_with_cc_flags_uses_generated_c(dir: &TestDir, args: &[&str]) {
 }
 
 fn assert_release_uses_generated_c(dir: &TestDir, args: &[&str]) {
-    let output = get_stdout_with_envs(
-        dir,
-        args.iter().copied(),
-        [("MOONBIT_NEW_NATIVE", "1"), ("MOON_CC", native_cc())],
-    );
+    let output = get_stdout_with_envs(dir, args.iter().copied(), [("MOON_CC", native_cc())]);
 
     assert!(
         output
@@ -124,7 +93,6 @@ fn test_new_native_is_default_for_run_and_test_e2e() {
     let dir = TestDir::new("native_backend/new_native_e2e");
 
     let run_output = moon_process_cmd(&dir)
-        .env_remove("MOONBIT_NEW_NATIVE")
         .env_remove("MOON_CC")
         .args(["run", "main", "--target", "native"])
         .output()
@@ -140,7 +108,6 @@ fn test_new_native_is_default_for_run_and_test_e2e() {
     assert_eq!(run_stdout, "new native run ok\n");
 
     let test_output = moon_process_cmd(&dir)
-        .env_remove("MOONBIT_NEW_NATIVE")
         .env_remove("MOON_CC")
         .args(["test", "--target", "native", "-v", "--no-parallelize"])
         .output()
@@ -163,30 +130,9 @@ fn test_new_native_is_default_for_run_and_test_e2e() {
 fn test_new_native_is_default_for_debug_build_run_and_test() {
     let dir = TestDir::new("native_backend/new_native_e2e");
 
-    for value in [None, Some("other")] {
-        assert_debug_uses_direct_object(&dir, &["build", "--target", "native", "--dry-run"], value);
-    }
-    assert_debug_uses_direct_object(
-        &dir,
-        &["run", "main", "--target", "native", "--dry-run"],
-        None,
-    );
-    assert_debug_uses_direct_object(&dir, &["test", "--target", "native", "--dry-run"], None);
-}
-
-#[test]
-fn test_new_native_zero_uses_generated_c_for_debug_build_run_and_test() {
-    let dir = TestDir::new("native_backend/new_native_e2e");
-
-    assert_debug_uses_generated_c_when_disabled(
-        &dir,
-        &["build", "--target", "native", "--dry-run"],
-    );
-    assert_debug_uses_generated_c_when_disabled(
-        &dir,
-        &["run", "main", "--target", "native", "--dry-run"],
-    );
-    assert_debug_uses_generated_c_when_disabled(&dir, &["test", "--target", "native", "--dry-run"]);
+    assert_debug_uses_direct_object(&dir, &["build", "--target", "native", "--dry-run"]);
+    assert_debug_uses_direct_object(&dir, &["run", "main", "--target", "native", "--dry-run"]);
+    assert_debug_uses_direct_object(&dir, &["test", "--target", "native", "--dry-run"]);
 }
 
 #[test]
