@@ -319,3 +319,157 @@ fn test_snapshot_test() {
         expect!["Hello, world!"],
     );
 }
+
+#[test]
+fn test_snapshot_collision_update_fails_and_names_both_tests() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/repro\"\n").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        "import {\n  \"moonbitlang/core/test\",\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("s_test.mbt"),
+        r#"test "case0" (t : @test.Test) {
+  t.writeln(1)
+  t.snapshot(filename="shared.txt")
+}
+
+test "case1" (t : @test.Test) {
+  t.writeln(2)
+  t.snapshot(filename="shared.txt")
+}
+"#,
+    )
+    .unwrap();
+
+    let stderr = get_err_stderr(
+        &dir,
+        [
+            "test",
+            "--target",
+            "wasm-gc",
+            "--update",
+            "--no-parallelize",
+        ],
+    );
+    assert!(
+        stderr.contains("conflicting snapshot updates"),
+        "expected conflicting snapshot error, got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("shared.txt"),
+        "expected snapshot filename in error, got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("case0") && stderr.contains("case1"),
+        "expected both conflicting test names in error, got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "expected clean CLI error without panic, got:\n{stderr}"
+    );
+    assert!(
+        !dir.join("__snapshot__/shared.txt").exists(),
+        "conflicting snapshot update must not create shared.txt"
+    );
+}
+
+#[test]
+fn test_snapshot_collision_with_existing_matching_snapshot_fails() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/repro\"\n").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        "import {\n  \"moonbitlang/core/test\",\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("s_test.mbt"),
+        r#"test "case0" (t : @test.Test) {
+  t.writeln(1)
+  t.snapshot(filename="shared.txt")
+}
+
+test "case1" (t : @test.Test) {
+  t.writeln(2)
+  t.snapshot(filename="shared.txt")
+}
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("__snapshot__")).unwrap();
+    std::fs::write(dir.join("__snapshot__/shared.txt"), "1\n").unwrap();
+
+    let stderr = get_err_stderr(
+        &dir,
+        [
+            "test",
+            "--target",
+            "wasm-gc",
+            "--update",
+            "--no-parallelize",
+        ],
+    );
+    assert!(
+        stderr.contains("conflicting snapshot updates"),
+        "expected conflicting snapshot error when one test already matches disk, got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("case0") && stderr.contains("case1"),
+        "expected both test names in error, got:\n{stderr}"
+    );
+    assert_eq!(
+        read(dir.join("__snapshot__/shared.txt")),
+        "1\n",
+        "existing snapshot must remain unchanged on conflict"
+    );
+}
+
+#[test]
+fn test_snapshot_shared_file_same_content_succeeds() {
+    let dir = TestDir::new_empty();
+    std::fs::write(dir.join("moon.mod"), "name = \"demo/repro\"\n").unwrap();
+    std::fs::write(
+        dir.join("moon.pkg"),
+        "import {\n  \"moonbitlang/core/test\",\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("s_test.mbt"),
+        r#"test "case0" (t : @test.Test) {
+  t.writeln(1)
+  t.snapshot(filename="shared.txt")
+}
+
+test "case1" (t : @test.Test) {
+  t.writeln(1)
+  t.snapshot(filename="shared.txt")
+}
+"#,
+    )
+    .unwrap();
+
+    let update_out = get_stdout(
+        &dir,
+        [
+            "test",
+            "--target",
+            "wasm-gc",
+            "--update",
+            "--no-parallelize",
+        ],
+    );
+    assert!(
+        update_out.contains("Total tests: 2, passed: 2, failed: 0."),
+        "expected update to pass when both tests write identical content, got:\n{update_out}"
+    );
+    assert_eq!(read(dir.join("__snapshot__/shared.txt")), "1\n");
+
+    let run_out = get_stdout(&dir, ["test", "--target", "wasm-gc", "--no-parallelize"]);
+    assert!(
+        run_out.contains("Total tests: 2, passed: 2, failed: 0."),
+        "expected subsequent test run to pass, got:\n{run_out}"
+    );
+}
