@@ -358,7 +358,23 @@ pub(super) fn add_cli(
     let module_dir = require_selected_module(project.context(), "add")?;
     let dirs = project.package_dirs()?;
 
-    let path = parse_module_path(&cmd.package_path)?;
+    let path = parse_module_path(&cmd.package_path).map_err(|error| {
+        let missing_suffix_msg = error
+            .downcast_ref::<moonutil::module_name::ModuleVersionError>()
+            .and_then(|err| match err {
+                moonutil::module_name::ModuleVersionError::MissingSuffix { module, version } => {
+                    let major = version.major;
+                    Some(format!(
+                        "cannot add `{module}@{version}`: major versions >= 2 use the `{module}/v{major}` module path (try `{module}/v{major}@{version}`); {err}"
+                    ))
+                }
+                _ => None,
+            });
+        match missing_suffix_msg {
+            Some(msg) => error.context(msg),
+            None => error,
+        }
+    })?;
     if path.module == MOD_NAME_STDLIB {
         user_log.warn(format!("no need to add `{MOD_NAME_STDLIB}` as dependency"));
         return Ok(0);
@@ -366,10 +382,11 @@ pub(super) fn add_cli(
 
     let registry = RegistryClient::configured(user_log);
     let allow_remote = !cmd.no_update;
-    let module = registry_queries::resolve_module(
+    let module = registry_queries::resolve_module_with_cache_fallback(
         &registry,
         path.module_request()?,
         allow_remote,
+        !cmd.no_cache,
         user_log,
     )
     .map_err(|error| {
@@ -384,7 +401,14 @@ pub(super) fn add_cli(
             error
         }
     })?;
-    mooncake::pkg::add::add(&module_dir, &dirs, &module, cmd.upgrade, user_log)
+    mooncake::pkg::add::add(
+        &module_dir,
+        &dirs,
+        &module,
+        cmd.upgrade,
+        cmd.no_cache,
+        user_log,
+    )
 }
 
 #[cfg(test)]
