@@ -24,7 +24,7 @@ use tracing::info;
 
 use crate::run::PackageFilter;
 
-use super::expect::{apply_expect, apply_snapshot};
+use super::expect::{SNAPSHOT_TESTING, apply_expect, apply_snapshot};
 use super::{ReplaceableTestResults, TestCaseResult, TestIndexRange, TestResultKind};
 
 /// Perform promotion on all test snapshots and expect tests met. Returns
@@ -32,14 +32,15 @@ use super::{ReplaceableTestResults, TestCaseResult, TestIndexRange, TestResultKi
 /// tests needs rerunning.
 pub(crate) fn perform_promotion(
     pkg_src: &DiscoverResult,
-    results: &ReplaceableTestResults,
+    latest_results: &ReplaceableTestResults,
+    all_results: &ReplaceableTestResults,
 ) -> anyhow::Result<(usize, PackageFilter)> {
     let mut res = PackageFilter::default();
 
     let mut to_update_snapshot = vec![];
     let mut to_update_expect = vec![];
     let mut count = 0;
-    for (target, target_result) in &results.map {
+    for (target, target_result) in &latest_results.map {
         for (file, v) in &target_result.map {
             for (idx, result) in v {
                 match result.kind {
@@ -69,6 +70,17 @@ pub(crate) fn perform_promotion(
         }
     }
 
+    let mut all_snapshots = vec![];
+    for target_result in all_results.map.values() {
+        for v in target_result.map.values() {
+            for result in v.values() {
+                if result.raw.message.starts_with(SNAPSHOT_TESTING) {
+                    all_snapshots.push(result);
+                }
+            }
+        }
+    }
+
     // This is to be changed -- the original test promotion is too messy to work with.
     // We iterate through all results, filter those which are actually failed
     // snapshot tests, and then feed them to the `apply_snapshot` function.
@@ -78,7 +90,8 @@ pub(crate) fn perform_promotion(
     // to the functions).
     //
     // We will be very sad if it doesn't work.
-    promote_all_snapshots(pkg_src, to_update_snapshot).context("Failed to promote snapshots")?;
+    promote_all_snapshots(pkg_src, to_update_snapshot, all_snapshots)
+        .context("Failed to promote snapshots")?;
     promote_all_expects(pkg_src, to_update_expect).context("Failed to promote expects")?;
 
     Ok((count, res))
@@ -88,8 +101,13 @@ pub(crate) fn perform_promotion(
 fn promote_all_snapshots<'a>(
     pkg_src: &DiscoverResult,
     results: impl IntoIterator<Item = &'a TestCaseResult>,
+    all_results: impl IntoIterator<Item = &'a TestCaseResult>,
 ) -> anyhow::Result<()> {
-    apply_snapshot(pkg_src, results.into_iter().map(|x| x.raw.as_ref()))
+    apply_snapshot(
+        pkg_src,
+        results.into_iter().map(|x| x.raw.as_ref()),
+        all_results.into_iter().map(|x| x.raw.as_ref()),
+    )
 }
 
 /// Perform promotion on all expect tests met. Should fil

@@ -1214,9 +1214,12 @@ fn run_tests_with_updates(
 
             // Only the latest run can request another promotion. Keep results
             // for tests outside the rerun filter in the final report.
-            let (rerun_count, rerun_filter) =
-                perform_promotion(&build_meta.resolved_project.pkg_dirs, &latest_result)
-                    .expect("Failed to promote tests");
+            let (rerun_count, rerun_filter) = perform_promotion(
+                &build_meta.resolved_project.pkg_dirs,
+                &latest_result,
+                &test_result,
+            )
+            .context("Failed to promote tests")?;
             debug!(
                 rerun_count,
                 pending_targets = rerun_filter.0.len(),

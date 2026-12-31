@@ -758,32 +758,140 @@ fn apply_patch(pp: &PackagePatch) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn normalize_line_endings(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "")
+}
+
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(
+                    normalized.components().next_back(),
+                    Some(Component::Normal(_))
+                ) {
+                    normalized.pop();
+                } else {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn resolve_snapshot_path(source_filename: &str, expect_file: &Path) -> anyhow::Result<PathBuf> {
+    let canonical_source = dunce::canonicalize(PathBuf::from(source_filename))
+        .with_context(|| format!("Failed to canonicalize test source `{source_filename}`"))?;
+    let parent = canonical_source
+        .parent()
+        .with_context(|| format!("Test source `{source_filename}` has no parent directory"))?;
+    Ok(normalize_lexical_path(
+        &parent.join("__snapshot__").join(expect_file),
+    ))
+}
+
+fn format_snapshot_test_label(output: &TestStatistics, loc: &Location) -> String {
+    let line = loc.line_start + 1;
+    if output.test_name.is_empty() {
+        format!("{}:{line} (#{})", output.filename, output.index)
+    } else {
+        format!("{}:{line} ({:?})", output.filename, output.test_name)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SnapshotWrite {
+    path: PathBuf,
+    actual: String,
+    test_label: String,
+}
+
+fn plan_snapshot_updates(
+    all_snapshots: &[SnapshotWrite],
+    pending_updates: &[SnapshotWrite],
+) -> anyhow::Result<Vec<(PathBuf, String)>> {
+    let mut by_path: indexmap::IndexMap<&Path, (String, Vec<&str>, bool)> =
+        indexmap::IndexMap::new();
+    for snapshot in all_snapshots.iter().chain(pending_updates.iter()) {
+        let normalized = normalize_line_endings(&snapshot.actual);
+        let entry = by_path
+            .entry(snapshot.path.as_path())
+            .or_insert_with(|| (normalized.clone(), Vec::new(), false));
+        if entry.0 != normalized {
+            entry.2 = true;
+        }
+        if !entry.1.contains(&snapshot.test_label.as_str()) {
+            entry.1.push(&snapshot.test_label);
+        }
+    }
+
+    for (path, (_, labels, has_conflict)) in by_path {
+        if has_conflict {
+            anyhow::bail!(
+                "conflicting snapshot updates for `{}`: tests {} produced different content",
+                path.display(),
+                labels.join(", "),
+            );
+        }
+    }
+
+    let mut writes: indexmap::IndexMap<PathBuf, String> = indexmap::IndexMap::new();
+    for update in pending_updates {
+        writes
+            .entry(update.path.clone())
+            .or_insert_with(|| update.actual.clone());
+    }
+    Ok(writes.into_iter().collect())
+}
+
 pub(super) fn apply_snapshot<'a>(
     pkg_src: &DiscoverResult,
     outputs: impl IntoIterator<Item = &'a TestStatistics>,
+    all_outputs: impl IntoIterator<Item = &'a TestStatistics>,
 ) -> anyhow::Result<()> {
-    for output in outputs {
-        if !output.message.starts_with(SNAPSHOT_TESTING) {
-            continue;
+    let collect_writes = |iter: Vec<&'a TestStatistics>| -> anyhow::Result<Vec<SnapshotWrite>> {
+        let mut writes = Vec::new();
+        for output in iter {
+            if !output.message.starts_with(SNAPSHOT_TESTING) {
+                continue;
+            }
+            let snapshot = parse_snapshot_result(pkg_src, output)?;
+            let path = resolve_snapshot_path(&snapshot.loc.filename, &snapshot.expect_file)?;
+            let test_label = format_snapshot_test_label(output, &snapshot.loc);
+            writes.push(SnapshotWrite {
+                path,
+                actual: snapshot.actual,
+                test_label,
+            });
         }
-        let snapshot = parse_snapshot_result(pkg_src, output).unwrap();
-        let filename = snapshot.loc.filename;
-        let actual = snapshot.actual.clone();
-        let expect_file = &snapshot.expect_file;
-        let expect_file = dunce::canonicalize(PathBuf::from(&filename))
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("__snapshot__")
-            .join(expect_file);
+        Ok(writes)
+    };
 
-        if !expect_file.parent().unwrap().exists() {
-            std::fs::create_dir_all(expect_file.parent().unwrap())?;
+    let pending: Vec<&'a TestStatistics> = outputs.into_iter().collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let all: Vec<&'a TestStatistics> = all_outputs.into_iter().collect();
+    let pending_writes = collect_writes(pending)?;
+    let all_writes = collect_writes(all)?;
+    let planned = plan_snapshot_updates(&all_writes, &pending_writes)?;
+
+    for (expect_file, actual) in planned {
+        if let Some(parent) = expect_file.parent()
+            && !parent.exists()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         let expect = if expect_file.exists() {
             std::fs::read_to_string(&expect_file)?
         } else {
-            "".to_string()
+            String::new()
         };
         if actual != expect {
             std::fs::write(&expect_file, actual)?;
@@ -884,10 +992,7 @@ pub(super) fn snapshot_eq(
     } else {
         "".to_string()
     };
-    fn normalize_string(s: &str) -> String {
-        s.replace("\r\n", "\n").replace('\r', "")
-    }
-    let eq = normalize_string(&actual) == normalize_string(&expect);
+    let eq = normalize_line_endings(&actual) == normalize_line_endings(&expect);
     Ok(eq)
 }
 
@@ -962,5 +1067,98 @@ test {
     let chars = input.char_indices().collect::<Vec<(usize, char)>>();
     for (i, c) in chars {
         println!("{i}: {c}");
+    }
+}
+
+#[cfg(test)]
+mod snapshot_collision_tests {
+    use super::*;
+
+    fn write(path: &str, actual: &str, label: &str) -> SnapshotWrite {
+        SnapshotWrite {
+            path: normalize_lexical_path(Path::new(path)),
+            actual: actual.to_string(),
+            test_label: label.to_string(),
+        }
+    }
+
+    #[test]
+    fn rejects_two_pending_tests_writing_different_content() {
+        let a = write(
+            "/pkg/__snapshot__/shared.txt",
+            "1\n",
+            "s_test.mbt:1 (\"case0\")",
+        );
+        let b = write(
+            "/pkg/__snapshot__/shared.txt",
+            "2\n",
+            "s_test.mbt:2 (\"case1\")",
+        );
+        let err = plan_snapshot_updates(&[a.clone(), b.clone()], &[a, b]).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("conflicting snapshot updates"), "{msg}");
+        assert!(msg.contains("shared.txt"), "{msg}");
+        assert!(msg.contains("case0"), "{msg}");
+        assert!(msg.contains("case1"), "{msg}");
+    }
+
+    #[test]
+    fn rejects_pending_update_conflicting_with_already_passing_snapshot() {
+        let passing = write(
+            "/pkg/__snapshot__/shared.txt",
+            "1\n",
+            "s_test.mbt:1 (\"case0\")",
+        );
+        let failing = write(
+            "/pkg/__snapshot__/shared.txt",
+            "2\n",
+            "s_test.mbt:2 (\"case1\")",
+        );
+        let err = plan_snapshot_updates(&[passing, failing.clone()], &[failing]).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("conflicting snapshot updates"), "{msg}");
+        assert!(msg.contains("case0") && msg.contains("case1"), "{msg}");
+    }
+
+    #[test]
+    fn normalizes_equivalent_relative_snapshot_paths() {
+        let a = write(
+            "/pkg/__snapshot__/./shared.txt",
+            "1\n",
+            "a_test.mbt:1 (\"case0\")",
+        );
+        let b = write(
+            "/pkg/__snapshot__/sub/../shared.txt",
+            "2\n",
+            "b_test.mbt:1 (\"case1\")",
+        );
+        assert_eq!(a.path, b.path);
+        let err = plan_snapshot_updates(&[a.clone(), b.clone()], &[a, b]).unwrap_err();
+        assert!(err.to_string().contains("conflicting snapshot updates"));
+    }
+
+    #[test]
+    fn allows_shared_snapshot_with_identical_normalized_content() {
+        let a = write(
+            "/pkg/__snapshot__/shared.txt",
+            "1\r\n",
+            "s_test.mbt:1 (\"case0\")",
+        );
+        let b = write(
+            "/pkg/__snapshot__/shared.txt",
+            "1\n",
+            "s_test.mbt:2 (\"case1\")",
+        );
+        let planned = plan_snapshot_updates(&[a.clone(), b.clone()], &[a, b]).unwrap();
+        assert_eq!(planned.len(), 1);
+        assert_eq!(planned[0].0, PathBuf::from("/pkg/__snapshot__/shared.txt"));
+    }
+
+    #[test]
+    fn allows_distinct_snapshot_paths_with_different_content() {
+        let a = write("/pkg/__snapshot__/a.txt", "1\n", "s_test.mbt:1 (\"case0\")");
+        let b = write("/pkg/__snapshot__/b.txt", "2\n", "s_test.mbt:2 (\"case1\")");
+        let planned = plan_snapshot_updates(&[a.clone(), b.clone()], &[a, b]).unwrap();
+        assert_eq!(planned.len(), 2);
     }
 }
