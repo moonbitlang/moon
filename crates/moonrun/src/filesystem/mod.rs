@@ -33,6 +33,8 @@ use crate::async_host::AsyncHostResult;
 use crate::resource::Resource;
 
 pub(crate) use authorization::entry_before_directory_suffix;
+#[cfg(windows)]
+pub(crate) use authorization::is_windows_null_device;
 pub(crate) use authorization::{
     FileGrant, FsAuthorizer, FsOperation, FsPath, FsTarget, PolicyAuthorizer,
 };
