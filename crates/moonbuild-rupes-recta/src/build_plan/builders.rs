@@ -616,6 +616,80 @@ impl<'a> BuildPlanConstructor<'a> {
         }
     }
 
+    /// Transitive dependencies reachable in `dep_graph` beyond `direct_deps`
+    /// (excluding `target` itself and prebuilt stdlib packages).
+    ///
+    /// `moonc` reads indirect `.mi` interfaces via `all_pkgs.json` even when an
+    /// intermediate package's own `.mi` is unchanged (for example, `c -> b -> a`
+    /// where `a` renames a field of a type exposed by `b`). Tracking the
+    /// reachable `.mi` closure ensures incremental build actions re-run whenever
+    /// any transitive interface changes.
+    fn transitive_mi_deps(
+        &self,
+        target: BuildTarget,
+        direct_deps: &[BuildTarget],
+    ) -> Vec<BuildTarget> {
+        let mut visited: HashSet<BuildTarget> = HashSet::with_capacity(direct_deps.len() + 1);
+        visited.insert(target);
+        let mut stack = Vec::new();
+        for &dep in direct_deps {
+            visited.insert(dep);
+            if !self
+                .config
+                .artifact_paths()
+                .uses_prebuilt_stdlib(self.input.pkg_dirs.get_package(dep.package))
+            {
+                stack.extend(
+                    self.rel
+                        .dep_graph
+                        .neighbors_directed(dep, petgraph::Direction::Outgoing),
+                );
+            }
+        }
+        let mut transitive = Vec::new();
+        while let Some(dep) = stack.pop() {
+            if !visited.insert(dep) {
+                continue;
+            }
+            if self
+                .config
+                .artifact_paths()
+                .uses_prebuilt_stdlib(self.input.pkg_dirs.get_package(dep.package))
+            {
+                continue;
+            }
+            transitive.push(dep);
+            stack.extend(
+                self.rel
+                    .dep_graph
+                    .neighbors_directed(dep, petgraph::Direction::Outgoing),
+            );
+        }
+        transitive
+    }
+
+    fn require_proof_mi_of_dep(&mut self, node: BuildPlanNode, dep: BuildTarget) {
+        let pkg_info = self.input.pkg_dirs.get_package(dep.package);
+        if self.config.artifact_paths().uses_prebuilt_stdlib(pkg_info) {
+            return;
+        }
+        if self.input.pkg_dirs.is_stdlib_package(dep.package) {
+            self.require_check_mi_of_dep(node, dep);
+            return;
+        }
+        let artifact = if pkg_info.is_virtual() {
+            ArtifactKey::VirtualContractMi {
+                package: dep.package,
+            }
+        } else {
+            ArtifactKey::ProofMi {
+                package: dep.package,
+                target_kind: dep.kind,
+            }
+        };
+        self.require_artifact(node, artifact);
+    }
+
     pub(crate) fn build_proof_node(
         &mut self,
         node: BuildPlanNode,
@@ -631,13 +705,19 @@ impl<'a> BuildPlanConstructor<'a> {
 
         self.need_node(node);
         self.require_unbundled_stdlib_interfaces(node, target.package);
-        for dep in self
+        let direct_deps: Vec<BuildTarget> = self
             .rel
             .dep_graph
             .neighbors_directed(target, petgraph::Direction::Outgoing)
-        {
+            .collect();
+        for &dep in &direct_deps {
             self.check_backend_compatibility_for_mi_dep(node, dep)?;
             self.need_proof_of_dep(node, dep);
+        }
+        for dep in self.transitive_mi_deps(target, &direct_deps) {
+            if !self.rel.unsupported_targets.contains(&dep) {
+                self.require_proof_mi_of_dep(node, dep);
+            }
         }
 
         self.plan_package_prebuild(target.package)?;
@@ -664,15 +744,22 @@ impl<'a> BuildPlanConstructor<'a> {
 
         self.need_node(node);
         self.require_unbundled_stdlib_interfaces(node, target.package);
-        // Check depends on `.mi` of all dependencies, which practically
-        // means the Check of all dependencies.
-        for dep in self
+        // Check depends on `.mi` of all direct and transitive dependencies,
+        // because `moonc` reads indirect interfaces via `all_pkgs.json` even
+        // when an intermediate package's `.mi` does not change.
+        let direct_deps: Vec<BuildTarget> = self
             .rel
             .dep_graph
             .neighbors_directed(target, petgraph::Direction::Outgoing)
-        {
+            .collect();
+        for &dep in &direct_deps {
             self.check_backend_compatibility_for_mi_dep(node, dep)?;
             self.require_check_mi_of_dep(node, dep);
+        }
+        for dep in self.transitive_mi_deps(target, &direct_deps) {
+            if !self.rel.unsupported_targets.contains(&dep) {
+                self.require_check_mi_of_dep(node, dep);
+            }
         }
 
         self.plan_package_prebuild(target.package)?;
@@ -699,18 +786,25 @@ impl<'a> BuildPlanConstructor<'a> {
             `BuildVirtual` action instead"
         );
 
-        // Build consumes `.mi` compiler inputs from all dependencies. It also
-        // tracks normal dependency `.core` artifacts in n2 so implementation
-        // changes in dependencies dirty downstream build-package actions.
+        // Build consumes `.mi` compiler inputs from all direct and transitive
+        // dependencies. It also tracks direct dependency `.core` artifacts in
+        // n2 so implementation changes in dependencies dirty downstream
+        // build-package actions.
         self.need_node(node);
         self.require_unbundled_stdlib_interfaces(node, target.package);
-        for dep in self
+        let direct_deps: Vec<BuildTarget> = self
             .rel
             .dep_graph
             .neighbors_directed(target, petgraph::Direction::Outgoing)
-        {
+            .collect();
+        for &dep in &direct_deps {
             self.check_backend_compatibility_for_mi_dep(node, dep)?;
             self.require_build_outputs_of_dep(node, dep);
+        }
+        for dep in self.transitive_mi_deps(target, &direct_deps) {
+            if !self.rel.unsupported_targets.contains(&dep) {
+                self.require_build_mi_of_dep(node, dep);
+            }
         }
 
         // If the given target is a test, we will also need to generate the test driver.
@@ -2010,11 +2104,30 @@ impl<'a> BuildPlanConstructor<'a> {
             .virtual_contract_inputs
             .insert(target, contract);
 
-        for dep in self.rel.dep_graph.neighbors_directed(
-            target.build_target(TargetKind::Source),
-            petgraph::Direction::Outgoing,
-        ) {
+        let source_target = target.build_target(TargetKind::Source);
+        let direct_deps: Vec<BuildTarget> = self
+            .rel
+            .dep_graph
+            .neighbors_directed(source_target, petgraph::Direction::Outgoing)
+            .collect();
+        for &dep in &direct_deps {
             self.check_backend_compatibility_for_mi_dep(node, dep)?;
+            match self.config.action() {
+                RunMode::Check | RunMode::Prove => self.require_check_mi_of_dep(node, dep),
+                RunMode::Build
+                | RunMode::Run
+                | RunMode::Test
+                | RunMode::Bench
+                | RunMode::Bundle => self.require_build_mi_of_dep(node, dep),
+                RunMode::Format => {
+                    unreachable!("format plans do not compile virtual package contracts")
+                }
+            }
+        }
+        for dep in self.transitive_mi_deps(source_target, &direct_deps) {
+            if self.rel.unsupported_targets.contains(&dep) {
+                continue;
+            }
             match self.config.action() {
                 RunMode::Check | RunMode::Prove => self.require_check_mi_of_dep(node, dep),
                 RunMode::Build
