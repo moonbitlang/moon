@@ -209,6 +209,8 @@ pub struct RegistryClient {
     /// Restrict dependency metadata and source acquisition to existing caches.
     /// This is not a global network policy for search or other API commands.
     frozen_dependencies: bool,
+    /// Bypass locally cached source archives and always download from the registry.
+    skip_source_cache: bool,
 }
 
 impl RegistryClient {
@@ -250,6 +252,7 @@ impl RegistryClient {
             metadata,
             credentials,
             frozen_dependencies: false,
+            skip_source_cache: false,
         }
     }
 
@@ -262,6 +265,13 @@ impl RegistryClient {
     /// Other API operations, such as search, are unaffected.
     pub fn for_frozen_dependencies(mut self) -> Self {
         self.frozen_dependencies = true;
+        self
+    }
+
+    /// Bypass locally cached source archives so every acquired dependency is
+    /// fetched directly from the registry.
+    pub fn without_source_cache(mut self) -> Self {
+        self.skip_source_cache = true;
         self
     }
 
@@ -832,7 +842,11 @@ impl RegistryClient {
                 }
             };
             let cache_file = self.home.registry_source_archive_path(name, version);
-            let archive = open_cached_archive(&cache_file, &source.checksum)?;
+            let archive = if self.skip_source_cache {
+                None
+            } else {
+                open_cached_archive(&cache_file, &source.checksum)?
+            };
             if archive.is_some() {
                 user_log.status(format!("Using cached {name}@{version}"));
             } else {
@@ -850,6 +864,7 @@ impl RegistryClient {
                 .build()
                 .context("failed to start source download runtime")?;
             let client = download::client_with_retry()?;
+            let skip_source_cache = self.skip_source_cache;
             runtime.block_on(async {
                 let mut downloads = tokio::task::JoinSet::new();
                 for (index, cache_file, restricted) in pending {
@@ -878,7 +893,9 @@ impl RegistryClient {
                                 )
                             })?;
                         // Another process may have published it while we waited.
-                        if let Some(archive) = open_cached_archive(&cache_file, &checksum)? {
+                        if !skip_source_cache
+                            && let Some(archive) = open_cached_archive(&cache_file, &checksum)?
+                        {
                             user_log.status(format!("Using cached {name}@{version}"));
                             return Ok::<_, anyhow::Error>((index, archive));
                         }

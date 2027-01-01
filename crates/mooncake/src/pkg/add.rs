@@ -49,6 +49,10 @@ pub struct AddSubcommand {
     /// Do not refresh registry metadata before adding the dependency
     #[clap(long)]
     pub no_update: bool,
+
+    /// Bypass the local registry cache and fetch directly from the registry
+    #[clap(long, conflicts_with = "no_update")]
+    pub no_cache: bool,
 }
 
 pub fn add(
@@ -56,6 +60,7 @@ pub fn add(
     dirs: &PackageDirs,
     module: &ModuleSource,
     upgrade: bool,
+    no_cache: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<i32> {
     let pkg_name = module.name();
@@ -105,7 +110,10 @@ pub fn add(
         roots,
         &dirs.mooncakes_dir,
         &moonutil::cache::CacheRoot::Disabled,
-        &SyncOptions::default(),
+        &SyncOptions {
+            no_cache,
+            ..SyncOptions::default()
+        },
         user_log,
     )?;
 

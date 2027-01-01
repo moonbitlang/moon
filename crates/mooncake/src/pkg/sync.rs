@@ -44,6 +44,8 @@ use crate::{
 pub struct SyncOptions {
     /// Require locally available dependency metadata and sources.
     pub frozen: bool,
+    /// Bypass locally cached source archives and download fresh from the registry.
+    pub no_cache: bool,
     /// Suppress dependency acquisition progress below error level.
     /// Module resolution warnings still use the caller's user-log level.
     pub quiet: bool,
@@ -101,6 +103,8 @@ pub fn sync_roots(
 
     let registry = if options.frozen {
         registry::default_registry(user_log).for_frozen_dependencies()
+    } else if options.no_cache {
+        registry::default_registry(user_log).without_source_cache()
     } else {
         registry::default_registry(user_log)
     };

@@ -34,6 +34,18 @@ pub(super) fn resolve_module(
     allow_remote: bool,
     user_log: &UserLog,
 ) -> anyhow::Result<ModuleSource> {
+    resolve_module_with_cache_fallback(registry, request, allow_remote, true, user_log)
+}
+
+/// Select a module while controlling whether unavailable remote metadata queries
+/// may fall back to locally cached metadata.
+pub(super) fn resolve_module_with_cache_fallback(
+    registry: &RegistryClient,
+    request: ModuleRequest,
+    allow_remote: bool,
+    allow_cache_fallback: bool,
+    user_log: &UserLog,
+) -> anyhow::Result<ModuleSource> {
     match request {
         ModuleRequest::Versioned(module) => {
             if allow_remote {
@@ -43,7 +55,9 @@ pub(super) fn resolve_module(
                     Ok(Some(_)) => {}
                     Ok(None) => anyhow::bail!("Module `{name}` has no version {version}"),
                     Err(error) if error.is::<RegistryUnavailable>() => {
-                        if registry.cached_version_info(name, version)?.is_none() {
+                        if !allow_cache_fallback
+                            || registry.cached_version_info(name, version)?.is_none()
+                        {
                             return Err(error);
                         }
                         user_log.warn(format!(
@@ -57,7 +71,11 @@ pub(super) fn resolve_module(
         }
         ModuleRequest::Unversioned(name) => {
             let version = if allow_remote {
-                query_latest_with_cached_fallback(registry, &name, user_log)?
+                if allow_cache_fallback {
+                    query_latest_with_cached_fallback(registry, &name, user_log)?
+                } else {
+                    registry.query_latest_version(&name, user_log)?
+                }
             } else {
                 registry
                     .cached_latest_version(&name)?
