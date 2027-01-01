@@ -19,6 +19,7 @@
 //! Built-in filesystem rules, including path resolution and acquired grants.
 
 use super::grant::GrantSource;
+use super::null_device;
 use super::path::{canonicalize_entry_path, canonicalize_existing_prefix, directory_path};
 #[cfg(unix)]
 use super::system_reads;
@@ -166,16 +167,17 @@ impl PolicyAuthorizer {
             },
         };
         let resolved = path.as_deref().and_then(|path| resolve(path).ok());
+        // A directory handle or a fixed cwd anchors a relative name. With an
+        // ambient cwd, only an absolute name stays valid until a worker runs.
+        let requested = match (self.working_directory.as_ref(), target) {
+            (WorkingDirectory::Ambient, FsTarget::Path(FsPath::Cwd(name))) => Some(Path::new(name)),
+            _ => path.as_deref(),
+        };
+        if null_device::allows(&operation, target, requested, resolved.as_deref()) {
+            return Ok(AccessRights::READ_WRITE);
+        }
         #[cfg(unix)]
         {
-            // A directory handle or a fixed cwd anchors a relative name. With an
-            // ambient cwd, only an absolute name stays valid until a worker runs.
-            let requested = match (self.working_directory.as_ref(), target) {
-                (WorkingDirectory::Ambient, FsTarget::Path(FsPath::Cwd(name))) => {
-                    Some(Path::new(name))
-                }
-                _ => path.as_deref(),
-            };
             if let (Some(requested), Some(resolved)) = (requested, resolved.as_deref())
                 && system_reads::allows(&operation, requested, resolved)
             {

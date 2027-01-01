@@ -57,6 +57,10 @@ impl WorkingDirectory {
 
     /// Interpret a native operation's filename without capturing ambient cwd.
     pub(crate) fn resolve_path(&self, path: &OsStr) -> OsString {
+        #[cfg(windows)]
+        if crate::filesystem::is_windows_null_device(path) {
+            return path.to_owned();
+        }
         match self {
             Self::Fixed(root) if !path.is_empty() => root.join(path).into_os_string(),
             _ => path.to_owned(),

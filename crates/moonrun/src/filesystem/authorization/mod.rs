@@ -19,8 +19,11 @@
 //! Filesystem requests and the authorizer interface shared by executors.
 
 mod grant;
+mod null_device;
 mod path;
 mod policy;
+#[cfg(windows)]
+pub(crate) use null_device::is_windows_null_device;
 pub(super) use path::directory_path;
 pub(crate) use path::entry_before_directory_suffix;
 pub(crate) use policy::PolicyAuthorizer;

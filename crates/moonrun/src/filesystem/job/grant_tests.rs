@@ -435,3 +435,24 @@ fn authorizer_can_allow_directory_changes_without_allowing_other_entry_changes()
     Job::rmdir(entry).run(&fs).unwrap();
     assert!(!root.path().join("entry").exists());
 }
+
+#[test]
+fn open_null_device_succeeds_for_empty_and_discard_under_deny_all_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = filesystem(dir.path(), "[fs]\nread = []\nwrite = []\n");
+    #[cfg(unix)]
+    let null_device = "/dev/null";
+    #[cfg(windows)]
+    let null_device = "NUL";
+
+    // ProcessInput::Empty path: read-only open + open-identity stat
+    let read_file = open(&host, None, null_device, 0).unwrap();
+    assert_eq!(Job::read(read_file, 16, -1).run(&host), Ok(0));
+
+    // ProcessOutput::Discard path: write-only open + open-identity stat
+    let write_file = open(&host, None, null_device, 1).unwrap();
+    assert_eq!(
+        Job::write(write_file, b"discarded".to_vec(), -1).run(&host),
+        Ok(9)
+    );
+}

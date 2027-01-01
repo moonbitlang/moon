@@ -17,7 +17,6 @@
 // For inquiries, you can contact us via e-mail at jichuruanjian@idea.edu.cn.
 
 use super::*;
-#[cfg(unix)]
 use crate::filesystem::FsTarget;
 use crate::filesystem::{CreateMode, FsOperation, FsPath, OpenAccess};
 use crate::policy::{self, Policy};
@@ -95,6 +94,127 @@ fn builtin_timezone_grant_is_read_only_and_excludes_untrusted_aliases() {
             matches!(host.read_file(denied), Err(FsError::Denied)),
             "{denied:?}"
         );
+    }
+}
+
+#[test]
+fn builtin_null_device_grant_allows_read_write_and_excludes_unsafe_ops_and_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let null_path = Path::new("/dev/null");
+    #[cfg(windows)]
+    let null_path = Path::new("NUL");
+
+    for working_directory in [
+        WorkingDirectory::Ambient,
+        WorkingDirectory::Fixed(dir.path().to_owned()),
+    ] {
+        let host = HostFs::with_policy(
+            Some(Default::default()),
+            Arc::new(Env::ambient()),
+            Arc::new(working_directory),
+        );
+        assert!(host.read_file(null_path).unwrap().is_empty());
+        host.write_file(null_path, b"discarded").unwrap();
+        let path = FsPath::Cwd(null_path.as_os_str());
+        for access in [0, 1, 2] {
+            let granted = host
+                .authorize(FsOperation::AccessCheck { path, access })
+                .unwrap();
+            assert_eq!(granted, crate::policy::AccessRights::READ_WRITE);
+        }
+        for (access, create, read_metadata) in [
+            (OpenAccess::Read, CreateMode::Open, false),
+            (OpenAccess::Read, CreateMode::Open, true),
+            (OpenAccess::Write, CreateMode::Open, false),
+            (OpenAccess::Write, CreateMode::Open, true),
+            (OpenAccess::Write, CreateMode::Truncate, false),
+            (OpenAccess::Write, CreateMode::CreateOrTruncate, false),
+            (OpenAccess::ReadWrite, CreateMode::Open, true),
+            (OpenAccess::Attributes, CreateMode::Open, true),
+        ] {
+            let granted = host
+                .authorize(FsOperation::Open {
+                    path,
+                    access: Some(access),
+                    create: Some(create),
+                    append: false,
+                    read_metadata,
+                })
+                .unwrap();
+            assert_eq!(granted, crate::policy::AccessRights::READ_WRITE);
+        }
+        assert_eq!(
+            host.authorize(FsOperation::Kind(FsTarget::Path(path)))
+                .unwrap(),
+            crate::policy::AccessRights::READ_WRITE
+        );
+        assert_eq!(
+            host.authorize(FsOperation::Metadata(FsTarget::Path(path)))
+                .unwrap(),
+            crate::policy::AccessRights::READ_WRITE
+        );
+        for operation in [
+            FsOperation::AccessCheck { path, access: 3 },
+            FsOperation::UnlinkFile(path),
+            FsOperation::RemoveDirectory(path),
+            FsOperation::RemoveEntry(path),
+            FsOperation::Chmod(path),
+            FsOperation::CreateDirectory { path, mode: None },
+            FsOperation::CreateDirectories(path),
+            FsOperation::ListDirectory(FsTarget::Path(path)),
+            FsOperation::InspectEntry(path),
+            FsOperation::Watch(FsTarget::Path(path)),
+            FsOperation::Open {
+                path,
+                access: Some(OpenAccess::Delete),
+                create: Some(CreateMode::Open),
+                append: false,
+                read_metadata: false,
+            },
+            FsOperation::Open {
+                path,
+                access: Some(OpenAccess::Write),
+                create: Some(CreateMode::Exclusive),
+                append: false,
+                read_metadata: false,
+            },
+            FsOperation::Open {
+                path,
+                access: None,
+                create: Some(CreateMode::Open),
+                append: false,
+                read_metadata: false,
+            },
+        ] {
+            assert!(matches!(host.authorize(operation), Err(FsError::Denied)));
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let host = HostFs::with_policy(
+            Some(Default::default()),
+            Arc::new(Env::ambient()),
+            Arc::new(WorkingDirectory::Ambient),
+        );
+        let alias = dir.path().join("null_alias");
+        std::os::unix::fs::symlink(null_path, &alias).unwrap();
+        for denied in [
+            alias.as_path(),
+            Path::new("/dev/../dev/null"),
+            Path::new("/dev/null/"),
+            Path::new("/dev/zero"),
+        ] {
+            assert!(
+                matches!(host.read_file(denied), Err(FsError::Denied)),
+                "{denied:?}"
+            );
+            assert!(
+                matches!(host.write_file(denied, b"x"), Err(FsError::Denied)),
+                "{denied:?}"
+            );
+        }
     }
 }
 
