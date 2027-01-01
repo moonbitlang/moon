@@ -550,6 +550,7 @@ Add a dependency
 
 * `-u`, `--upgrade` — Allow changing the version of an existing dependency
 * `--no-update` — Do not refresh registry metadata before adding the dependency
+* `--no-cache` — Bypass the local registry cache and fetch directly from the registry
 
 
 
