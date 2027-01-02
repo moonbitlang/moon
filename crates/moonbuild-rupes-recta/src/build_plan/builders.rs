@@ -1492,21 +1492,46 @@ impl<'a> BuildPlanConstructor<'a> {
 
         let native = self.resolve_package_native_config(target.package)?;
 
+        let target_backend = self.config.configuration().backend;
         let pkg = self.input.pkg_dirs.get_package(target.package);
-        let native_config = pkg.raw.link.as_ref().and_then(|x| x.native.as_ref());
-        let mut link_args = native_config
-            .and_then(|native| native.cc_link_flags.as_ref())
-            .map(|s| self.replace_build_vars(target.package, pkg.module, s))
-            .map(|replaced| {
-                shlex::split(replaced.as_ref()).ok_or_else(|| {
-                    BuildPlanConstructError::MalformedCCLinkFlags(pkg.fqn.clone().into())
-                })
-            })
-            .transpose()?
-            .unwrap_or_default()
-            .into_iter()
-            .map(NativeLinkArg::Opaque)
-            .collect();
+        let mut link_args = Vec::new();
+        let mut seen_cc_link_pkgs = HashSet::new();
+        // Collect the executable's own `cc-link-flags` first, followed by
+        // transitive library dependencies in consumer-before-provider order so
+        // Unix linkers resolve symbols from libraries placed after dependents.
+        let cc_link_order =
+            std::iter::once(target.package).chain(targets.iter().rev().map(|x| x.package));
+        for link_pkg_id in cc_link_order {
+            if !seen_cc_link_pkgs.insert(link_pkg_id) {
+                continue;
+            }
+            let link_pkg = self.input.pkg_dirs.get_package(link_pkg_id);
+            if link_pkg_id != target.package
+                && (link_pkg.raw.is_main
+                    || link_pkg.raw.force_link
+                    || link_pkg
+                        .raw
+                        .link
+                        .as_ref()
+                        .is_some_and(|link| link.need_link(target_backend)))
+            {
+                continue;
+            }
+            let Some(flags) = link_pkg
+                .raw
+                .link
+                .as_ref()
+                .and_then(|x| x.native.as_ref())
+                .and_then(|native| native.cc_link_flags.as_ref())
+            else {
+                continue;
+            };
+            let replaced = self.replace_build_vars(link_pkg_id, link_pkg.module, flags);
+            let parsed = shlex::split(replaced.as_ref()).ok_or_else(|| {
+                BuildPlanConstructError::MalformedCCLinkFlags(link_pkg.fqn.clone().into())
+            })?;
+            link_args.extend(parsed.into_iter().map(NativeLinkArg::Opaque));
+        }
 
         let mut link_pkgs: Vec<PackageId> = targets.iter().map(|x| x.package).collect();
         if !link_pkgs.contains(&target.package) {

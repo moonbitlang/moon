@@ -488,13 +488,67 @@ impl Link {
     pub fn need_link(&self, target: TargetBackend) -> bool {
         match target {
             Wasm | WasmGC | Js => true,
-            Native | LLVM => self.native.as_ref().is_some_and(|n| {
-                n.cc.is_some()
-                    || n.cc_flags.is_some()
-                    || n.cc_link_flags.is_some()
-                    || n.exports.is_some()
-            }),
+            Native | LLVM => self
+                .native
+                .as_ref()
+                .is_some_and(|n| n.cc.is_some() || n.cc_flags.is_some() || n.exports.is_some()),
         }
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    fn native_link(native: NativeLinkConfig) -> Link {
+        Link {
+            wasm: None,
+            wasm_gc: None,
+            js: None,
+            native: Some(native),
+            extra: Map::new(),
+        }
+    }
+
+    #[test]
+    fn cc_link_flags_alone_does_not_mark_native_package_as_linkable() {
+        let link = native_link(NativeLinkConfig {
+            cc: None,
+            cc_flags: None,
+            cc_link_flags: Some("-lsqlite3".to_owned()),
+            stub_cc: None,
+            stub_cc_flags: None,
+            exports: None,
+            extra: Map::new(),
+        });
+        assert!(!link.need_link(TargetBackend::Native));
+        assert!(!link.need_link(TargetBackend::LLVM));
+    }
+
+    #[test]
+    fn native_cc_or_exports_remains_linkable() {
+        let with_cc = native_link(NativeLinkConfig {
+            cc: Some("cc".to_owned()),
+            cc_flags: None,
+            cc_link_flags: None,
+            stub_cc: None,
+            stub_cc_flags: None,
+            exports: None,
+            extra: Map::new(),
+        });
+        assert!(with_cc.need_link(TargetBackend::Native));
+        assert!(with_cc.need_link(TargetBackend::LLVM));
+
+        let with_exports = native_link(NativeLinkConfig {
+            cc: None,
+            cc_flags: None,
+            cc_link_flags: None,
+            stub_cc: None,
+            stub_cc_flags: None,
+            exports: Some(vec!["foo".to_owned()]),
+            extra: Map::new(),
+        });
+        assert!(with_exports.need_link(TargetBackend::Native));
     }
 }
 
