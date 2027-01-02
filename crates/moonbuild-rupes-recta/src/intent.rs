@@ -115,7 +115,7 @@ impl UserIntent {
                         // Native and LLVM hosts link a foreign library as a
                         // static archive instead of running an executable.
                         out.push(ArtifactKey::ForeignLibrary { package: pkg });
-                    } else if is_linkable(pkg_info) {
+                    } else if is_linkable(pkg_info, target_backend) {
                         self.append_program(out, backend, pkg.build_target(TargetKind::Source));
                     } else {
                         out.push(ArtifactKey::CoreIr {
@@ -289,8 +289,14 @@ fn is_foreign_library(pkg: &DiscoveredPackage) -> bool {
 }
 
 #[inline]
-fn is_linkable(pkg: &DiscoveredPackage) -> bool {
-    pkg.raw.force_link || pkg.raw.link.is_some() || pkg.raw.is_main
+fn is_linkable(pkg: &DiscoveredPackage, target_backend: TargetBackend) -> bool {
+    pkg.raw.force_link
+        || pkg
+            .raw
+            .link
+            .as_ref()
+            .is_some_and(|link| link.need_link(target_backend))
+        || pkg.raw.is_main
 }
 
 /// Determine if any *_wbtest.mbt files are declared by the package.
